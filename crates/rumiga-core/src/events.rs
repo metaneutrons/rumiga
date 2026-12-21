@@ -22,7 +22,10 @@ pub const SCANLINES_NTSC: u64 = 262;
 ///
 /// Emulated time is derived from this rather than from a rounded frame rate, so a
 /// PAL frame is 19.968 ms and not the frequently quoted 20 ms.
-pub const COLOUR_CLOCK_PAL_HZ: u64 = 3_546_895;
+pub const COLOUR_CLOCK_PAL_HZ: u64 = PAL_CLOCK_HZ as u64;
+
+/// Native sample accumulator width.
+pub(crate) const PAL_CLOCK_HZ: u32 = 3_546_895;
 
 /// NTSC colour clock in hertz.
 pub const COLOUR_CLOCK_NTSC_HZ: u64 = 3_579_545;

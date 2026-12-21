@@ -323,122 +323,18 @@ impl BlitterState {
 
     /// Execute an area (copy/fill) blit.
     fn execute_area(&mut self, chip_ram: &mut [u8]) {
-        let height = self.vblitsize;
-        let width = self.hblitsize;
-        if height == 0 || width == 0 {
+        if self.vblitsize == 0 || self.hblitsize == 0 {
             return;
         }
-        let efe = (self.bltcon1 & 0x10) != 0; // Exclusive fill enable
-        let ife = (self.bltcon1 & 0x08) != 0; // Inclusive fill enable
-        let fill = efe || ife;
-
-        if fill {
-            self.execute_area_fill(chip_ram);
+        // Specialize the common plain copy without maintaining a second DMA pipeline.
+        if self.bltcon1 & 0x18 == 0 {
+            self.area_words::<false>(chip_ram);
         } else {
-            self.execute_area_nofill(chip_ram);
+            self.area_words::<true>(chip_ram);
         }
     }
 
-    #[inline]
-    #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
-    fn execute_area_nofill(&mut self, chip_ram: &mut [u8]) {
-        let height = self.vblitsize;
-        let width = self.hblitsize;
-        let ash = (self.bltcon0 >> 12) & 0xF;
-        let bsh = (self.bltcon1 >> 12) & 0xF;
-        let minterm = (self.bltcon0 & 0xFF) as u8;
-        let desc = (self.bltcon1 & 0x02) != 0; // Descending mode
-        let step: u32 = if desc { 0u32.wrapping_sub(2) } else { 2 };
-        let mut a_prev: u16 = 0;
-        let mut b_prev: u16 = 0;
-        let mut b_hold = self.bltbhold;
-        let mut pending_d: Option<(u32, u16)> = None;
-
-        for _row in 0..height {
-            for col in 0..width {
-                let a_raw = if self.bltcon0 & USE_A != 0 {
-                    let value = read_word(chip_ram, self.bltapt);
-                    self.bltadat = value;
-                    value
-                } else {
-                    self.bltadat
-                };
-
-                let mask = match (col == 0, col == width - 1) {
-                    (true, true) => self.bltafwm & self.bltalwm,
-                    (true, false) => self.bltafwm,
-                    (false, true) => self.bltalwm,
-                    (false, false) => 0xFFFF,
-                };
-                let a_masked = a_raw & mask;
-                let a_shifted = shift_dma_word(a_masked, &mut a_prev, ash, desc);
-
-                if self.bltcon0 & USE_B != 0 {
-                    let b_raw = read_word(chip_ram, self.bltbpt);
-                    self.bltbdat = b_raw;
-                    b_hold = shift_dma_word(b_raw, &mut b_prev, bsh, desc);
-                    self.bltbold = b_raw;
-                }
-                let b_shifted = b_hold;
-
-                let c = if self.bltcon0 & USE_C != 0 {
-                    let value = read_word(chip_ram, self.bltcpt);
-                    self.bltcdat = value;
-                    if desc {
-                        self.bltbdat = value;
-                    }
-                    value
-                } else {
-                    self.bltcdat
-                };
-
-                if let Some((addr, value)) = pending_d.take() {
-                    write_word(chip_ram, addr, value);
-                }
-
-                let result = apply_minterm(a_shifted, b_shifted, c, minterm);
-
-                if self.bltcon0 & USE_D != 0 {
-                    pending_d = Some((self.bltdpt, result));
-                }
-
-                if self.bltcon0 & USE_A != 0 {
-                    self.bltapt = self.bltapt.wrapping_add(step);
-                }
-                if self.bltcon0 & USE_B != 0 {
-                    self.bltbpt = self.bltbpt.wrapping_add(step);
-                }
-                if self.bltcon0 & USE_C != 0 {
-                    self.bltcpt = self.bltcpt.wrapping_add(step);
-                }
-                if self.bltcon0 & USE_D != 0 {
-                    self.bltdpt = self.bltdpt.wrapping_add(step);
-                }
-            }
-
-            // Add modulo after each row
-            if self.bltcon0 & USE_A != 0 {
-                self.bltapt = apply_area_modulo(self.bltapt, self.bltamod, desc);
-            }
-            if self.bltcon0 & USE_B != 0 {
-                self.bltbpt = apply_area_modulo(self.bltbpt, self.bltbmod, desc);
-            }
-            if self.bltcon0 & USE_C != 0 {
-                self.bltcpt = apply_area_modulo(self.bltcpt, self.bltcmod, desc);
-            }
-            if self.bltcon0 & USE_D != 0 {
-                self.bltdpt = apply_area_modulo(self.bltdpt, self.bltdmod, desc);
-            }
-        }
-        if let Some((addr, value)) = pending_d {
-            write_word(chip_ram, addr, value);
-        }
-        self.bltbhold = b_hold;
-    }
-
-    #[inline]
-    #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
-    fn execute_area_fill(&mut self, chip_ram: &mut [u8]) {
+    fn area_words<const FILL: bool>(&mut self, chip_ram: &mut [u8]) {
         let height = self.vblitsize;
         let width = self.hblitsize;
         let ash = (self.bltcon0 >> 12) & 0xF;
@@ -456,106 +352,104 @@ impl BlitterState {
         for _row in 0..height {
             let mut fill_state = fci;
             for col in 0..width {
-                let a_raw = if self.bltcon0 & USE_A != 0 {
-                    let value = read_word(chip_ram, self.bltapt);
-                    self.bltadat = value;
-                    value
-                } else {
-                    self.bltadat
-                };
-
-                let mask = match (col == 0, col == width - 1) {
-                    (true, true) => self.bltafwm & self.bltalwm,
-                    (true, false) => self.bltafwm,
-                    (false, true) => self.bltalwm,
-                    (false, false) => 0xFFFF,
-                };
-                let a_masked = a_raw & mask;
-                let a_shifted = shift_dma_word(a_masked, &mut a_prev, ash, desc);
-
+                let a = self.masked_a(chip_ram, col);
+                let a_shifted = shift_dma_word(a, &mut a_prev, ash, desc);
                 if self.bltcon0 & USE_B != 0 {
                     let b_raw = read_word(chip_ram, self.bltbpt);
                     self.bltbdat = b_raw;
                     b_hold = shift_dma_word(b_raw, &mut b_prev, bsh, desc);
                     self.bltbold = b_raw;
                 }
-                let b_shifted = b_hold;
-
-                let c = if self.bltcon0 & USE_C != 0 {
-                    let value = read_word(chip_ram, self.bltcpt);
-                    self.bltcdat = value;
-                    if desc {
-                        self.bltbdat = value;
-                    }
-                    value
-                } else {
-                    self.bltcdat
-                };
-
+                let c = self.area_c(chip_ram, desc);
+                // The previous destination write follows this word's source reads.
                 if let Some((addr, value)) = pending_d.take() {
                     write_word(chip_ram, addr, value);
                 }
 
-                let result = apply_minterm(a_shifted, b_shifted, c, minterm);
-
-                // Apply fill mode (processes bits right-to-left within each word)
-                let mut filled: u16 = 0;
-                for bit in 0..16u16 {
-                    let src_bit = (result >> bit) & 1;
-                    if src_bit != 0 {
-                        if ife {
-                            // Inclusive: set bit, then toggle state
-                            filled |= 1 << bit;
-                            fill_state = !fill_state;
-                        } else {
-                            // Exclusive: toggle state, then set if state
-                            fill_state = !fill_state;
-                            if fill_state {
-                                filled |= 1 << bit;
-                            }
-                        }
-                    } else if fill_state {
-                        filled |= 1 << bit;
-                    }
-                }
-
-                if self.bltcon0 & USE_D != 0 {
-                    pending_d = Some((self.bltdpt, filled));
-                }
-
-                if self.bltcon0 & USE_A != 0 {
-                    self.bltapt = self.bltapt.wrapping_add(step);
-                }
-                if self.bltcon0 & USE_B != 0 {
-                    self.bltbpt = self.bltbpt.wrapping_add(step);
-                }
-                if self.bltcon0 & USE_C != 0 {
-                    self.bltcpt = self.bltcpt.wrapping_add(step);
+                let mut result = apply_minterm(a_shifted, b_hold, c, minterm);
+                if FILL {
+                    result = fill_word(result, ife, &mut fill_state);
                 }
                 if self.bltcon0 & USE_D != 0 {
-                    self.bltdpt = self.bltdpt.wrapping_add(step);
+                    pending_d = Some((self.bltdpt, result));
                 }
+                self.step_channels(step);
             }
-
-            // Add modulo after each row
-            if self.bltcon0 & USE_A != 0 {
-                self.bltapt = apply_area_modulo(self.bltapt, self.bltamod, desc);
-            }
-            if self.bltcon0 & USE_B != 0 {
-                self.bltbpt = apply_area_modulo(self.bltbpt, self.bltbmod, desc);
-            }
-            if self.bltcon0 & USE_C != 0 {
-                self.bltcpt = apply_area_modulo(self.bltcpt, self.bltcmod, desc);
-            }
-            if self.bltcon0 & USE_D != 0 {
-                self.bltdpt = apply_area_modulo(self.bltdpt, self.bltdmod, desc);
-            }
+            self.apply_row_modulos(desc);
         }
         if let Some((addr, value)) = pending_d {
             write_word(chip_ram, addr, value);
         }
         self.bltbhold = b_hold;
     }
+
+    fn masked_a(&mut self, chip_ram: &[u8], col: u32) -> u16 {
+        if self.bltcon0 & USE_A != 0 {
+            self.bltadat = read_word(chip_ram, self.bltapt);
+        }
+        let mask = match (col == 0, col == self.hblitsize - 1) {
+            (true, true) => self.bltafwm & self.bltalwm,
+            (true, false) => self.bltafwm,
+            (false, true) => self.bltalwm,
+            (false, false) => 0xFFFF,
+        };
+        self.bltadat & mask
+    }
+
+    fn area_c(&mut self, chip_ram: &[u8], desc: bool) -> u16 {
+        if self.bltcon0 & USE_C != 0 {
+            self.bltcdat = read_word(chip_ram, self.bltcpt);
+            if desc {
+                self.bltbdat = self.bltcdat;
+            }
+        }
+        self.bltcdat
+    }
+
+    fn step_channels(&mut self, step: u32) {
+        if self.bltcon0 & USE_A != 0 {
+            self.bltapt = self.bltapt.wrapping_add(step);
+        }
+        if self.bltcon0 & USE_B != 0 {
+            self.bltbpt = self.bltbpt.wrapping_add(step);
+        }
+        if self.bltcon0 & USE_C != 0 {
+            self.bltcpt = self.bltcpt.wrapping_add(step);
+        }
+        if self.bltcon0 & USE_D != 0 {
+            self.bltdpt = self.bltdpt.wrapping_add(step);
+        }
+    }
+
+    fn apply_row_modulos(&mut self, desc: bool) {
+        if self.bltcon0 & USE_A != 0 {
+            self.bltapt = apply_area_modulo(self.bltapt, self.bltamod, desc);
+        }
+        if self.bltcon0 & USE_B != 0 {
+            self.bltbpt = apply_area_modulo(self.bltbpt, self.bltbmod, desc);
+        }
+        if self.bltcon0 & USE_C != 0 {
+            self.bltcpt = apply_area_modulo(self.bltcpt, self.bltcmod, desc);
+        }
+        if self.bltcon0 & USE_D != 0 {
+            self.bltdpt = apply_area_modulo(self.bltdpt, self.bltdmod, desc);
+        }
+    }
+}
+
+/// Process edges from least significant bit to most significant bit.
+/// Inclusive fill keeps both boundary pixels, even as the carry turns off.
+fn fill_word(source: u16, inclusive: bool, carry: &mut bool) -> u16 {
+    let mut filled = 0;
+    for bit in 0..16 {
+        let mask = 1 << bit;
+        let edge = source & mask != 0;
+        *carry ^= edge;
+        if *carry || (inclusive && edge) {
+            filled |= mask;
+        }
+    }
+    filled
 }
 
 /// Compute the minterm logic function for all 256 possible minterms.
@@ -677,6 +571,31 @@ mod tests {
         // Where A=1, take B; where A=0, take C
         let expected = (a & b) | (!a & c);
         assert_eq!(apply_minterm(a, b, c, 0xCA), expected);
+    }
+
+    #[test]
+    fn area_fill_carries_across_words_and_restarts_each_row() {
+        // Regression values from Rumiga 28b4921, before the two area loops
+        // were combined. The first row leaves carry set in both fill modes.
+        for (control, expected) in [
+            (0, [0x00, 0x10, 0, 0, 0, 0x12, 0, 0]),
+            (0x08, [0xff, 0xf0, 0xff, 0xff, 0, 0x1e, 0, 0]),
+            (0x10, [0xff, 0xf0, 0xff, 0xff, 0, 0x0e, 0, 0]),
+            (0x14, [0x00, 0x0f, 0, 0, 0xff, 0xf1, 0xff, 0xff]),
+        ] {
+            let mut ram = [0; 32];
+            ram[1] = 0x10;
+            ram[5] = 0x12;
+            let mut blit = BlitterState::new();
+            blit.bltcon0 = USE_A | USE_D | 0xf0;
+            blit.bltcon1 = control;
+            blit.bltdpt = 16;
+            blit.bltsize = (2 << 6) | 2;
+            blit.start_blit();
+            blit.execute_blit(&mut ram);
+            assert_eq!(ram[16..24], expected, "BLTCON1 {control:#x}");
+            assert_eq!((blit.bltapt, blit.bltdpt), (8, 24));
+        }
     }
 
     #[test]

@@ -17,7 +17,7 @@
 pub const NUM_CHANNELS: usize = 4;
 
 /// PAL color clock frequency in Hz.
-pub const AMIGA_CLOCK_PAL: u32 = 3_546_895;
+pub const AMIGA_CLOCK_PAL: u32 = crate::events::PAL_CLOCK_HZ;
 
 /// Output sample rate in Hz.
 pub const OUTPUT_SAMPLE_RATE: u32 = 44_100;
