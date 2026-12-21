@@ -16,7 +16,7 @@ subset of its API.
   floating-point instructions. The stock `no_std` build uses `core` and
   `alloc`, retains the register representation and routes unsupported
   F-line instructions to the guest exception path. The crate has no
-  external dependencies. Both profiles require Rust 1.88.
+  external dependencies. Both profiles use the [workspace MSRV](../../TOOLCHAIN.md).
 - `step` and `step_with_hle_handler` sample pending interrupts at
   instruction retirement. Entry cycles count towards the step. When STOP
   is already active, waking it consumes just the entry cycles. A masked

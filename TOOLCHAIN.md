@@ -4,10 +4,16 @@ Use rustup with [rust-toolchain.toml](rust-toolchain.toml). The machine-readable
 pins are in [toolchain/manifest.toml](toolchain/manifest.toml). The default
 Rust tests require neither Node.js nor an embedded SDK.
 
-The stock core and host workspace require Rust 1.88.0 or newer. The
-0.19 interpreter uses let chains stabilized in this release. The ESP target uses
-the separate nightly pinned in `firmware/rust-toolchain.toml`. Its Rust
-dependencies come from crates.io with checksums in `Cargo.lock`.
+All workspace crates inherit the minimum supported Rust version (MSRV)
+from the root `Cargo.toml`. It is the initial release of the minor
+series four releases behind pinned stable Rust (`1.N.P` → `1.(N-4).0`).
+When advancing stable, update `host.rust_msrv`, the workspace MSRV and
+the host CI install step together. Stable patch updates leave the MSRV
+unchanged. CI checks the rule against the pinned versions offline.
+
+The ESP target uses the separate nightly pinned in
+`firmware/rust-toolchain.toml`. Its Rust dependencies come from crates.io
+with checksums in `Cargo.lock`.
 
 Keep the shared lockfile on `libc 0.2.191` while `esp-idf-sys 0.39.0`
 checks the declaration of `flock` that [libc removed for ESP-IDF](https://github.com/rust-lang/libc/pull/5660).
@@ -27,7 +33,7 @@ and cargo-llvm-cov versions from the manifest, then run
 
 ```sh
 rustup component add llvm-tools-preview
-rustup toolchain install 1.88.0 --profile minimal
+rustup toolchain install 1.96.0 --profile minimal
 rustup target add riscv32imafc-unknown-none-elf
 cargo xtask ci --gate host --gate compatibility --gate portable
 ```

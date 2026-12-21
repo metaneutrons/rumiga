@@ -279,19 +279,12 @@ fn tracked_state(root: &Path) -> Result<TrackedState> {
 }
 
 fn verify_manifest(manifest: &ToolchainManifest) -> Result<()> {
+    let expected = rust_msrv(&manifest.host.rust).context("invalid host Rust pin")?;
     ensure!(
-        valid_version_pin(&manifest.host.rust),
-        "host Rust pin is invalid"
-    );
-    ensure!(
-        valid_version_pin(&manifest.host.rust_msrv),
-        "declared Rust MSRV pin is invalid"
-    );
-    ensure!(
-        version_pin_not_newer_than(&manifest.host.rust_msrv, &manifest.host.rust),
-        "declared Rust MSRV {} must not be newer than host Rust {}",
-        manifest.host.rust_msrv,
-        manifest.host.rust
+        manifest.host.rust_msrv == expected,
+        "Rust {} requires MSRV {expected} (stable minus four minor releases), found {}",
+        manifest.host.rust,
+        manifest.host.rust_msrv
     );
     ensure!(
         valid_version_pin(&manifest.host.node),
@@ -365,11 +358,10 @@ fn valid_version_pin(value: &str) -> bool {
     version_components(value).is_some()
 }
 
-fn version_pin_not_newer_than(value: &str, maximum: &str) -> bool {
-    match (version_components(value), version_components(maximum)) {
-        (Some(value), Some(maximum)) => value <= maximum,
-        _ => false,
-    }
+fn rust_msrv(stable: &str) -> Option<String> {
+    let [major, minor, _] = version_components(stable)?;
+    let minimum = minor.checked_sub(4)?;
+    Some(format!("{major}.{minimum}.0"))
 }
 
 fn version_components(value: &str) -> Option<[u32; 3]> {
@@ -417,20 +409,30 @@ fn verify_rust_toolchain(root: &Path, toolchain: &str, role: &str) -> Result<()>
 
 fn run_lockfile_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
     verify_host_tools(root, manifest, true)?;
-    let mut metadata = Command::new("cargo");
-    metadata
-        .current_dir(root)
-        .args([
-            format!("+{}", manifest.host.rust),
-            "metadata".to_owned(),
-            "--locked".to_owned(),
-            "--no-deps".to_owned(),
-            "--format-version".to_owned(),
-            "1".to_owned(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null());
-    run_checked(&mut metadata, "locked Cargo metadata")?;
+    let metadata = capture(
+        root,
+        "cargo",
+        &[
+            &format!("+{}", manifest.host.rust),
+            "metadata",
+            "--locked",
+            "--no-deps",
+            "--format-version",
+            "1",
+        ],
+    )?;
+    let workspace: serde_json::Value = serde_json::from_str(&metadata)?;
+    for package in workspace["packages"]
+        .as_array()
+        .context("missing Cargo packages")?
+    {
+        ensure!(
+            package["rust_version"].as_str() == Some(manifest.host.rust_msrv.as_str()),
+            "{} must use the workspace MSRV {}",
+            package["name"],
+            manifest.host.rust_msrv
+        );
+    }
     run_cargo(
         root,
         manifest,
@@ -1127,8 +1129,8 @@ fn yaml_get<'a>(node: &'a Yaml, key: &str) -> Option<&'a Yaml> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ALL_GATES, CliAction, Gate, gate_names, parse_arguments, parse_checksum_line,
-        valid_version_pin, verify_workflow_contract, version_pin_not_newer_than,
+        ALL_GATES, CliAction, Gate, gate_names, parse_arguments, parse_checksum_line, rust_msrv,
+        valid_version_pin, verify_workflow_contract,
     };
     use crate::{read_toolchain_manifest, workspace_root};
 
@@ -1190,13 +1192,20 @@ mod tests {
     }
 
     #[test]
-    fn version_pins_are_strict_and_ordered() {
-        assert!(valid_version_pin("1.85.0"));
-        assert!(!valid_version_pin("1.85"));
-        assert!(!valid_version_pin("1.85.0.1"));
+    fn version_pins_require_three_components() {
+        assert!(valid_version_pin("1.96.0"));
+        assert!(!valid_version_pin("1.96"));
+        assert!(!valid_version_pin("1.96.0.1"));
         assert!(!valid_version_pin("1.a.0"));
-        assert!(version_pin_not_newer_than("1.85.0", "1.97.1"));
-        assert!(!version_pin_not_newer_than("1.98.0", "1.97.1"));
+    }
+
+    #[test]
+    fn msrv_tracks_four_minor_releases_behind_stable() {
+        assert_eq!(rust_msrv("1.100.1").as_deref(), Some("1.96.0"));
+        assert_eq!(rust_msrv("1.100.2"), rust_msrv("1.100.0"));
+        assert_eq!(rust_msrv("1.101.0").as_deref(), Some("1.97.0"));
+        assert_eq!(rust_msrv("1.3.0"), None);
+        assert_eq!(rust_msrv("stable"), None);
     }
 
     #[test]

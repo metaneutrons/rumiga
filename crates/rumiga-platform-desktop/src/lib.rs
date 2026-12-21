@@ -222,13 +222,13 @@ impl InputSource for DesktopInput {
         let window = self.window.borrow();
         let mut state = InputState::default();
         for &key in POLLED_KEYS {
-            if let Some(keycode) = map_key(key) {
-                if window.is_key_down(key) {
-                    state.key_events.push(KeyEvent {
-                        keycode,
-                        pressed: true,
-                    });
-                }
+            if let Some(keycode) = map_key(key)
+                && window.is_key_down(key)
+            {
+                state.key_events.push(KeyEvent {
+                    keycode,
+                    pressed: true,
+                });
             }
         }
         state
