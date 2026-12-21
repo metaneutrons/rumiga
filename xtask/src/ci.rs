@@ -473,6 +473,20 @@ fn run_host_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
     )?;
     verify_m68k_feature_model(root, manifest)?;
     verify_core_feature_model(root, manifest)?;
+    verify_core_graph(root, manifest, None)?;
+    run_cargo(
+        root,
+        manifest,
+        &[
+            "test",
+            "--locked",
+            "-p",
+            "rumiga-desktop",
+            "--no-default-features",
+            "--lib",
+        ],
+        "Desktop machine state and file adapter",
+    )?;
     run_cargo(
         root,
         manifest,
@@ -625,26 +639,38 @@ fn verify_portable_core_graph(root: &Path, manifest: &ToolchainManifest) -> Resu
             )
         })?;
 
+    verify_core_graph(root, manifest, Some(profile))
+}
+
+/// The host and bare-metal builds share one closed set of core dependencies.
+/// This also checks build scripts and procedural macros. Test-only edges are separate.
+fn verify_core_graph(
+    root: &Path,
+    manifest: &ToolchainManifest,
+    portable: Option<&super::PortableRustProfile>,
+) -> Result<()> {
+    let graph = &manifest.portable_rust.core_graph;
     let mut arguments = vec![
         format!("+{}", manifest.host.rust),
         "tree".to_owned(),
         "--locked".to_owned(),
-        "--target".to_owned(),
-        manifest.portable_rust.target.clone(),
-        // Normal edges only: build and dev dependencies do not ship in the core.
         "--edges".to_owned(),
-        "normal".to_owned(),
+        "normal,build".to_owned(),
         "--prefix".to_owned(),
         "none".to_owned(),
         "-p".to_owned(),
         graph.root.clone(),
     ];
-    if !profile.default_features {
-        arguments.push("--no-default-features".to_owned());
-    }
-    if !profile.features.is_empty() {
-        arguments.push("--features".to_owned());
-        arguments.push(profile.features.join(","));
+    if let Some(profile) = portable {
+        arguments.push("--target".to_owned());
+        arguments.push(manifest.portable_rust.target.clone());
+        if !profile.default_features {
+            arguments.push("--no-default-features".to_owned());
+        }
+        if !profile.features.is_empty() {
+            arguments.push("--features".to_owned());
+            arguments.push(profile.features.join(","));
+        }
     }
 
     let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
@@ -669,7 +695,7 @@ fn verify_portable_core_graph(root: &Path, manifest: &ToolchainManifest) -> Resu
         .collect();
     ensure!(
         unexpected.is_empty(),
-        "portable core graph contains crates the manifest does not permit: {unexpected:?}; \
+        "core graph contains crates the manifest does not permit: {unexpected:?}; \
          add them to toolchain/manifest.toml [portable_rust.core_graph] only after reviewing \
          whether the core should depend on them at all"
     );
@@ -680,7 +706,7 @@ fn verify_portable_core_graph(root: &Path, manifest: &ToolchainManifest) -> Resu
         .collect();
     ensure!(
         missing.is_empty(),
-        "portable core graph no longer contains declared crates {missing:?}; \
+        "core graph no longer contains declared crates {missing:?}; \
          the declaration has drifted and would stop catching additions"
     );
 
