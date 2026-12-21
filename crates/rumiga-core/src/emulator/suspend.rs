@@ -8,7 +8,7 @@ use super::{Emulator, MachineState, StateError, TraceSink, playfield};
 use crate::replay::{InputRecorder, RecorderState};
 use alloc::{boxed::Box, vec::Vec};
 
-/// A stopped machine with its original session resources.
+/// A frozen machine with its original session resources.
 #[must_use = "resume the machine or retain its state before dropping it"]
 pub struct SuspendedMachine {
     state: MachineState,

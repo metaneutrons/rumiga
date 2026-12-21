@@ -13,9 +13,9 @@ mod support;
 use std::sync::{Arc, Mutex};
 use support::read_media;
 
-use rumiga_core::TraceSink;
 use rumiga_core::emulator::Emulator;
 use rumiga_core::memory::MemoryConfig;
+use rumiga_core::{MachineController, TraceSink};
 
 /// Address of the synthetic instruction sequence in chip RAM.
 const PROGRAM_BASE: u32 = 0x1000;
@@ -203,7 +203,9 @@ fn suspend_flushes_without_stepping_and_resume_keeps_the_sink() {
     let mut machine = nop_emulator(2);
     machine.set_trace_sink(Box::new(sink.clone()), None);
     machine.step_instruction();
-    let paused = machine.suspend();
+    let mut controller = MachineController::from(machine);
+    controller.suspend().unwrap();
+    let paused = controller.suspend().unwrap();
     assert_eq!(sink.flushes(), 1);
     {
         let mut copy = Emulator::restore(paused.snapshot()).unwrap();
@@ -211,8 +213,14 @@ fn suspend_flushes_without_stepping_and_resume_keeps_the_sink() {
         assert_eq!(copy.trace_count(), 1);
         assert_eq!(sink.records().len(), 1);
     }
-    let mut original = paused.resume();
+    let original = controller.resume().unwrap();
     assert_eq!(original.cpu.pc, PROGRAM_BASE + 2);
     original.step_instruction();
     assert_eq!(sink.records().len(), 2);
+    let detached = controller.stop().unwrap();
+    assert_eq!(detached.state().cpu.pc, PROGRAM_BASE + 4);
+    assert_eq!(sink.flushes(), 2);
+    let mut frozen = MachineController::from(detached);
+    let _detached = frozen.stop().unwrap();
+    assert_eq!(sink.flushes(), 2);
 }

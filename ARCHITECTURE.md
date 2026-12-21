@@ -16,6 +16,36 @@ with `std` or `no_std` plus an allocator. `m68000` is a test reference.
 Desktop capture, firmware, web services and host networking are outside the
 default package set.
 
+## Machine lifecycle
+
+[`MachineController`](crates/rumiga-core/src/controller.rs) owns a single session.
+Its `MachineStatus` describes the host lifecycle independently of the 68000
+`STOP` instruction. The controller has no clock, thread or file access.
+
+| Status | Available access | Transitions |
+| --- | --- | --- |
+| `Stopped` | No machine | `start(config)` creates a fresh running machine |
+| `Running` | `running_mut()` for input, instructions, scanlines or frames | `suspend()` freezes the session, `stop()` detaches it |
+| `Suspended` | `suspended()` for read-only inspection or saving | `resume()` restores execution access, `stop()` detaches the frozen session |
+
+`new()` starts empty. `MachineController::from(emulator)` takes over a prepared
+machine. `MachineController::from(paused)` attaches a suspended session without
+running it. Starting an occupied controller returns `None` and preserves the
+session. Repeated suspend or resume requests leave the machine at the same
+boundary. All such requests on an empty controller return `None`.
+
+`stop()` returns the complete `SuspendedMachine` once, including dirty media.
+The host can save it, attach it to another controller or dispose of it.
+The next `start` creates an independent machine. Only `resume` continues the
+attached session. Neither transition executes guest instructions.
+
+The interactive desktop processes commands between frames. While suspended
+it refreshes the last window image and stops guest input and network pumping.
+Reset, media and configuration requests wait for resume. The latest request
+per drive or setting wins. These pending host commands stay outside snapshots.
+Closing the window detaches the session for host cleanup. The legacy REST
+start and stop routes still alias resume and pause.
+
 ## Suspending a machine
 
 The owner can call `Emulator::suspend(self)` after an instruction, scanline
@@ -46,10 +76,10 @@ save leaves the caller in possession of the paused machine. Decode and
 validate the replacement before dropping the original.
 
 ```rust
-let paused = emulator.suspend();
-rumiga_desktop::save_state(path, &paused)?;
-let mut restored = rumiga_desktop::load_state(path)?.resume();
-restored.run_frame();
+let mut controller = MachineController::from(emulator);
+rumiga_desktop::save_state(path, controller.suspend().unwrap())?;
+let mut restored = MachineController::from(rumiga_desktop::load_state(path)?);
+restored.resume().unwrap().run_frame();
 ```
 
 Other hosts can choose their own representation. The desktop also exposes

@@ -3,6 +3,7 @@
 
 //! Integration tests that measure emulator behavior with real Kickstart images.
 
+use rumiga_core::MachineController;
 use rumiga_core::emulator::Emulator;
 use rumiga_core::memory::MemoryConfig;
 mod support;
@@ -300,9 +301,10 @@ fn kickstart_mid_frame_restore_tracks_uninterrupted_execution() {
     for _ in 0..137 {
         machine.run_scanline();
     }
-    let stopped = machine.suspend();
-    let mut restored = Emulator::restore(stopped.snapshot()).unwrap();
-    let mut original = stopped.resume();
+    let mut controller = MachineController::from(machine);
+    let paused = controller.suspend().unwrap();
+    let mut restored = Emulator::restore(paused.snapshot()).unwrap();
+    let original = controller.resume().unwrap();
     assert_eq!(restored.chipset.vpos, 137);
     for line in 0..625 {
         original.run_scanline();

@@ -37,6 +37,7 @@ pub type SharedWindow = Rc<RefCell<Window>>;
 pub struct DesktopVideo {
     window: SharedWindow,
     buffer: Vec<u32>,
+    dimensions: (usize, usize),
 }
 
 impl DesktopVideo {
@@ -67,7 +68,21 @@ impl DesktopVideo {
         Some(Self {
             window: Rc::new(RefCell::new(window)),
             buffer: vec![0; width * height],
+            dimensions: (width, height),
         })
+    }
+
+    /// Process window events while the guest is suspended. Use the same
+    /// minifb update method as normal presentation and keep the last image.
+    ///
+    /// # Errors
+    /// Returns an I/O error if the window cannot be refreshed.
+    pub fn refresh(&mut self) -> Result<(), PlatformError> {
+        let (width, height) = self.dimensions;
+        self.window
+            .borrow_mut()
+            .update_with_buffer(&self.buffer, width, height)
+            .map_err(|_| PlatformError::Io)
     }
 
     /// Returns a shared reference to the underlying window for use with [`DesktopInput`].
@@ -102,11 +117,8 @@ impl VideoOutput for DesktopVideo {
         // fails, and its own rate limiting blocks instead of refusing. A transport
         // failure was previously discarded here, so a dead window looked like a
         // healthy one to the caller.
-        self.window
-            .borrow_mut()
-            .update_with_buffer(&self.buffer, width as usize, height as usize)
-            .map(|()| FramePresentation::Presented)
-            .map_err(|_| PlatformError::Io)
+        self.dimensions = (width as usize, height as usize);
+        self.refresh().map(|()| FramePresentation::Presented)
     }
 }
 

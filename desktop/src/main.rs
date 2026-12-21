@@ -4,6 +4,7 @@
 //! Rumiga desktop binary — development and debugging target.
 
 mod network;
+mod session;
 mod storage;
 
 use std::fmt::Write as _;
@@ -29,6 +30,7 @@ use rumiga_core::memory::MemoryConfig;
 use rumiga_core::playfield::{DISPLAY_HEIGHT, DISPLAY_LEFT_HPOS, DISPLAY_WIDTH, PlayfieldState};
 use rumiga_core::replay::InputRecording;
 use rumiga_core::video::VideoStandard;
+use rumiga_core::{MachineController, MachineStatus};
 use rumiga_platform::Clock;
 use rumiga_platform::{CapabilityReport, FramePresentation, VideoOutput};
 use rumiga_platform_desktop::{DesktopBackend, DesktopClock, DesktopVideo, FileTraceSink};
@@ -69,7 +71,7 @@ enum ApiCommand {
 }
 
 struct SharedState {
-    pub running: bool,
+    pub lifecycle: MachineStatus,
     pub fps: f32,
     pub model: String,
     pub chip_ram_kb: u32,
@@ -183,17 +185,21 @@ async fn static_handler(
     }
 }
 
-async fn get_status(State(state): State<MachineState>) -> axum::response::Json<serde_json::Value> {
-    let s = state.lock().unwrap();
-    let model_enum = api_model_from_name(&s.model);
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::ok(
+impl SharedState {
+    fn status(&self) -> rumiga_api::MachineStatus {
+        let running = self.lifecycle == MachineStatus::Running;
         rumiga_api::MachineStatus {
-            running: s.running,
-            fps: s.fps,
-            model: model_enum,
-            network: s.network_status.clone(),
+            running,
+            fps: if running { self.fps } else { 0.0 },
+            model: api_model_from_name(&self.model),
+            network: self.network_status.clone(),
         }
-    )))
+    }
+}
+
+async fn get_status(State(state): State<MachineState>) -> axum::response::Json<serde_json::Value> {
+    let status = state.lock().unwrap().status();
+    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::ok(status)))
 }
 
 async fn get_config(State(state): State<MachineState>) -> axum::response::Json<serde_json::Value> {
@@ -257,23 +263,16 @@ fn api_model_from_name(model: &str) -> rumiga_api::AmigaModel {
 }
 
 fn support_bundle_from_state(s: &SharedState) -> rumiga_api::SupportBundle {
-    let model = api_model_from_name(&s.model);
+    let status = s.status();
     let screenshot_available =
         !s.screenshot.is_empty() && s.screenshot_width > 0 && s.screenshot_height > 0;
     let native_screenshot_available = !s.native_screenshot.is_empty()
         && s.native_screenshot_width > 0
         && s.native_screenshot_height > 0;
-    let status = rumiga_api::MachineStatus {
-        running: s.running,
-        fps: s.fps,
-        model: model.clone(),
-        network: s.network_status.clone(),
-    };
-
     rumiga_api::SupportBundle {
         schema: SUPPORT_BUNDLE_SCHEMA_ID.to_string(),
         machine: rumiga_api::SupportMachineSummary {
-            model,
+            model: status.model.clone(),
             chip_ram_kb: s.chip_ram_kb,
             slow_ram_kb: s.slow_ram_kb,
             fast_ram_kb: s.fast_ram_kb,
@@ -1511,8 +1510,11 @@ fn main() {
     let initial_height = presented_height(initial_rect, display_config.viewport.vertical_stretch);
     let initial_network_status = network_status_from_emulator(&launch_args.network, &emulator);
 
+    let frame_period = emulator.frame_period();
+    let mut controller = MachineController::from(emulator);
+    let mut deferred = Vec::new();
     let shared_state = Arc::new(Mutex::new(SharedState {
-        running: true,
+        lifecycle: controller.status(),
         fps: 50.0,
         model: model.name().to_string(),
         chip_ram_kb: config_summary.chip_ram_size / 1024,
@@ -1609,6 +1611,7 @@ fn main() {
 
     let window_handle = video.window_handle();
 
+    let mut keys_down = Vec::new();
     let mut last_mouse: Option<(f32, f32)> = None;
     let mut mouse_accum_x = 0.0f32;
     let mut mouse_accum_y = 0.0f32;
@@ -1618,7 +1621,6 @@ fn main() {
 
     // Pacing and frame-rate measurement own host time here, not in the core.
     let mut clock = DesktopClock::new();
-    let frame_period = emulator.frame_period();
     let mut frames_since_sample = 0_u32;
     // Frames the display refused. This backend reports no backpressure, so a
     // non-zero count would mean the contract changed under the shell.
@@ -1633,92 +1635,16 @@ fn main() {
             break;
         }
 
-        // Drain and execute pending API commands
-        let commands = {
-            let mut s = shared_state.lock().unwrap();
-            std::mem::take(&mut s.pending_commands)
-        };
+        session::process_commands(
+            &mut controller,
+            &mut deferred,
+            &shared_state,
+            &mut network_backend,
+            &mut floppy_paths,
+        );
 
-        for cmd in commands {
-            match cmd {
-                ApiCommand::Reset => {
-                    eprintln!("API: Resetting machine...");
-                    emulator.cpu.reset(&mut emulator.memory);
-                }
-                ApiCommand::Pause => {
-                    eprintln!("API: Pausing emulation...");
-                    let mut s = shared_state.lock().unwrap();
-                    s.running = false;
-                }
-                ApiCommand::Resume => {
-                    eprintln!("API: Resuming emulation...");
-                    let mut s = shared_state.lock().unwrap();
-                    s.running = true;
-                }
-                ApiCommand::InsertFloppy {
-                    drive_idx,
-                    path,
-                    data,
-                } => {
-                    eprintln!("API: Inserting floppy {path} into DF{drive_idx}");
-                    emulator.insert_floppy(drive_idx, data);
-                    shared_state.lock().unwrap().floppy[drive_idx] = Some(path.clone());
-                    floppy_paths[drive_idx] = Some(path);
-                }
-                ApiCommand::EjectFloppy { drive_idx } => {
-                    eprintln!("API: Ejecting floppy from DF{drive_idx}");
-                    let _ = emulator.extract_floppy(drive_idx);
-                    shared_state.lock().unwrap().floppy[drive_idx] = None;
-                    floppy_paths[drive_idx] = None;
-                }
-                ApiCommand::UpdateAudioSeparation { separation } => {
-                    eprintln!("API: Updating audio separation to {separation}%");
-                    emulator.audio.apply_separation(separation);
-                    let mut s = shared_state.lock().unwrap();
-                    s.stereo_separation = separation;
-                }
-                ApiCommand::UpdateFloppySpeed { percent } => {
-                    eprintln!("API: Updating floppy speed to {percent}%");
-                    emulator.set_floppy_speed_percent(percent);
-                    let mut s = shared_state.lock().unwrap();
-                    s.floppy_speed_percent = percent;
-                }
-                ApiCommand::UpdateNetwork { config } => {
-                    eprintln!(
-                        "API: Updating network backend to {}",
-                        config.backend.as_str()
-                    );
-                    if let Err(e) = network_backend.configure(&config, &mut emulator) {
-                        eprintln!("API Error: Failed to update network backend: {e}");
-                    }
-                    let network_status = network_status_from_emulator(&config, &emulator);
-                    let mut s = shared_state.lock().unwrap();
-                    s.network = config;
-                    s.network_status = network_status;
-                }
-            }
-        }
-
-        let is_running = {
-            let s = shared_state.lock().unwrap();
-            s.running
-        };
-
-        if is_running {
-            // Pass key events to emulator
-            {
-                let win = window_handle.borrow();
-                for key in win.get_keys_pressed(minifb::KeyRepeat::No) {
-                    if let Some(keycode) = map_key_to_amiga(key) {
-                        emulator.key_event(keycode, true);
-                    }
-                }
-                for key in win.get_keys_released() {
-                    if let Some(keycode) = map_key_to_amiga(key) {
-                        emulator.key_event(keycode, false);
-                    }
-                }
-            }
+        if let Some(emulator) = controller.running_mut() {
+            session::sync_keys(emulator, &mut keys_down, window_handle.borrow().get_keys());
 
             // Pass mouse events to emulator
             {
@@ -1764,12 +1690,12 @@ fn main() {
             }
 
             emulator.run_frame();
-            if let Err(e) = network_backend.pump(&emulator) {
+            if let Err(e) = network_backend.pump(emulator) {
                 eprintln!("Network backend error: {e}");
             }
             let network_status = {
                 let network = shared_state.lock().unwrap().network.clone();
-                network_status_from_emulator(&network, &emulator)
+                network_status_from_emulator(&network, emulator)
             };
             let framebuffer = emulator.framebuffer();
             let display_config = {
@@ -1815,6 +1741,14 @@ fn main() {
                 s.network_status = network_status;
             }
             emulator.clear_frame_ready();
+            frames_since_sample += 1;
+        } else {
+            // Keep close and Escape responsive without polling the guest.
+            last_mouse = None;
+            if let Err(error) = video.refresh() {
+                eprintln!("Failed to refresh paused display: {error}");
+                break;
+            }
         }
 
         // Pace to the emulated frame period. `pace` reports what the host actually
@@ -1822,7 +1756,6 @@ fn main() {
         let spent = clock.now().saturating_sub(frame_started);
         clock.pace(frame_period.saturating_sub(spent));
 
-        frames_since_sample += 1;
         let sample_elapsed = clock.now().saturating_sub(sample_started);
         if sample_elapsed >= FPS_SAMPLE_WINDOW {
             #[allow(
@@ -1835,6 +1768,11 @@ fn main() {
             sample_started = clock.now();
         }
     }
+
+    let stopped = controller.stop().expect("the desktop owns one session");
+    shared_state.lock().unwrap().lifecycle = controller.status();
+    // Recover the devices for host writeback. No more guest instructions run.
+    let mut emulator = stopped.resume();
 
     if frames_dropped > 0 {
         eprintln!("Display refused {frames_dropped} frames under backpressure.");
@@ -1856,8 +1794,6 @@ fn main() {
         );
     }
 
-    // Durability of the trace file is explicit, not a side effect of drop order.
-    emulator.flush_trace();
     write_input_recording_if_requested(&mut emulator, &launch_args);
 
     if let Err(e) = write_hdf_snapshot_if_requested(&emulator, &launch_args) {
@@ -4358,7 +4294,7 @@ mod tests {
 
     fn default_shared_state() -> SharedState {
         SharedState {
-            running: true,
+            lifecycle: MachineStatus::Running,
             fps: 50.0,
             model: "a1200".to_owned(),
             chip_ram_kb: 2048,
@@ -4381,6 +4317,100 @@ mod tests {
             native_screenshot_height: u32::try_from(HEIGHT).unwrap(),
             pending_commands: Vec::new(),
         }
+    }
+
+    #[test]
+    fn paused_desktop_defers_mutations_until_resume_in_command_order() {
+        let shared = Mutex::new(default_shared_state());
+        let mut controller = MachineController::new();
+        let machine = controller.start(MemoryConfig::a500()).unwrap();
+        machine.cpu.pc = 0x1000;
+        let mut deferred = Vec::new();
+        let mut backend = DesktopNetworkBackend::new();
+        let mut paths = [None, None, None, None];
+        let disk = |drive_idx, byte| ApiCommand::InsertFloppy {
+            drive_idx,
+            path: format!("{byte}.adf"),
+            data: vec![byte; 16],
+        };
+
+        shared.lock().unwrap().pending_commands = vec![
+            ApiCommand::Pause,
+            ApiCommand::Reset,
+            disk(0, 1),
+            disk(1, 2),
+            disk(0, 3),
+            ApiCommand::Pause,
+        ];
+        session::process_commands(
+            &mut controller,
+            &mut deferred,
+            &shared,
+            &mut backend,
+            &mut paths,
+        );
+        assert_eq!(shared.lock().unwrap().lifecycle, MachineStatus::Suspended);
+        let status = shared.lock().unwrap().status();
+        assert!(!status.running);
+        assert_eq!(status.fps.to_bits(), 0.0_f32.to_bits());
+        assert_eq!(deferred.len(), 3);
+        assert!(paths.iter().all(Option::is_none));
+        let frozen = controller.suspended().unwrap().state();
+        assert_eq!(frozen.cpu.pc, 0x1000);
+        assert!(frozen.floppy.drives[0].data.is_none());
+
+        shared.lock().unwrap().pending_commands =
+            vec![ApiCommand::Resume, disk(1, 4), ApiCommand::Pause];
+        session::process_commands(
+            &mut controller,
+            &mut deferred,
+            &shared,
+            &mut backend,
+            &mut paths,
+        );
+        assert!(deferred.is_empty());
+        assert_eq!(paths[0].as_deref(), Some("3.adf"));
+        assert_eq!(paths[1].as_deref(), Some("4.adf"));
+        let frozen = controller.suspended().unwrap().state();
+        assert_ne!(frozen.cpu.pc, 0x1000);
+        assert_eq!(frozen.frames_run, 0);
+
+        shared.lock().unwrap().pending_commands = vec![ApiCommand::Resume, ApiCommand::Resume];
+        session::process_commands(
+            &mut controller,
+            &mut deferred,
+            &shared,
+            &mut backend,
+            &mut paths,
+        );
+        assert_eq!(shared.lock().unwrap().lifecycle, MachineStatus::Running);
+        assert_eq!(
+            controller.running_mut().unwrap().extract_floppy(1),
+            Some(vec![4; 16])
+        );
+    }
+
+    #[test]
+    fn resume_reconciles_keys_released_while_the_window_was_paused() {
+        let mut controller = MachineController::new();
+        let machine = controller.start(MemoryConfig::a500()).unwrap();
+        let mut keys = Vec::new();
+        session::sync_keys(machine, &mut keys, vec![Key::A, Key::B]);
+        let paused = controller.suspend().unwrap();
+        assert_eq!(paused.state().key_events.iter().count(), 2);
+        session::sync_keys(controller.resume().unwrap(), &mut keys, vec![Key::B]);
+        let stopped = controller.stop().unwrap();
+        let a = map_key_to_amiga(Key::A).unwrap();
+        let b = map_key_to_amiga(Key::B).unwrap();
+        assert_eq!(
+            stopped
+                .state()
+                .key_events
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [(a, true), (b, true), (a, false)]
+        );
     }
 
     #[test]

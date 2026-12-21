@@ -5,13 +5,13 @@
 //! before taking ownership of the machine. Reconnect them after resume.
 //!
 //! ```no_run
-//! # use rumiga_core::emulator::Emulator;
+//! # use rumiga_core::{MachineController, emulator::Emulator};
 //! # use std::path::Path;
 //! # fn example(machine: Emulator, path: &Path) -> std::io::Result<()> {
-//! let paused = machine.suspend();
-//! rumiga_desktop::save_state(path, &paused)?;
-//! let mut restored = rumiga_desktop::load_state(path)?.resume();
-//! restored.run_frame();
+//! let mut controller = MachineController::from(machine);
+//! rumiga_desktop::save_state(path, controller.suspend().unwrap())?;
+//! let mut restored = MachineController::from(rumiga_desktop::load_state(path)?);
+//! restored.resume().unwrap().run_frame();
 //! # Ok(())
 //! # }
 //! ```
@@ -73,7 +73,7 @@ pub fn atomic_write_file(path: &Path, data: &[u8]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rumiga_core::{emulator::Emulator, memory::MemoryConfig};
+    use rumiga_core::{MachineController, MachineStatus, emulator::Emulator, memory::MemoryConfig};
 
     #[test]
     fn disk_round_trip_and_failed_replacement_preserve_the_last_good_state() {
@@ -81,17 +81,22 @@ mod tests {
         let path = dir.path().join("session.rumiga-state");
         let mut machine = Emulator::new(MemoryConfig::a500());
         machine.memory.chip_ram[7] = 42;
-        save_state(&path, &machine.suspend()).unwrap();
-        let mut restored = load_state(&path).unwrap().resume();
+        let mut controller = MachineController::from(machine);
+        save_state(&path, controller.suspend().unwrap()).unwrap();
+        let mut loaded = MachineController::from(load_state(&path).unwrap());
+        assert_eq!(loaded.status(), MachineStatus::Suspended);
+        let restored = loaded.resume().unwrap();
         assert_eq!(restored.memory.chip_ram[7], 42);
         restored.memory.chip_ram[7] = 99;
-        save_state(&path, &restored.suspend()).unwrap();
+        save_state(&path, &loaded.stop().unwrap()).unwrap();
+        assert_eq!(loaded.status(), MachineStatus::Stopped);
+        assert!(save_state(dir.path(), controller.suspended().unwrap()).is_err());
+        assert_eq!(controller.resume().unwrap().memory.chip_ram[7], 42);
         let mut invalid = Emulator::new(MemoryConfig::a500());
         invalid.framebuffer.clear();
         let paused = invalid.suspend();
         assert!(save_state(&path, &paused).is_err());
         assert_eq!(load_state(&path).unwrap().resume().memory.chip_ram[7], 99);
-        assert!(save_state(dir.path(), &load_state(&path).unwrap()).is_err());
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     }
 }
