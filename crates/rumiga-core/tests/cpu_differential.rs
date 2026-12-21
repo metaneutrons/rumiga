@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Fabian Schmieder
 
-//! Hermetic differential evidence for the active 68000 core.
+//! Hermetic differential evidence for the active 68k core.
 //!
-//! The independent `m68000` workspace crate is the comparison oracle. The
-//! explicit checkpoints keep this test useful even if both implementations
-//! regress in the same way.
+//! The independent `m68000` workspace crate and frozen checkpoints cover
+//! the 68000. The 68020 register test follows the processor manual.
 
 use m68000::{M68000, cpu_details::Mc68000};
 use rumiga_core::{emulator::Emulator, memory::MemoryConfig};
@@ -279,4 +278,27 @@ fn movem_preserves_sparse_register_order_and_sign_extends_words() {
     assert_eq!(machine.cpu.dar[1], u32::MAX);
     assert_eq!(machine.cpu.dar[6], 0x42);
     assert_eq!(machine.cpu.dar[8], 0x204);
+}
+
+// M68020 User's Manual, section 4.3.1 (CACR).
+// https://www.nxp.com/docs/en/reference-manual/M68020UM.pdf#page=51
+// The first register divergence from m68k 0.1.5 in the A1200 boot trace
+// was a MOVEC read after writing 0x0a09. Only E and F may read back.
+#[test]
+fn a1200_movec_reads_only_persistent_cache_control_bits() {
+    let mut machine = Emulator::new(MemoryConfig::a1200());
+    machine.memory.overlay = false;
+    machine.cpu.set_sr(0x2700);
+    machine.memory.chip_ram_mut()[0x100..0x108].copy_from_slice(&[
+        0x4e, 0x7b, 0x00, 0x02, // MOVEC D0,CACR
+        0x4e, 0x7a, 0x20, 0x02, // MOVEC CACR,D2
+    ]);
+    for (write, expected) in [(0x0a09, 1), (0xffff_ffff, 3), (0x0c, 0)] {
+        machine.cpu.pc = 0x100;
+        machine.cpu.dar[0] = write;
+        machine.step_instruction();
+        machine.step_instruction();
+        assert_eq!(machine.cpu.pc, 0x108);
+        assert_eq!(machine.cpu.dar[2], expected);
+    }
 }
