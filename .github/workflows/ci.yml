@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -47,6 +48,9 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: commit-policy-linux
+
+      - name: Test commit policy
+        run: cargo +1.98.1 test --locked -p rumiga-xtask commit_policy::tests
 
       - name: Run commit policy gate
         env:
@@ -102,6 +106,9 @@ jobs:
 
       - name: Run lockfile gate
         run: cargo +1.98.1 xtask ci --gate lockfiles
+
+      - name: Validate Git hook configuration
+        run: web/node_modules/.bin/lefthook validate
 
       - name: Publish lockfile summary
         if: always()
