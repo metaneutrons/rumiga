@@ -60,13 +60,8 @@ impl SuspendedMachine {
 #[cfg(feature = "std")]
 impl Emulator {
     fn validate_state(&self) -> Result<(), StateError> {
-        if self.framebuffer.len() != super::FRAMEBUFFER_SIZE
-            || self.chipset.hpos > crate::chipset::HPOS_MAX
-            || self.chipset.vpos > self.video_standard().last_line()
-            || self.early_video_scanlines.len() > super::EARLY_VIDEO_SCANLINE_DUMP
-        {
-            return Err(StateError::InvalidState("video"));
-        }
+        self.validate_video()?;
+        self.validate_input()?;
         if !self
             .memory
             .matches_configuration(self.cpu.cpu_type, self.video_standard())
@@ -79,10 +74,32 @@ impl Emulator {
         if !self.memory.a2065.borrow().valid_state() {
             return Err(StateError::InvalidState("A2065"));
         }
+        Ok(())
+    }
+
+    fn validate_video(&self) -> Result<(), StateError> {
+        if self.framebuffer.len() != super::FRAMEBUFFER_SIZE
+            || self.chipset.hpos > crate::chipset::HPOS_MAX
+            || self.chipset.vpos > self.video_standard().last_line()
+            || self.early_video_scanlines.len() > super::EARLY_VIDEO_SCANLINE_DUMP
+        {
+            return Err(StateError::InvalidState("video"));
+        }
+        Ok(())
+    }
+
+    fn validate_input(&self) -> Result<(), StateError> {
+        use crate::replay::InputRecording;
         if let Some((recording, cursor)) = &self.replay {
-            if *cursor > recording.len() || !recording.events().is_sorted_by_key(|e| e.frame) {
+            if *cursor > recording.len()
+                || InputRecording::validate_order(recording.events()).is_err()
+            {
                 return Err(StateError::InvalidState("input replay"));
             }
+        }
+        if let Some(recorder) = &self.input_recorder {
+            InputRecording::validate_order(recorder.events())
+                .map_err(|_| StateError::InvalidState("input recorder"))?;
         }
         Ok(())
     }
