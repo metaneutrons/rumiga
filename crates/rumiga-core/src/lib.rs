@@ -6,7 +6,7 @@
 //! This crate implements the Amiga custom chipset, memory subsystem, and
 //! timing engine.
 //!
-//! The default `std` feature retains background blitter execution. Embedded
+//! The desktop uses the default `std` feature. Embedded
 //! consumers select the mutually exclusive `no_std` profile with
 //! `--no-default-features --features no_std`; that profile requires an
 //! allocator, excludes host-only services, and forwards `no_std` to `m68k`. The

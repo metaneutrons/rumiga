@@ -52,6 +52,14 @@ const LINE_WIDTH: u16 = {
     DISPLAY_WIDTH as u16
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct PaletteWrite {
+    pub hpos: u16,
+    pub index: usize,
+    pub value: u16,
+    pub bplcon3: u16,
+}
+
 /// Playfield state holding all registers and data needed for bitplane rendering.
 #[derive(Debug, Clone)]
 pub struct PlayfieldState {
@@ -180,17 +188,41 @@ impl PlayfieldState {
     /// For each pixel position, bitplane bits are combined (plane 0 = LSB) to
     /// form a palette index. Pixels outside the display window use `color[0]`.
     pub fn render_scanline(&mut self, line: u16, chip_ram: &[u8], line_buffer: &mut [u16]) {
-        let (hstart, hstop, vstart, vstop) = self.display_window();
-        let bg_color = if self.color_aga[0] == 0 && self.color[0] != 0 {
-            let c = self.color[0];
-            let r = ((c >> 8) & 0xF) as u32;
-            let g = ((c >> 4) & 0xF) as u32;
-            let b = (c & 0xF) as u32;
-            (r | (r << 4)) << 16 | (g | (g << 4)) << 8 | (b | (b << 4))
+        self.render_with_palette(line, chip_ram, line_buffer, &[]);
+    }
+
+    pub(crate) fn apply_palette_write(&mut self, write: PaletteWrite) {
+        let c = write.value & 0x0fff;
+        self.color[write.index] = c;
+        let bank = usize::from((write.bplcon3 >> 13) & 7);
+        let rgb = &mut self.color_aga[bank * 32 + write.index];
+        let nibbles =
+            u32::from((c >> 8) & 15) << 16 | u32::from((c >> 4) & 15) << 8 | u32::from(c & 15);
+        *rgb = if write.bplcon3 & 0x0200 != 0 {
+            (*rgb & 0x00f0_f0f0) | nibbles
         } else {
-            self.color_aga[0]
+            nibbles * 17
         };
-        let bg = rgb888_to_rgb565(bg_color);
+    }
+
+    fn background(&self) -> u32 {
+        if self.color_aga[0] != 0 {
+            return self.color_aga[0];
+        }
+        let c = u32::from(self.color[0]);
+        ((c & 0xf00) << 8 | (c & 0xf0) << 4 | (c & 0xf)) * 17
+    }
+
+    pub(crate) fn render_with_palette(
+        &mut self,
+        line: u16,
+        chip_ram: &[u8],
+        line_buffer: &mut [u16],
+        mut writes: &[PaletteWrite],
+    ) {
+        let (hstart, hstop, vstart, vstop) = self.display_window();
+        let bg_color = self.background();
+        let mut bg = rgb888_to_rgb565(bg_color);
 
         let num_planes = self.num_planes().min(MAX_PLANES);
         let hires = self.bplcon0 & 0x8000 != 0;
@@ -207,6 +239,15 @@ impl PlayfieldState {
 
         for px in 0..LINE_WIDTH {
             let raster_hpos = DISPLAY_LEFT_HPOS + (px / 2);
+            // One colour clock spans two lores positions (four output pixels).
+            while let Some((write, rest)) = writes.split_first() {
+                if write.hpos * 2 > raster_hpos {
+                    break;
+                }
+                self.apply_palette_write(*write);
+                writes = rest;
+                bg = rgb888_to_rgb565(self.background());
+            }
             if !line_visible || num_planes == 0 || raster_hpos < hstart || raster_hpos >= hstop {
                 if let Some(dest) = line_buffer.get_mut(usize::from(px)) {
                     *dest = bg;
@@ -308,6 +349,9 @@ impl PlayfieldState {
             }
         }
 
+        for write in writes {
+            self.apply_palette_write(*write);
+        }
         while line_visible && words_fetched < fetch_words {
             for plane in 0..num_planes {
                 self.fetch_bitplane_word(plane, chip_ram);

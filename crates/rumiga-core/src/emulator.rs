@@ -143,7 +143,7 @@ pub struct Emulator {
     pub memory: AmigaMemory,
     /// Custom chip register state.
     pub chipset: CustomChipState,
-    /// Cycle-accurate event scheduler.
+    /// Experimental scheduler. The scanline loop does not advance it yet.
     pub events: EventScheduler,
     /// Copper coprocessor.
     pub copper: CopperState,
@@ -180,13 +180,8 @@ pub struct Emulator {
     /// `collect()` allocated roughly once per scanline, which a one-minute measurement
     /// showed as 978,521 allocations.
     guest_reg_writes: Vec<(u16, u16)>,
-    /// Pending copper register writes for the scanline being run.
-    ///
-    /// Retained across scanlines and cleared before each use. A fresh `Vec` per scanline
-    /// allocated whenever the copper produced at least one write, which the allocation
-    /// measurement showed happening once per frame on a small copper list and more often
-    /// on a real one.
-    copper_writes: Vec<(u16, u16)>,
+    /// Palette writes retained until the beam reaches their horizontal position.
+    copper_writes: Vec<playfield::PaletteWrite>,
     /// Optional injected sink for instruction tracing.
     trace_sink: Option<Box<dyn TraceSink + Send>>,
     /// Optional trace limit (number of instructions).
@@ -209,8 +204,6 @@ pub struct Emulator {
     mouse_dx: i16,
     /// Mouse delta Y accumulator.
     mouse_dy: i16,
-    /// Cached `GfxBase` address (discovered once from library list).
-    gfxbase_cache: u32,
     /// Mouse button state (left pressed).
     mouse_left: bool,
     /// Mouse button state (right pressed).
@@ -297,7 +290,6 @@ impl Emulator {
             key_events: BoundedQueue::new(MAX_KEY_EVENTS, KEY_EVENT_OVERFLOW),
             mouse_dx: 0,
             mouse_dy: 0,
-            gfxbase_cache: 0,
             mouse_left: false,
             mouse_right: false,
             mouse_x_counter: 0,
@@ -752,41 +744,29 @@ impl Emulator {
         }
         let vpos = self.chipset.vpos;
 
-        // Run copper for this scanline
+        // A Copper MOVE takes effect at its beam position. Keep the colour
+        // changes for the pixel loop, including the bank selected at the MOVE.
+        self.copper_writes.clear();
         if self.copper.enabled {
-            let chip_ram = self.memory.chip_ram();
-            // Reuse the retained buffer. `core::mem::take` moves it out so the borrow of
-            // chip RAM below does not conflict with holding `&mut self`; the buffer is put
-            // back before this block ends, keeping its capacity.
-            let mut copper_writes = core::mem::take(&mut self.copper_writes);
-            copper_writes.clear();
             for h in 0u16..227 {
-                if let Some(action) = self.copper.cycle(chip_ram, vpos, h) {
-                    match action {
-                        CopperAction::WriteRegister { offset, value } => {
-                            // COPJMP1/2 must be handled immediately (affects copper PC)
-                            match offset {
-                                custom::COPJMP1 => self.copper.strobe_cop1(),
-                                custom::COPJMP2 => {
-                                    self.copper.strobe_cop2();
-                                }
-                                _ => copper_writes.push((offset, value)),
-                            }
-                        }
-                    }
+                let Some(CopperAction::WriteRegister { offset, value }) =
+                    self.copper.cycle(self.memory.chip_ram(), vpos, h)
+                else {
+                    continue;
+                };
+                self.memory.custom_regs[usize::from(offset / 2)] = value;
+                if (custom::COLOR00..=custom::COLOR31).contains(&offset) {
+                    self.chipset.write_register(offset, value);
+                    self.copper_writes.push(playfield::PaletteWrite {
+                        hpos: h,
+                        index: usize::from((offset - custom::COLOR00) / 2),
+                        value,
+                        bplcon3: self.playfield.bplcon3,
+                    });
+                } else {
+                    self.dispatch_register_write(offset, value);
                 }
             }
-            // Drain rather than consume, so the buffer survives to be put back with its
-            // capacity intact.
-            #[allow(
-                clippy::iter_with_drain,
-                reason = "into_iter would consume the buffer and reintroduce the per-scanline allocation this retains"
-            )]
-            for (offset, value) in copper_writes.drain(..) {
-                self.memory.custom_regs[(offset / 2) as usize] = value;
-                self.dispatch_register_write(offset, value);
-            }
-            self.copper_writes = copper_writes;
         }
 
         // Sync playfield state from shadow registers (copper has updated them)
@@ -799,10 +779,6 @@ impl Emulator {
         self.playfield.diwhigh = regs[(custom::DIWHIGH / 2) as usize];
         self.playfield.ddfstrt = regs[(0x092 / 2) as usize];
         self.playfield.ddfstop = regs[(0x094 / 2) as usize];
-        for i in 0usize..32 {
-            let c = regs[0x180 / 2 + i];
-            self.playfield.color[i] = c & 0x0FFF;
-        }
 
         // Render this scanline AFTER copper sets up registers for this line.
         let (_, _, vstart, vstop) = self.playfield.display_window();
@@ -846,8 +822,12 @@ impl Emulator {
             }
 
             let mut line_buffer = [0u16; DISPLAY_WIDTH];
-            self.playfield
-                .render_scanline(vpos, chip_ram, &mut line_buffer);
+            self.playfield.render_with_palette(
+                vpos,
+                chip_ram,
+                &mut line_buffer,
+                &self.copper_writes,
+            );
             self.playfield.bplcon0 = saved_bplcon0;
 
             // Sprite DMA and rendering
@@ -917,6 +897,10 @@ impl Emulator {
             }
             let offset = usize::from(framebuffer_line) * DISPLAY_WIDTH;
             self.framebuffer[offset..offset + DISPLAY_WIDTH].copy_from_slice(&line_buffer);
+        } else {
+            for write in &self.copper_writes {
+                self.playfield.apply_palette_write(*write);
+            }
         }
 
         // CIA E-clock: ~45 ticks per scanline (709379 Hz / 15625 Hz)
@@ -1002,47 +986,6 @@ impl Emulator {
                 self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
             }
 
-            // Pre-allocate signal bit 31 in the boot task's tc_SigAlloc.
-            // On real hardware, input.device or timer.device allocates this bit
-            // before Intuition runs. Our device initialization timing differs,
-            // leaving bit 31 free. Intuition then allocates it and later
-            // FreeEntry incorrectly frees a stack-allocated buffer, corrupting
-            // the memory free list.
-            if self.total_cycles > 5_000_000 && self.total_cycles < 5_100_000 {
-                let chip = self.memory.chip_ram_mut();
-                if chip.len() > 8 {
-                    let eb = u32::from_be_bytes([chip[4], chip[5], chip[6], chip[7]]) as usize;
-                    if eb > 0 && eb + 0x118 < chip.len() {
-                        let tt = u32::from_be_bytes([
-                            chip[eb + 0x114],
-                            chip[eb + 0x115],
-                            chip[eb + 0x116],
-                            chip[eb + 0x117],
-                        ]) as usize;
-                        if tt > 0 && tt + 0x16 < chip.len() {
-                            // Set bit 31 in tc_SigAlloc (offset $12 from task)
-                            chip[tt + 0x12] |= 0x80;
-                        }
-                    }
-                }
-            }
-
-            // On real hardware, the graphics.library VBLANK server writes
-            // GfxBase->copinit to COP1LC every frame. Our interrupt delivery
-            // timing doesn't allow the handler to run before restart, so we
-            // read copinit directly. GfxBase is cached after first discovery.
-            if let Some(copinit) = self.gfx_copinit() {
-                if copinit != 0
-                    && copinit < u32::try_from(self.memory.chip_ram().len()).unwrap_or(u32::MAX)
-                {
-                    self.copper.cop1lc = copinit;
-                }
-            }
-            // Sync colors from ViewPort ColorMap into the copper list.
-            // On real hardware, LoadRGB4 updates both ColorMap and copper list
-            // via DspIns. Our MrgCop doesn't set DspIns, so we patch the copper
-            // list directly from the ColorMap at VBLANK.
-            self.sync_colormap_to_copper();
             self.copper.restart_vertical_blank();
             self.frame_ready = true;
             // Reset sprites for new frame — they re-fetch pos/ctl from DMA
@@ -1055,23 +998,6 @@ impl Emulator {
             // Reset mouse deltas at frame boundary
             self.mouse_dx = 0;
             self.mouse_dy = 0;
-
-            // Set unit+$126 = 1 (disk changed) once trackdisk's unit exists.
-            // On real hardware, CIA-B FLAG fires on DSKCHANGE when no disk is
-            // present, and trackdisk's EXTER handler sets this flag. We set it
-            // directly because the FLAG timing during early boot is complex.
-            {
-                let off = 0x4856usize; // unit ($C04730) + $126 = $C04856
-                if self.memory.slow_ram.len() > off
-                    && self.memory.slow_ram[off] == 0
-                    && self.memory.slow_ram[0x4730] != 0
-                // unit exists
-                {
-                    self.memory.slow_ram[off] = 1;
-                }
-            }
-
-            // CIA-B FLAG mask enabled for DSKCHANGE detection.
         }
 
         // Sync INTREQR/INTENAR so the CPU reads correct values in interrupt handlers
@@ -1207,35 +1133,17 @@ impl Emulator {
             }
             o if (custom::COLOR00..=custom::COLOR31).contains(&o) => {
                 self.chipset.write_register(o, value);
-                let idx = ((o - custom::COLOR00) / 2) as usize;
-                self.playfield.color[idx] = value & 0x0FFF;
-
-                let bank = ((self.playfield.bplcon3 >> 13) & 7) as usize;
-                let colreg = bank * 32 + idx;
-
-                let r4 = ((value >> 8) & 0x0F) as u32;
-                let g4 = ((value >> 4) & 0x0F) as u32;
-                let b4 = (value & 0x0F) as u32;
-
-                let loct = (self.playfield.bplcon3 & 0x0200) != 0;
-                if loct {
-                    let old_color = self.playfield.color_aga[colreg];
-                    let old_r = (old_color >> 16) & 0xFF;
-                    let old_g = (old_color >> 8) & 0xFF;
-                    let old_b = old_color & 0xFF;
-
-                    let new_r = (old_r & 0xF0) | r4;
-                    let new_g = (old_g & 0xF0) | g4;
-                    let new_b = (old_b & 0xF0) | b4;
-
-                    self.playfield.color_aga[colreg] = (new_r << 16) | (new_g << 8) | new_b;
-                } else {
-                    let new_r = (r4 << 4) | r4;
-                    let new_g = (g4 << 4) | g4;
-                    let new_b = (b4 << 4) | b4;
-
-                    self.playfield.color_aga[colreg] = (new_r << 16) | (new_g << 8) | new_b;
-                }
+                self.playfield.apply_palette_write(playfield::PaletteWrite {
+                    hpos: 0,
+                    index: usize::from((o - custom::COLOR00) / 2),
+                    value,
+                    bplcon3: self.playfield.bplcon3,
+                });
+            }
+            custom::AUD0VOL | custom::AUD1VOL | custom::AUD2VOL | custom::AUD3VOL => {
+                // WinUAE audio.cpp, update_volume: seven writable bits, capped at 64.
+                let channel = usize::from((offset - custom::AUD0VOL) / 0x10);
+                self.audio.channels[channel].volume = (value & 0x7f).min(64);
             }
             o if (custom::BPL1PTH..=custom::BPL6PTL).contains(&o) => {
                 let reg_idx = ((o - custom::BPL1PTH) / 2) as usize;
@@ -1269,8 +1177,6 @@ impl Emulator {
                         self.sprites.sprites[sprite].active = false;
                     }
                 }
-                // Copper list sets up sprite pointers — ensure sprite DMA is active
-                self.chipset.dmacon |= custom::DMA_SPRITE;
             }
             o if (custom::SPR0POS..=custom::SPR7DATB).contains(&o) => {
                 let reg_idx = ((o - custom::SPR0POS) / 2) as usize;
@@ -1516,117 +1422,6 @@ impl Emulator {
             None => digest.write_u16(0),
         }
         digest.finish()
-    }
-
-    /// Read GfxBase->copinit (the system copper list pointer).
-    /// Caches `GfxBase` after first successful lookup.
-    fn gfx_copinit(&mut self) -> Option<u32> {
-        if self.gfxbase_cache == 0 {
-            // Find GfxBase by traversing the library list
-            let chip = self.memory.chip_ram();
-            if chip.len() < 8 {
-                return None;
-            }
-            let eb = u32::from_be_bytes([chip[4], chip[5], chip[6], chip[7]]);
-            if eb == 0 {
-                return None;
-            }
-            // LibList at ExecBase + $17A: traverse nodes looking for graphics.library
-            let mut node = self.read_long_phys(eb + 0x17A)?;
-            for _ in 0..30 {
-                if node == 0 {
-                    break;
-                }
-                // Check lib_Node.ln_Name for "graphics"
-                let name_ptr = self.read_long_phys(node + 10)?;
-                if (0x00FC_0000..0x0100_0000).contains(&name_ptr) {
-                    let rom_off = (name_ptr - 0x00FC_0000) as usize;
-                    if rom_off + 8 < self.memory.rom_data().len()
-                        && &self.memory.rom_data()[rom_off..rom_off + 8] == b"graphics"
-                    {
-                        self.gfxbase_cache = node;
-                        break;
-                    }
-                }
-                // Next node
-                node = self.read_long_phys(node)?;
-            }
-        }
-        if self.gfxbase_cache == 0 {
-            return None;
-        }
-        // Read copinit at GfxBase + $26
-        let copinit = self.read_long_phys(self.gfxbase_cache + 0x26)?;
-        Some(copinit)
-    }
-
-    /// Read a big-endian u32 from physical memory (chip RAM or slow RAM).
-    fn read_long_phys(&self, addr: u32) -> Option<u32> {
-        let a = addr as usize;
-        if a + 3 < self.memory.chip_ram().len() {
-            let ram = self.memory.chip_ram();
-            Some(u32::from_be_bytes([
-                ram[a],
-                ram[a + 1],
-                ram[a + 2],
-                ram[a + 3],
-            ]))
-        } else if addr >= 0x00C0_0000 {
-            let off = (addr - 0x00C0_0000) as usize;
-            if off + 3 < self.memory.slow_ram.len() {
-                let ram = &self.memory.slow_ram;
-                Some(u32::from_be_bytes([
-                    ram[off],
-                    ram[off + 1],
-                    ram[off + 2],
-                    ram[off + 3],
-                ]))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    }
-
-    /// Patch the copper list colors for the hand display.
-    ///
-    /// On real hardware, `LoadRGB4` updates the copper list via `DspIns`.
-    /// Since our `MrgCop` doesn't set `DspIns` and `ColorMap` is NULL,
-    /// `LoadRGB4` cannot update the copper list. We detect the hand display
-    /// (2 planes, BPL1PT in the hand bitmap area) and write the known
-    /// Kickstart 1.3 hand colors directly.
-    fn sync_colormap_to_copper(&mut self) {
-        let cop2 = self.copper.cop2lc as usize;
-        let chip = self.memory.chip_ram_mut();
-        if cop2 + 20 >= chip.len() {
-            return;
-        }
-        // Check if this is the hand copper list (COLOR00=$0FFF at cop2+4)
-        let first_reg = u16::from_be_bytes([chip[cop2 + 4], chip[cop2 + 5]]);
-        let first_val = u16::from_be_bytes([chip[cop2 + 6], chip[cop2 + 7]]);
-        if first_reg != 0x0180 || first_val != 0x0FFF {
-            return;
-        }
-        // Check if all 4 colors are $0FFF (unpatched)
-        let second_val = u16::from_be_bytes([chip[cop2 + 10], chip[cop2 + 11]]);
-        if second_val != 0x0FFF {
-            return; // Already patched or different list
-        }
-        // Patch with Kickstart 1.3 hand colors.
-        // COLOR00=$0FFF (white bg), COLOR01=$0000 (black outline),
-        // COLOR02=$077C (blue fill), COLOR03=$0BBB (gray highlight).
-        let colors: [u16; 4] = [0x0FFF, 0x0000, 0x077C, 0x0BBB];
-        for (i, &color) in colors.iter().enumerate() {
-            let off = cop2 + 4 + i * 4; // each color entry is 4 bytes (reg + value)
-            if off + 3 < chip.len() {
-                #[allow(clippy::cast_possible_truncation)]
-                {
-                    chip[off + 2] = (color >> 8) as u8;
-                    chip[off + 3] = color as u8;
-                }
-            }
-        }
     }
 
     /// Returns `true` if a complete frame has been rendered.

@@ -622,11 +622,11 @@ mod winuae_copper_execution_golden_vectors {
         assert_eq!(copper.state, CopperExecState::FetchFirst);
     }
 
-    /// WinUAE copper.cpp: WAIT with all-ones mask requires exact match.
+    /// WinUAE custom.cpp coppercomp compares the full masked horizontal position.
     #[test]
     fn test_copper_wait_all_ones_mask_exact_match() {
         // WAIT for vpos=80, hpos=40
-        let ir1: u16 = (80 << 8) | (40 << 1) | 1;
+        let ir1: u16 = (80 << 8) | 0x28 | 1;
         let ir2: u16 = (0x7F << 8) | (0x7F << 1);
         let (mut copper, ram) = enabled_copper(&[(ir1, ir2)]);
 
@@ -1088,7 +1088,7 @@ mod copper_hpos_regression_tests {
     #[test]
     fn test_copper_wait_passes_when_hpos_advances_past_target() {
         // WAIT for h=40 (vpos=0)
-        let ir1: u16 = (40 << 1) | 1;
+        let ir1: u16 = 0x28 | 1;
         let ir2: u16 = (0x7F << 8) | (0x7F << 1);
         let (mut copper, ram) = enabled_copper(&[(ir1, ir2)]);
 
@@ -1104,7 +1104,7 @@ mod copper_hpos_regression_tests {
     #[test]
     fn test_copper_wait_blocks_when_hpos_before_target() {
         // WAIT for h=100 (vpos=0)
-        let ir1: u16 = (100 << 1) | 1;
+        let ir1: u16 = 0x64 | 1;
         let ir2: u16 = (0x7F << 8) | (0x7F << 1);
         let (mut copper, ram) = enabled_copper(&[(ir1, ir2)]);
 
@@ -1120,7 +1120,7 @@ mod copper_hpos_regression_tests {
     #[test]
     fn test_copper_wait_passes_immediately_when_vpos_past_target() {
         // WAIT for v=50, h=100
-        let ir1: u16 = (50 << 8) | (100 << 1) | 1;
+        let ir1: u16 = (50 << 8) | 0x64 | 1;
         let ir2: u16 = (0x7F << 8) | (0x7F << 1);
         let (mut copper, ram) = enabled_copper(&[(ir1, ir2)]);
 
@@ -1154,7 +1154,7 @@ mod copper_hpos_regression_tests {
     #[test]
     fn test_copper_wait_then_move_sets_color_at_correct_hpos() {
         // WAIT h=44 (vpos=0), then MOVE COLOR00=$0F00
-        let wait_ir1: u16 = (44 << 1) | 1;
+        let wait_ir1: u16 = 0x2C | 1;
         let wait_ir2: u16 = (0x7F << 8) | (0x7F << 1);
         let (mut copper, ram) = enabled_copper(&[(wait_ir1, wait_ir2), (0x0180, 0x0F00)]);
 
@@ -1173,7 +1173,7 @@ mod copper_hpos_regression_tests {
     #[test]
     fn test_copper_full_scanline_color_changes() {
         // MOVE COLOR00=$0F00, WAIT h=100, MOVE COLOR00=$00F0
-        let wait_ir1: u16 = (100 << 1) | 1;
+        let wait_ir1: u16 = 0x64 | 1;
         let wait_ir2: u16 = (0x7F << 8) | (0x7F << 1);
         let (mut copper, ram) =
             enabled_copper(&[(0x0180, 0x0F00), (wait_ir1, wait_ir2), (0x0180, 0x00F0)]);
