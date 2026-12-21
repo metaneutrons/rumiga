@@ -2908,6 +2908,21 @@ fn write_rgb565_png(
         .map_err(|e| format!("Failed to write PNG data '{}': {e}", path.display()))
 }
 
+fn push_capture_image_json(json: &mut String, path: &Path) -> Result<(), String> {
+    let _ = writeln!(
+        json,
+        "  \"image\": {},",
+        json_string(&path.display().to_string())
+    );
+    let png = fs::read(path).map_err(|error| format!("Cannot hash capture image: {error}"))?;
+    let _ = writeln!(
+        json,
+        "  \"image_sha256\": {},",
+        json_string(&sha256_hex(&png))
+    );
+    Ok(())
+}
+
 fn write_capture_manifest(path: &Path, context: &CaptureManifestContext<'_>) -> Result<(), String> {
     create_parent_dirs(path)?;
 
@@ -2915,11 +2930,7 @@ fn write_capture_manifest(path: &Path, context: &CaptureManifestContext<'_>) -> 
     let _ = writeln!(json, "{{");
     push_manifest_schema_json(&mut json);
     push_manifest_producer_json(&mut json);
-    let _ = writeln!(
-        json,
-        "  \"image\": {},",
-        json_string(&context.image_path.display().to_string())
-    );
+    push_capture_image_json(&mut json, context.image_path)?;
     let _ = writeln!(json, "  \"model\": {},", json_string(context.model.name()));
     let _ = writeln!(
         json,
@@ -5314,11 +5325,12 @@ mod tests {
             sha256: "rom-hash".to_owned(),
         };
         let floppies: [Option<FileEvidence>; 4] = std::array::from_fn(|_| None);
-        let image_path = Path::new("rumiga.png");
         let manifest_path =
             std::env::temp_dir().join(format!("rumiga-manifest-test-{}.json", std::process::id()));
+        let image = manifest_path.with_extension("png");
+        write_rgb565_png(&image, &frame.pixels, frame.width, frame.height).unwrap();
         let context = CaptureManifestContext {
-            image_path,
+            image_path: &image,
             frame: &frame,
             args: &args,
             display: &display,
@@ -5336,6 +5348,11 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_str(&data).expect("manifest should be valid JSON");
         let _ = fs::remove_file(&manifest_path);
+        assert_eq!(
+            manifest["image_sha256"],
+            sha256_hex(&fs::read(&image).unwrap())
+        );
+        fs::remove_file(image).unwrap();
 
         assert_eq!(
             manifest["schema"]["id"],

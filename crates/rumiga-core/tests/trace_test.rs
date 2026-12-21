@@ -9,7 +9,9 @@
 //! layout byte for byte.
 
 use std::fmt;
+mod support;
 use std::sync::{Arc, Mutex};
+use support::read_media;
 
 use rumiga_core::TraceSink;
 use rumiga_core::emulator::Emulator;
@@ -162,22 +164,19 @@ fn emulator_remains_send() {
     assert_send::<Emulator>();
 }
 
-/// Kickstart image directory used by the opportunistic real-ROM coverage.
-fn rom_dir() -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("HOME")).join("Documents/retro/amiga_winuae/rom")
-}
-
 #[test]
-fn traces_a_real_kickstart_instruction_stream() {
-    let rom_file = rom_dir().join("kick.a1200.40.068.rom");
-    if !rom_file.exists() {
-        eprintln!("SKIP: ROM not found at {}", rom_file.display());
-        return;
-    }
+#[ignore = "requires a local A1200 Kickstart 3.1 ROM"]
+fn a1200_kickstart_records_have_expected_trace_layout() {
+    let rom = read_media("RUMIGA_A1200_ROM", "kick.a1200.40.068.rom");
+    assert_eq!(
+        rom.len(),
+        512 * 1024,
+        "A1200 Kickstart 3.1 ROM must be 512KB"
+    );
 
     let sink = RecordingSink::default();
     let mut emu = Emulator::new(MemoryConfig::a1200());
-    emu.load_rom(&std::fs::read(&rom_file).unwrap());
+    emu.load_rom(&rom);
     emu.set_trace_sink(Box::new(sink.clone()), Some(50));
 
     for _ in 0..100 {

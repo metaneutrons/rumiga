@@ -23,10 +23,52 @@
       "tracking": "M1-012"
     },
     {
-      "id": "harness:rumiga-core:test:boot_test:boot_kickstart_13_graphics_library_initializes_display_planes",
-      "reason_code": "known-cia-timer-initialization-blocker",
-      "reason": "The private-ROM Kickstart 1.3 graphics-library assertion is blocked by the documented CIA timer initialization defect.",
-      "tracking": "M6-003"
+      "id": "harness:rumiga-core:test:boot_test:kickstart_13_advances_cpu_after_five_frames",
+      "reason_code": "local-media",
+      "reason": "Requires a local Kickstart 1.3 ROM.",
+      "tracking": "evidence/README.md"
+    },
+    {
+      "id": "harness:rumiga-core:test:boot_test:kickstart_13_reset_pc_points_into_loaded_rom_and_cpu_executes",
+      "reason_code": "local-media",
+      "reason": "Requires a local Kickstart 1.3 ROM.",
+      "tracking": "evidence/README.md"
+    },
+    {
+      "id": "harness:rumiga-core:test:boot_test:kickstart_13_framebuffer_has_nonzero_pixels_after_100_frames",
+      "reason_code": "local-media",
+      "reason": "Requires a local Kickstart 1.3 ROM.",
+      "tracking": "evidence/README.md"
+    },
+    {
+      "id": "harness:rumiga-core:test:boot_test:kickstart_13_executes_for_150_frames_without_panicking",
+      "reason_code": "local-media",
+      "reason": "Requires a local Kickstart 1.3 ROM.",
+      "tracking": "evidence/README.md"
+    },
+    {
+      "id": "harness:rumiga-core:test:boot_test:kickstart_13_observes_two_or_more_configured_display_planes",
+      "reason_code": "local-media",
+      "reason": "Requires a local Kickstart 1.3 ROM.",
+      "tracking": "evidence/README.md"
+    },
+    {
+      "id": "harness:rumiga-core:test:boot_test:kickstart_31_a1200_executes_for_155_frames",
+      "reason_code": "local-media",
+      "reason": "Requires a local A1200 Kickstart 3.1 ROM.",
+      "tracking": "evidence/README.md"
+    },
+    {
+      "id": "harness:rumiga-core:test:boot_test:a1200_rom_and_hdf_issue_a_read_sector_command",
+      "reason_code": "local-media",
+      "reason": "Requires local A1200 Kickstart 3.1.4 and Workbench HDF images.",
+      "tracking": "evidence/README.md"
+    },
+    {
+      "id": "harness:rumiga-core:test:trace_test:a1200_kickstart_records_have_expected_trace_layout",
+      "reason_code": "local-media",
+      "reason": "Requires a local A1200 Kickstart 3.1 ROM.",
+      "tracking": "evidence/README.md"
     }
   ]
 }
