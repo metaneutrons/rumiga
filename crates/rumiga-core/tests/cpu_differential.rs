@@ -156,3 +156,109 @@ fn synthetic_boot_trace_matches_reference_and_frozen_checkpoints() {
         );
     }
 }
+
+/// Both cores execute from RAM with the same vector table. Compare every
+/// register, the condition codes and every byte in the fixture after each
+/// instruction, including the stack writes left behind by a pop.
+fn compare_ram_program(words: &[u16]) -> Emulator {
+    const START: usize = 0x100;
+    let mut ram = vec![0_u8; 0x1000];
+    write_long(&mut ram, 0, 0x1000);
+    write_long(&mut ram, 4, u32::try_from(START).unwrap());
+    for (dest, word) in ram[START..].chunks_exact_mut(2).zip(words) {
+        dest.copy_from_slice(&word.to_be_bytes());
+    }
+
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.memory.overlay = false;
+    machine.memory.chip_ram_mut()[..ram.len()].copy_from_slice(&ram);
+    machine.cpu.reset(&mut machine.memory);
+    let mut reference = M68000::<Mc68000>::new();
+    let end = u32::try_from(START + words.len() * 2).unwrap();
+    for _ in 0..words.len() {
+        let pc = machine.cpu.pc;
+        machine.step_instruction();
+        let (cycles, exception) = reference.interpreter_exception(ram.as_mut_slice());
+        assert_eq!(exception, None, "reference exception at {pc:#x}");
+        assert!(cycles > 0);
+        assert_eq!(machine.cpu.pc, reference.regs.pc.0, "PC after {pc:#x}");
+        assert_eq!(
+            machine.cpu.get_sr(),
+            u16::from(reference.regs.sr),
+            "SR after {pc:#x}"
+        );
+        for reg in 0..8_u8 {
+            let i = usize::from(reg);
+            assert_eq!(
+                machine.cpu.dar[i], reference.regs.d[i].0,
+                "D{reg} after {pc:#x}"
+            );
+            assert_eq!(
+                machine.cpu.dar[i + 8],
+                reference.regs.a(reg),
+                "A{reg} after {pc:#x}"
+            );
+        }
+        let diff = machine
+            .memory
+            .chip_ram()
+            .iter()
+            .zip(&ram)
+            .position(|(a, b)| a != b);
+        assert_eq!(diff, None, "first differing byte after {pc:#x}");
+        if machine.cpu.pc == end {
+            return machine;
+        }
+    }
+    panic!("program did not reach {end:#x}");
+}
+
+#[test]
+fn memory_addressing_and_stack_round_trip_match_reference() {
+    let machine = compare_ram_program(&[
+        0x7000, // MOVEQ #0,D0 sets a defined Z flag before MOVEA preserves it
+        0x307c, 0x0200, // MOVEA.W #$200,A0
+        0x203c, 0x8123, 0x4567, // MOVE.L #$81234567,D0
+        0x20c0, // MOVE.L D0,(A0)+
+        0x317c, 0xabcd, 0x0002, // MOVE.W #$abcd,2(A0)
+        0x2220, // MOVE.L -(A0),D1
+        0x3428, 0x0006, // MOVE.W 6(A0),D2
+        0x2f01, // MOVE.L D1,-(A7)
+        0x261f, // MOVE.L (A7)+,D3
+        0x4850, // PEA (A0)
+        0x225f, // MOVEA.L (A7)+,A1
+        0x4e56, 0xfff8, // LINK A6,#-8
+        0x4e5e, // UNLK A6
+    ]);
+    assert_eq!(machine.cpu.dar[3], 0x8123_4567);
+    assert_eq!(machine.cpu.dar[9], 0x200);
+    assert_eq!(machine.cpu.dar[15], 0x1000);
+    assert_eq!(&machine.memory.chip_ram()[0x206..0x208], &[0xab, 0xcd]);
+}
+
+#[test]
+fn arithmetic_bit_operations_and_flags_match_reference() {
+    let machine = compare_ram_program(&[
+        0x7007, 0x7203, // MOVEQ #7,D0 and MOVEQ #3,D1
+        0xc0c1, // MULU.W D1,D0
+        0x80c1, // DIVU.W D1,D0
+        0xd081, // ADD.L D1,D0
+        0x9081, // SUB.L D1,D0
+        0xb081, // CMP.L D1,D0
+        0x0280, 0x0000, 0x00ff, // ANDI.L #$ff,D0
+        0x0040, 0x0080, // ORI.W #$80,D0
+        0x0a00, 0x0080, // EORI.B #$80,D0
+        0x0800, 0x0001, // BTST #1,D0
+        0x08c0, 0x001f, // BSET #31,D0
+        0x0840, 0x0000, // BCHG #0,D0
+        0x0880, 0x001f, // BCLR #31,D0
+        0xe388, 0xe288, // LSL.L #1,D0 and LSR.L #1,D0
+        0xe398, 0xe298, // ROL.L #1,D0 and ROR.L #1,D0
+        0x4480, // NEG.L D0
+        0x4680, // NOT.L D0
+        0x4840, 0x4840, // SWAP D0 twice
+        0x4a80, // TST.L D0
+    ]);
+    assert_eq!(machine.cpu.dar[0], 5);
+    assert_eq!(machine.cpu.get_sr() & 0x0f, 0);
+}
