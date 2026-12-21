@@ -88,7 +88,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="Require at least one measurement and reject invalid evidence or catalog errors.",
+        help="Also reject mixed reports with invalid captures or catalog errors.",
     )
     parser.add_argument(
         "--git-sha",
@@ -293,6 +293,9 @@ def validate_measurement(path: Path, scenario: str, data: dict[str, Any],
 
     if scenario == "rest-web-control-roundtrip":
         require(isinstance(data["run"], dict), "invalid static check run")
+        for key in ("viewport", "presentation", "edge_integrity", "boot_workarounds",
+                    "gayle_ide", "network", "media"):
+            require(isinstance(data.get(key, {}), dict), f"invalid {key}")
         contract = data["control_plane"]
         require(producer["name"] == "check-api-dto-parity" and contract["scenario"] == scenario
                 and contract["parity_ok"] is True and contract["failures"] == [],
@@ -308,7 +311,7 @@ def validate_measurement(path: Path, scenario: str, data: dict[str, Any],
     run = data["run"]
     require(positive(run["frames"]) and positive(run["total_cycles"])
             and isinstance(run["stopped"], bool), "missing or invalid run measurements")
-    require(data["replay"]["frames_run"] == run["frames"], "frame count mismatch")
+    require(positive(data["replay"]["frames_run"]) and data["replay"]["frames_run"] == run["frames"], "frame count mismatch")
     for field in ("state", "frame", "media"):
         require(re.fullmatch(r"0x[0-9a-f]{16}", data["digests"][field]), f"invalid {field} digest")
     media = data["media"]
@@ -817,7 +820,7 @@ def main() -> int:
         return 5
     if args.strict and fail_count:
         return 4
-    if args.strict and not measured_count:
+    if not measured_count:
         print("no validated emulator capture", file=sys.stderr)
         return 3
     return 0

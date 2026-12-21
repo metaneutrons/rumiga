@@ -96,6 +96,14 @@ class ReportTest(unittest.TestCase):
         self.image.unlink()
         self.check_report("fail", 4)
 
+    def test_default_command_also_rejects_empty_reports(self):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--evidence-root", str(self.root),
+             "--output", str(self.root / "report.md")], cwd=ROOT, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 3)
+        self.assertIn("no validated emulator capture", result.stderr)
+
     def test_no_measurements_never_pass_strict_mode(self):
         self.check_report("skipped-missing-assets", 3)
         self.manifest.write_text(json.dumps(self.data))
