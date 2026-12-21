@@ -20,3 +20,23 @@ certify any guest boot or UAE match. See [local measurements](evidence/README.md
 The firmware and historical governance evidence tools remain available on
 request. Neither is required by the active workflow. Web dependency checks
 remain in the lockfile and supply-chain gates.
+
+## Contribution licence rollout
+
+The [checker](scripts/check-contribution-license.py) inventories earlier
+contributions through [the pre-adoption commit](https://github.com/metaneutrons/rumiga/commit/92c853d5725d0dafbad9a7818dc51c1f5918e3d6).
+Recheck the baseline before adoption if `main` advances. Earlier material
+requires an explicit grant covering its commit list.
+
+1. Run `python3 -I scripts/test-contribution-license.py` and `actionlint`.
+   The [workflow](.github/workflows/contribution-license.yml) reads policy
+   exclusively from `main`. Never execute PR code in this privileged job.
+2. After merge, check that GitHub allows the automatic event. If blocked,
+   scope any approved event policy to this workflow alone and allow only
+   `pull_request_target`, `issue_comment` and `workflow_dispatch`.
+3. Verify that an automatic `pull_request_target` run posts a successful
+   `contribution-licence/v1` status on an owner PR's current head SHA.
+   A manual dispatch does not prove automatic delivery. Recheck open PRs.
+4. Only after this proof, require that status from GitHub Actions (app 15368)
+   in a separate default-branch ruleset with no bypass. Keep the existing
+   strict `Required Quality Gate` in force throughout.

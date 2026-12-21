@@ -33,3 +33,7 @@ Earlier plans and results are in the [historical archive](docs/archive/pre-phase
 
 [GPL-3.0-only](LICENSE). Retain [third-party notices](THIRD_PARTY.md) and follow the
 [provenance policy](docs/provenance/VELLUM_REUSE.md). Supply your own media.
+
+External contributions accepted under [Contribution Licence v1](CONTRIBUTION-LICENSE.md)
+([Deutsch](CONTRIBUTION-LICENSE.de.md)) are also available under
+[Apache-2.0](LICENSES/Apache-2.0.txt). See [how to contribute](CONTRIBUTING.md#contribution-licence).

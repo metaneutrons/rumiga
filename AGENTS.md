@@ -41,3 +41,9 @@ slow RAM as a separate configuration. Kickstart 1.3 is a private test input.
 - Keep ROMs, disk images, private traces, captures and credentials out of Git.
   Use English Conventional Commits on a topic branch. No AI attribution trailers.
   Do not push or open an upstream PR without specific authorization.
+
+## Contribution provenance
+
+Follow [Contribution Licence v1](CONTRIBUTING.md#contribution-licence). Preserve
+external authorship and sign-offs. Never accept or sign for someone else.
+Disclose third-party sources and AI assistance in the PR.
