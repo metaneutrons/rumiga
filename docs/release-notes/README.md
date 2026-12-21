@@ -1,5 +1,7 @@
 # Release Notes
 
+> Historical procedure, frozen before Phase 0. See the repository AGENTS.md for current rules.
+
 Material changes receive one task-named note under `unreleased/`. Notes describe
 observable impact and operational action without turning planned behavior into
 a current compatibility claim.

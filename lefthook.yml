@@ -30,11 +30,9 @@ pre-push:
   commands:
     secrets:
       run: sh scripts/hooks/check-push-secrets.sh
-    typecheck:
-      run: pnpm --dir web typecheck
-    web-tests:
-      run: pnpm --dir web test --run
     clippy:
-      run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      run: cargo clippy --locked --all-targets -- -D warnings
+    capture-tests:
+      run: python3 -B scripts/test_compatibility_report.py
     rust-tests:
-      run: cargo nextest run --workspace --locked
+      run: cargo nextest run --locked

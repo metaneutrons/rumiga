@@ -100,18 +100,22 @@ fn assert_ci_tool_pins(root: &Path, manifest: &toml::Value) {
     let cargo_deny = manifest_string(manifest, "tools", "cargo_deny");
     let cargo_nextest = manifest_string(manifest, "tools", "cargo_nextest");
     let cargo_llvm_cov = manifest_string(manifest, "tools", "cargo_llvm_cov");
-    let embedded_rust = manifest_string(manifest, "embedded_rust", "channel");
-    let espflash = manifest_string(manifest, "tools", "espflash");
-    let ldproxy = manifest_string(manifest, "tools", "ldproxy");
 
     assert!(ci_workflow.contains(&format!("CARGO_AUDIT_VERSION: \"{cargo_audit}\"")));
     assert!(ci_workflow.contains(&format!("CARGO_DENY_VERSION: \"{cargo_deny}\"")));
     assert!(ci_workflow.contains(&format!("CARGO_NEXTEST_VERSION: \"{cargo_nextest}\"")));
     assert!(ci_workflow.contains(&format!("CARGO_LLVM_COV_VERSION: \"{cargo_llvm_cov}\"")));
-    assert!(ci_workflow.contains(&format!("EMBEDDED_RUST_CHANNEL: \"{embedded_rust}\"")));
-    assert!(ci_workflow.contains(&format!("ESPFLASH_VERSION: \"{espflash}\"")));
-    assert!(ci_workflow.contains(&format!("LDPROXY_VERSION: \"{ldproxy}\"")));
-    for gate in ["lockfiles", "host", "supply-chain", "portable", "firmware"] {
+    assert!(!ci_workflow.contains("  firmware:\n"));
+    assert!(!host_job.contains("setup-node"));
+    assert!(!host_job.contains("libslirp"));
+    for gate in [
+        "commits",
+        "lockfiles",
+        "host",
+        "compatibility",
+        "supply-chain",
+        "portable",
+    ] {
         assert!(
             ci_workflow.contains(&format!("cargo +{host_rust} xtask ci --gate {gate}")),
             "CI must invoke the canonical {gate} gate"

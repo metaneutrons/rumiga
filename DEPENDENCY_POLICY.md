@@ -12,8 +12,8 @@ M0-009 makes the policy executable and produces checksummed review evidence.
 | Rust workspace | Root and member `Cargo.toml` files | `/Cargo.lock` | Cargo with `--locked` |
 | Web application | `web/package.json` | `web/pnpm-lock.yaml` | `pnpm install --frozen-lockfile` |
 | Host/embedded toolchains | `rust-toolchain.toml`, `firmware/rust-toolchain.toml`, `.node-version`, `.cargo/config.toml` | `toolchain/manifest.toml` | Exact channels, versions, and immutable Git commits |
-| GitHub Actions | `.github/workflows/*.yml` | Immutable action commit SHAs in each workflow | Reviewed release annotations plus monthly Dependabot updates |
-| Supply-chain policy | `supply-chain-policy.toml`, `deny.toml` | Exact reviewed exceptions and the two application lockfiles | `cargo +1.97.1 xtask supply-chain-evidence` |
+| GitHub Actions | `.github/workflows/*.yml` | Immutable action commit SHAs in each workflow | Reviewed release annotations plus weekly Dependabot updates |
+| Supply-chain policy | `supply-chain-policy.toml`, `deny.toml` | Exact reviewed exceptions and the two application lockfiles | `cargo +1.98.1 xtask supply-chain-evidence` |
 
 The root `Cargo.lock` is committed because Rumiga ships applications and
 firmware, not only reusable libraries. Member-local Cargo lockfiles are ignored
@@ -39,8 +39,8 @@ manager and are never edited manually.
 - Firmware release/evidence builds must have `IDF_PATH` unset; the pinned
   `ESP_IDF_VERSION=tag:v6.0` must resolve to the commit recorded in
   `toolchain/manifest.toml` and must not be replaced by a local SDK clone.
-- ESP-IDF 6.0.0 is the active baseline. Patchlevel promotion requires a locked
-  Rust cross-build and the D1001 hardware gates in `TOOLCHAIN.md`.
+- ESP-IDF 6.0.0 is the frozen firmware baseline. Patchlevel promotion requires a locked
+  Rust cross-build and the D1001 hardware gates in `docs/archive/pre-phase0/TOOLCHAIN.md`.
 - Seeed sources remain hardware-reference inputs, not implicit dependencies.
   Owner-authored Vellum code is authorized for selective reuse in Rumiga under
   `GPL-3.0-only`; each transfer must follow the
@@ -52,18 +52,14 @@ Standard verification commands:
 ```sh
 cargo metadata --locked --no-deps --format-version 1
 cargo fmt --all --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo nextest run --workspace --locked
-cargo llvm-cov --workspace --locked --fail-under-lines 45
-cargo +1.97.1 xtask supply-chain-evidence
+cargo clippy --locked --all-targets -- -D warnings
+cargo nextest run --locked
+cargo llvm-cov --locked --fail-under-lines 45
+cargo +1.98.1 xtask supply-chain-evidence
 (cd target/m0-009-supply-chain-evidence && shasum -a 256 -c SHA256SUMS)
 
 cd web
 pnpm install --frozen-lockfile --ignore-scripts
-pnpm run lint
-pnpm run typecheck
-pnpm test --run
-pnpm run build
 ```
 
 ## Enforced Supply-Chain Gate
@@ -92,7 +88,7 @@ IDs, and scanner results. Full scanner output and `SHA256SUMS` are written to
 
 ## Update Cadence
 
-- Dependabot opens grouped Rust, pnpm, and GitHub Actions updates weekly.
+- Dependabot checks Rust and GitHub Actions weekly. Routine web upgrades are paused.
 - Major updates remain isolated so compatibility and migration impact are
   visible in review.
 - Critical or high-severity advisories are triaged within one business day.

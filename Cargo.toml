@@ -1,5 +1,7 @@
 [workspace]
 resolver = "3"
+# The desktop, web integration and ESP firmware remain available explicitly.
+default-members = ["crates/rumiga-core", "crates/m68k", "crates/m68000", "crates/rumiga-platform"]
 members = [
     "crates/rumiga-core",
     "crates/rumiga-platform",

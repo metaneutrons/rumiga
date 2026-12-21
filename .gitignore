@@ -43,3 +43,6 @@ out/
 
 # Default desktop REST media root
 rumiga-media/
+
+# Private notes from the previous checkout
+/docs/archive/pre-phase0/HANDOFF.local.md
