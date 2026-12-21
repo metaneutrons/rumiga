@@ -1351,14 +1351,18 @@ fn verify_reversible_security_posture(
 /// Render `SOURCE_DATE_EPOCH` the way GCC renders `__DATE__` and `__TIME__` from it.
 ///
 /// GCC formats the date as `MMM D YYYY` with the day space padded to two columns, and
-/// both fields in UTC. `%e` is that padding.
+/// both fields in UTC.
 fn source_date_stamp(epoch: u64) -> Result<(String, String)> {
     let seconds = i64::try_from(epoch).context("SOURCE_DATE_EPOCH does not fit in i64")?;
-    let stamp = chrono::DateTime::from_timestamp(seconds, 0)
+    let stamp = time::OffsetDateTime::from_unix_timestamp(seconds)
         .context("SOURCE_DATE_EPOCH is not a representable instant")?;
     Ok((
-        stamp.format("%b %e %Y").to_string(),
-        stamp.format("%H:%M:%S").to_string(),
+        stamp.format(time::macros::format_description!(
+            "[month repr:short] [day padding:space] [year]"
+        ))?,
+        stamp.format(time::macros::format_description!(
+            "[hour]:[minute]:[second]"
+        ))?,
     ))
 }
 

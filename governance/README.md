@@ -1,5 +1,7 @@
 # Governance Records
 
+> Historical procedure, frozen before Phase 0. See the repository AGENTS.md for current rules.
+
 `changes/` contains the machine-readable audit link for material engineering
 tasks. Each JSON file conforms to `change-record.schema.json` and connects one
 stable implementation-plan task to scope, tests, evidence, documentation,

@@ -7,10 +7,7 @@ yanked = "deny"
 unmaintained = "all"
 unsound = "all"
 unused-ignored-advisory = "deny"
-ignore = [
-    { id = "RUSTSEC-2020-0016", reason = "mio 0.6 is required by the reviewed libslirp event-loop adapter; tracked as RUMIGA-ADV-001" },
-    { id = "RUSTSEC-2024-0384", reason = "minifb 0.28 retains instant for web targets; tracked as RUMIGA-ADV-002" },
-]
+ignore = []
 
 [bans]
 multiple-versions = "warn"
@@ -60,8 +57,4 @@ unknown-git = "deny"
 required-git-spec = "rev"
 unused-allowed-source = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
-allow-git = [
-    "https://github.com/esp-rs/esp-idf-hal",
-    "https://github.com/esp-rs/esp-idf-svc",
-    "https://github.com/esp-rs/esp-idf-sys",
-]
+allow-git = []

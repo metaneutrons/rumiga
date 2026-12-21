@@ -356,10 +356,7 @@ pub fn build_evidence() -> Result<()> {
                 "cargo +{} xtask ci --gate compatibility",
                 toolchain.host.rust
             ),
-            execute_required_tests: format!(
-                "cargo +{} test --locked --workspace",
-                toolchain.host.rust
-            ),
+            execute_required_tests: format!("cargo +{} test --locked", toolchain.host.rust),
         },
         summary: BundleSummary {
             compatibility: clone_compatibility_summary(&compatibility.summary),
@@ -380,7 +377,7 @@ pub fn build_evidence() -> Result<()> {
             "no-screenshot".to_owned(),
             "no-packet-capture".to_owned(),
             "no-local-target-evidence".to_owned(),
-            "runtime-media-conditioned-test-returns-are-not-libtest-skips".to_owned(),
+            "no-uae-comparison".to_owned(),
         ],
     };
     write_manifest_and_checksums(&evidence_root, &manifest)?;
@@ -927,13 +924,11 @@ fn build_test_inventory(
     policy: &IgnorePolicy,
 ) -> Result<TestInventory> {
     let rust = &toolchain.host.rust;
-    let compile_command = format!(
-        "cargo +{rust} test --locked --workspace --no-run --message-format=json-render-diagnostics"
-    );
-    let doc_command =
-        format!("cargo +{rust} test --locked --workspace --doc -- --list --format terse");
+    let compile_command =
+        format!("cargo +{rust} test --locked --no-run --message-format=json-render-diagnostics");
+    let doc_command = format!("cargo +{rust} test --locked --doc -- --list --format terse");
     let ignored_doc_command =
-        format!("cargo +{rust} test --locked --workspace --doc -- --list --format terse --ignored");
+        format!("cargo +{rust} test --locked --doc -- --list --format terse --ignored");
 
     let mut tests = discover_harness_tests(root, rust)?;
     tests.extend(discover_documentation_tests(root, rust)?);
@@ -979,7 +974,7 @@ fn build_test_inventory(
             compile_harnesses: compile_command,
             list_documentation: doc_command,
             list_ignored_documentation: ignored_doc_command,
-            execute_required_tests: format!("cargo +{rust} test --locked --workspace"),
+            execute_required_tests: format!("cargo +{rust} test --locked"),
         },
         definitions,
         tests,
@@ -1050,7 +1045,6 @@ fn cargo_harness_targets(
                 format!("+{rust}"),
                 "test".to_owned(),
                 "--locked".to_owned(),
-                "--workspace".to_owned(),
                 "--no-run".to_owned(),
                 "--message-format=json-render-diagnostics".to_owned(),
             ])
@@ -1152,7 +1146,6 @@ fn list_documentation_tests(root: &Path, rust: &str, ignored: bool) -> Result<BT
             format!("+{rust}"),
             "test".to_owned(),
             "--locked".to_owned(),
-            "--workspace".to_owned(),
             "--doc".to_owned(),
             "--".to_owned(),
             "--list".to_owned(),
@@ -1344,10 +1337,10 @@ fn classify_public_scenario(
     if scenario.public_ci.is_some() {
         if control_plane.failures.is_empty() {
             return (
-                "pass",
+                "partial",
                 ScenarioReason {
-                    code: "asset-free-contract-passed".to_owned(),
-                    detail: "Rust DTOs, TypeScript DTOs, and REST endpoint contracts match."
+                    code: "static-contract-only".to_owned(),
+                    detail: "DTO names and endpoints match. The UI round trip was not exercised."
                         .to_owned(),
                 },
             );
@@ -1467,16 +1460,12 @@ fn render_markdown(
     markdown.push('\n');
     markdown
         .push_str("Execute the runnable workspace tests (the separate host gate owns this):\n\n");
-    writeln!(
-        markdown,
-        "    cargo +{} test --locked --workspace",
-        toolchain.host.rust
-    )?;
+    writeln!(markdown, "    cargo +{} test --locked", toolchain.host.rust)?;
     markdown.push('\n');
     append_scenario_commands(&mut markdown, &compatibility.scenarios)?;
     markdown.push_str("\n## Evidence Boundary\n\n");
     markdown.push_str(
-        "This public bundle does not read target/evidence and contains no ROM, ADF, HDF, screenshot, packet capture, local media hash, or local media path. A skipped private-media scenario is not a compatibility pass. Framework-runnable counts do not detect tests that return early at runtime because an optional private fixture is absent.\n",
+        "This public bundle does not read target/evidence and contains no ROM, ADF, HDF, screenshot, packet capture, local media hash, or local media path. A skipped private-media scenario is not a compatibility pass. Inventory counts describe the default Cargo packages. Static API comparisons cannot establish runtime compatibility.\n",
     );
     Ok(markdown)
 }
@@ -1720,6 +1709,10 @@ export const API_ENDPOINTS = [
         assert_eq!(evidence.summary.structs, 25);
         assert_eq!(evidence.summary.enums, 10);
         assert_eq!(evidence.summary.endpoints, 20);
+        let catalog = read_json(&root.join(CATALOG_PATH)).expect("scenario catalog");
+        let report = super::build_compatibility_report(&catalog, &evidence, &source);
+        assert_eq!(report.summary.pass, 0);
+        assert_eq!(report.summary.partial, 1);
     }
 
     #[test]

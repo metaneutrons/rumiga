@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Synthetic A500 guests. See `WinUAE` ab97b12f, `custom.cpp`
+//! (`SPRxPTL`, `coppercomp`, `COLOR_WRITE`) and `audio.cpp` (`update_volume`).
+
+use rumiga_core::{custom, emulator::Emulator, memory::MemoryConfig, playfield::DISPLAY_WIDTH};
+
+const LIST: u16 = 0x2000;
+
+fn write_words(dest: &mut [u8], words: &[u16]) {
+    for (out, word) in dest.chunks_exact_mut(2).zip(words) {
+        out.copy_from_slice(&word.to_be_bytes());
+    }
+}
+
+fn machine(writes: &[(u16, u16)], list: &[u16]) -> Emulator {
+    let mut rom = vec![0; 256 * 1024];
+    // Reset SSP and PC. Execute only MOVE.W #value,$DFFxxx and BRA.S *.
+    write_words(&mut rom, &[0x0004, 0x0000, 0x00fc, 0x0008]);
+    let mut offset = 8;
+    for &(register, value) in writes {
+        write_words(
+            &mut rom[offset..],
+            &[0x33fc, value, 0x00df, 0xf000 + register],
+        );
+        offset += 8;
+    }
+    write_words(&mut rom[offset..], &[0x60fe]);
+    let mut emu = Emulator::new(MemoryConfig::a500());
+    emu.load_rom(&rom);
+    write_words(&mut emu.memory.chip_ram_mut()[usize::from(LIST)..], list);
+    emu
+}
+
+#[test]
+fn vblank_preserves_inactive_copper_list() {
+    let words = [
+        0x0100, 0, 0x0180, 0x0fff, 0x0182, 0x0fff, 0x0184, 0x0123, 0x0186, 0x0456,
+    ];
+    let mut emu = machine(&[(custom::COP2LCL, LIST)], &words);
+    let start = usize::from(LIST);
+    let range = start..start + 2 * words.len();
+    let before = emu.memory.chip_ram()[range.clone()].to_vec();
+    emu.run_frame();
+    assert_eq!(emu.copper.cop2lc, u32::from(LIST));
+    assert_eq!(emu.chipset.dmacon, 0);
+    assert!(!emu.copper.enabled);
+    assert_eq!(&emu.memory.chip_ram()[range], before);
+}
+
+#[test]
+fn color_change_inside_a_visible_line_keeps_both_colors() {
+    // Red background, WAIT for line 64 near the middle, blue, end.
+    let list = [
+        custom::COLOR00,
+        0x0f00,
+        0x4081,
+        0xfffe,
+        custom::COLOR00,
+        0x000f,
+        0xffff,
+        0xfffe,
+    ];
+    let mut emu = machine(
+        &[
+            (custom::DIWSTRT, 0x2c81),
+            (custom::DIWSTOP, 0x2cc1),
+            (custom::COP1LCL, LIST),
+            (custom::DMACON, 0x8280),
+            (custom::COPJMP1, 0),
+        ],
+        &list,
+    );
+    emu.run_frame();
+    let width = DISPLAY_WIDTH as usize;
+    let row = |v: usize| &emu.framebuffer()[(v - 44) * width..(v - 43) * width];
+    let red = 0xf800;
+    let blue = 0x001f;
+    assert!(row(63).contains(&red));
+    assert!(row(65).contains(&blue));
+    // This checks the transition, without assuming the exact pipeline delay.
+    let split = row(64).iter().position(|&pixel| pixel == blue).unwrap();
+    assert!(split > 0 && row(64)[..split].iter().all(|&pixel| pixel == red));
+    assert!(row(64)[split..].iter().all(|&pixel| pixel == blue));
+}
+
+#[test]
+fn sprite_pointer_write_does_not_enable_dma() {
+    let mut emu = machine(&[(custom::SPR0PTL, LIST)], &[]);
+    emu.run_frame();
+    assert_eq!(emu.sprites.sprites[0].pt, u32::from(LIST));
+    assert_eq!(emu.chipset.dmacon & custom::DMA_SPRITE, 0);
+}
+
+#[test]
+fn guest_volume_write_reaches_paula() {
+    let mut emu = machine(&[(custom::AUD0VOL, 32)], &[]);
+    emu.run_frame();
+    assert_eq!(emu.memory.read_custom_reg(custom::AUD0VOL), 32);
+    assert_eq!(emu.audio.channels[0].volume, 32);
+}
+
+#[test]
+fn volume_masks_seven_bits_before_saturating_each_channel() {
+    let mut emu = machine(
+        &[
+            (custom::AUD0VOL, 0x80),
+            (custom::AUD1VOL, 0x81),
+            (custom::AUD2VOL, 0x40),
+            (custom::AUD3VOL, 0x7f),
+        ],
+        &[],
+    );
+    emu.run_frame();
+    assert_eq!(
+        emu.audio.channels.each_ref().map(|ch| ch.volume),
+        [0, 1, 64, 64]
+    );
+}
+
+// Recreate the conditions that formerly caused unsolicited VBlank writes.
+// Only the test fixture knows the addresses. The guest executes BRA.S *.
+#[test]
+fn vblank_leaves_guest_ram_and_copper_pointer_alone() {
+    let mut config = MemoryConfig::a500();
+    config.slow_ram_size = 512 * 1024;
+    let mut emu = Emulator::new(config);
+    let mut rom = vec![0; 256 * 1024];
+    write_words(&mut rom, &[0x0004, 0x0000, 0x00fc, 0x0008, 0x60fe]);
+    rom[0x100..0x108].copy_from_slice(b"graphics");
+    emu.load_rom(&rom);
+    let chip = emu.memory.chip_ram_mut();
+    for (offset, value) in [
+        (4, 0x1000_u32),
+        (0x1114, 0x2000),
+        (0x117a, 0x3000),
+        (0x300a, 0x00fc_0100),
+        (0x3026, 0x4000),
+    ] {
+        chip[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    emu.memory.slow_ram[0x4730] = 1;
+    let original_chip = emu.memory.chip_ram().to_vec();
+    let original_slow = emu.memory.slow_ram_bytes().to_vec();
+    emu.total_cycles = 5_000_000;
+    emu.chipset.vpos = emu.video_standard().last_line();
+    emu.run_scanline();
+    assert!(emu.is_frame_ready());
+    assert_eq!(emu.copper.cop1lc, 0);
+    assert_eq!(emu.memory.chip_ram(), original_chip);
+    assert_eq!(emu.memory.slow_ram_bytes(), original_slow);
+}

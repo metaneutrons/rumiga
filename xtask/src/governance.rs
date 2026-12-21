@@ -268,8 +268,8 @@ pub fn build_evidence() -> Result<()> {
             external_project_system_required: false,
         },
         commands: Commands {
-            generate: "cargo +1.97.1 xtask governance-evidence".to_owned(),
-            quality_gate: "cargo +1.97.1 xtask ci --gate governance".to_owned(),
+            generate: "cargo xtask governance-evidence".to_owned(),
+            quality_gate: "cargo xtask governance-evidence".to_owned(),
         },
         summary,
         inputs: validation.inputs,
@@ -365,7 +365,7 @@ fn validate_contributor_contracts(
 ) -> Result<()> {
     validate_markdown_contract(
         root,
-        "CONTRIBUTING.md",
+        "docs/archive/pre-phase0/CONTRIBUTING.md",
         &[
             "# Contributing to Rumiga",
             "## Scope And Task",
@@ -384,7 +384,7 @@ fn validate_contributor_contracts(
     )?;
     validate_markdown_contract(
         root,
-        "REVIEWING.md",
+        "docs/archive/pre-phase0/REVIEWING.md",
         &[
             "# Reviewing Rumiga Changes",
             "## Review Order",
@@ -537,7 +537,7 @@ fn validate_pull_request_template(
     contracts: &mut Vec<ContractEvidence>,
     input_paths: &mut BTreeSet<String>,
 ) -> Result<()> {
-    let relative = ".github/pull_request_template.md";
+    let relative = "docs/archive/pre-phase0/pull_request_template.md";
     let contents = read_regular_utf8(root, relative)?;
     require_unique_lines(
         &contents,
@@ -869,14 +869,25 @@ fn validate_release_notes(
     Ok(notes)
 }
 
+// Keep original document names inside the archived records.
+fn historical_document(root: &Path, document: &str) -> String {
+    let archive = format!("docs/archive/pre-phase0/{document}");
+    if root.join(&archive).is_file() {
+        archive
+    } else {
+        document.to_owned()
+    }
+}
+
 fn validate_change_records(
     root: &Path,
     adrs: &[AdrEvidence],
     release_notes: &[ReleaseNoteEvidence],
     input_paths: &mut BTreeSet<String>,
 ) -> Result<Vec<TraceabilityEntry>> {
-    let plan = read_regular_utf8(root, "IMPLEMENTATION_PLAN.md")?;
-    input_paths.insert("IMPLEMENTATION_PLAN.md".to_owned());
+    let plan_path = "docs/archive/pre-phase0/IMPLEMENTATION_PLAN.md";
+    let plan = read_regular_utf8(root, plan_path)?;
+    input_paths.insert(plan_path.to_owned());
     let adr_tasks = adrs
         .iter()
         .map(|adr| (adr.path.as_str(), adr.task_id.as_str()))
@@ -919,9 +930,10 @@ fn validate_change_records(
         );
         validate_change_record(&relative, &record)?;
         for document in &record.documentation {
-            read_regular_utf8(root, document)
+            let path = historical_document(root, document);
+            read_regular_utf8(root, &path)
                 .with_context(|| format!("{} links invalid documentation", record.task_id))?;
-            input_paths.insert(document.clone());
+            input_paths.insert(path);
         }
         ensure!(
             record

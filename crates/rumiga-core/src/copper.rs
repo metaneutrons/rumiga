@@ -186,9 +186,11 @@ impl CopperState {
         } else {
             // WAIT or SKIP
             let target_v = (self.ir1 >> 8) & 0xFF;
-            let target_h = (self.ir1 >> 1) & 0x7F;
+            // WinUAE custom.cpp, coppercomp: compare in colour clocks.
+            // Bit zero selects the instruction and is absent from both operands.
+            let target_h = self.ir1 & 0xFE;
             let vmask = (self.ir2 >> 8) | 0x80;
-            let hmask = (self.ir2 >> 1) & 0x7F;
+            let hmask = self.ir2 & 0xFE;
             let is_skip = self.ir2 & 1 != 0;
 
             let beam_v = vpos & vmask;
@@ -314,7 +316,7 @@ mod tests {
     #[test]
     fn wait_passes_when_beam_already_past() {
         // WAIT for vpos=50, hpos=10
-        let ir1: u16 = (50 << 8) | (10 << 1) | 1;
+        let ir1: u16 = (50 << 8) | 0x0A | 1;
         let ir2: u16 = (0x7F << 8) | (0x7F << 1);
         let (mut copper, ram) = enabled_copper(&[(ir1, ir2)]);
 
@@ -334,11 +336,12 @@ mod tests {
         copper.cycle(&ram, 0, 0); // fetch first
         copper.cycle(&ram, 0, 0); // fetch second
 
-        // On real hardware, hpos never reaches 0x7F (127) in copper coordinates.
-        // Max hpos is ~226 color clocks, and 226 & 0x7F = 98 < 127.
-        // So the horizontal condition is never satisfied.
-        assert_eq!(copper.cycle(&ram, 255, 100), None);
-        assert_eq!(copper.state, CopperExecState::Execute);
+        // The beam never reaches $FE on line 255, including at the
+        // previous incorrect half-width match ($7F).
+        for hpos in 0..227 {
+            assert_eq!(copper.cycle(&ram, 255, hpos), None);
+            assert_eq!(copper.state, CopperExecState::Execute);
+        }
 
         assert_eq!(copper.cycle(&ram, 311, 113), None);
         assert_eq!(copper.state, CopperExecState::Execute);

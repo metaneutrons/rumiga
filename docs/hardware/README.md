@@ -1,5 +1,7 @@
 # Hardware Manifests
 
+> Historical procedure, frozen before Phase 0. See the repository AGENTS.md for current rules.
+
 One manifest per board this project targets. A manifest records what the hardware
 *is*, with a citable source for every value, so later work can rely on it instead of
 re-deriving it from marketing pages.

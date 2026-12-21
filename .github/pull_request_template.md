@@ -1,52 +1,18 @@
-## Task And Scope
+## Change and scope
 
-Task ID: <!-- Required, for example M1-003 -->
-Change record: <!-- Required, for example governance/changes/M1-003.json -->
-
-<!-- State the outcome and explicit non-goals. -->
-
-## Behavior
-
-<!-- Describe externally visible behavior and important internal contracts. -->
-
-## Risk And Rollback
-
-Risk: <!-- low, medium, high, or critical; explain the main failure mode -->
-Rollback: <!-- Exact revert, feature-disable, or recovery procedure -->
+Describe the defect, affected configuration and observable behavior.
 
 ## Verification
 
-<!-- List exact commands and relevant results. -->
+- Reproduction command and results before and after the change
+- Reference revision, trace or manual section for any emulation change
+- Remaining discrepancies, skipped tests and reason for each skip
 
-- [ ] Focused success, boundary, and failure tests pass.
-- [ ] `cargo +1.97.1 xtask ci` passes, or remaining hosted-only gates are named.
-- [ ] The final revision leaves tracked files unchanged after quality gates.
+Keep private media, screenshots, traces and local paths out of the PR.
 
-## Evidence
+## Provenance
 
-Evidence: <!-- Artifact/scenario path, CI run, or N/A with justification -->
-
-- [ ] Claims match the available host or D1001 evidence level.
-- [ ] Artifacts identify revision/dirty state and have complete checksums.
-- [ ] Public artifacts contain no private media, credentials, or local paths.
-
-## Architecture
-
-ADR: <!-- docs/adr/NNNN-title.md or N/A with justification -->
-
-- [ ] Public boundaries, safety policy, persistence, and target assumptions are
-      unchanged or captured by an ADR.
-
-## Release Note
-
-Release note: <!-- docs/release-notes/unreleased/TASK-ID.md or N/A -->
-
-- [ ] User, operator, compatibility, security, dependency, and contributor
-      workflow impact is documented.
-
-## Reviewer Checklist
-
-- [ ] Scope is cohesive and unrelated user changes are preserved.
-- [ ] Tests and evidence prove the stated behavior without overclaiming.
-- [ ] Resource bounds, error paths, security, and rollback are credible.
-- [ ] Task, change record, docs, release note, and ADR agree.
+Identify any third-party sources and licences, AI assistance and review.
+Preserve external authorship and sign-offs. Follow the [contribution
+instructions](https://github.com/metaneutrons/rumiga/blob/main/CONTRIBUTING.md#contribution-licence)
+for individual acceptance comments.

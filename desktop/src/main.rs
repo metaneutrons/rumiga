@@ -1328,11 +1328,11 @@ fn main() {
 
     let mut emulator = Emulator::new(config);
     let mut network_backend = DesktopNetworkBackend::new();
-    if let Some(ref pcap_path) = launch_args.network_pcap_path {
-        if let Err(e) = network_backend.enable_pcap(Path::new(pcap_path)) {
-            eprintln!("{e}");
-            process::exit(1);
-        }
+    if let Some(ref pcap_path) = launch_args.network_pcap_path
+        && let Err(e) = network_backend.enable_pcap(Path::new(pcap_path))
+    {
+        eprintln!("{e}");
+        process::exit(1);
     }
     if let Err(e) = network_backend.configure(&launch_args.network, &mut emulator) {
         eprintln!("Failed to initialize network backend: {e}");
@@ -1875,23 +1875,23 @@ fn flush_dirty_media(
     floppy_paths: &[Option<String>; 4],
 ) {
     // Write back dirty HDF sectors before exiting
-    if let Some(ref hdf_path) = launch_args.hdf_path {
-        if emulator.hdf_dirty() {
-            match launch_args.hdf_write_policy {
-                rumiga_api::HdfWritePolicy::ReadOnly => {
-                    eprintln!(
-                        "Discarding dirty HDF session buffer for {hdf_path}; source file is protected by read-only policy."
-                    );
-                    emulator.clear_hdf_dirty();
-                }
-                rumiga_api::HdfWritePolicy::Writeback => {
-                    if let Some(data) = emulator.extract_hdf() {
-                        eprintln!("Writing dirty HDF sectors back to {hdf_path}...");
-                        if let Err(e) = atomic_write_file(Path::new(hdf_path), &data) {
-                            eprintln!("{e}");
-                        } else {
-                            emulator.clear_hdf_dirty();
-                        }
+    if let Some(ref hdf_path) = launch_args.hdf_path
+        && emulator.hdf_dirty()
+    {
+        match launch_args.hdf_write_policy {
+            rumiga_api::HdfWritePolicy::ReadOnly => {
+                eprintln!(
+                    "Discarding dirty HDF session buffer for {hdf_path}; source file is protected by read-only policy."
+                );
+                emulator.clear_hdf_dirty();
+            }
+            rumiga_api::HdfWritePolicy::Writeback => {
+                if let Some(data) = emulator.extract_hdf() {
+                    eprintln!("Writing dirty HDF sectors back to {hdf_path}...");
+                    if let Err(e) = atomic_write_file(Path::new(hdf_path), &data) {
+                        eprintln!("{e}");
+                    } else {
+                        emulator.clear_hdf_dirty();
                     }
                 }
             }
@@ -1900,16 +1900,15 @@ fn flush_dirty_media(
 
     // Write back dirty floppy disk data before exiting
     for (drive_idx, path_opt) in floppy_paths.iter().enumerate() {
-        if let Some(path) = path_opt {
-            if emulator.floppy_dirty(drive_idx) {
-                if let Some(data) = emulator.extract_floppy(drive_idx) {
-                    eprintln!("Writing dirty floppy sectors back to {path}...");
-                    if let Err(e) = fs::write(path, data) {
-                        eprintln!("Failed to write ADF file '{path}': {e}");
-                    } else {
-                        emulator.clear_floppy_dirty(drive_idx);
-                    }
-                }
+        if let Some(path) = path_opt
+            && emulator.floppy_dirty(drive_idx)
+            && let Some(data) = emulator.extract_floppy(drive_idx)
+        {
+            eprintln!("Writing dirty floppy sectors back to {path}...");
+            if let Err(e) = fs::write(path, data) {
+                eprintln!("Failed to write ADF file '{path}': {e}");
+            } else {
+                emulator.clear_floppy_dirty(drive_idx);
             }
         }
     }
@@ -2368,10 +2367,10 @@ fn parse_args(args: &[String]) -> Result<LaunchArgs, String> {
     if hdf_snapshot_path.is_some() && hdf_path.is_none() {
         return Err("--hdf-snapshot requires --hdf".to_owned());
     }
-    if let (Some(hdf), Some(snapshot)) = (&hdf_path, &hdf_snapshot_path) {
-        if hdf == snapshot || existing_paths_match(Path::new(hdf), Path::new(snapshot)) {
-            return Err("--hdf-snapshot must not point at the source HDF".to_owned());
-        }
+    if let (Some(hdf), Some(snapshot)) = (&hdf_path, &hdf_snapshot_path)
+        && (hdf == snapshot || existing_paths_match(Path::new(hdf), Path::new(snapshot)))
+    {
+        return Err("--hdf-snapshot must not point at the source HDF".to_owned());
     }
 
     // 2. Validate custom Chip RAM constraints (critical for Alice/Lisa DMA masking)
@@ -2908,6 +2907,21 @@ fn write_rgb565_png(
         .map_err(|e| format!("Failed to write PNG data '{}': {e}", path.display()))
 }
 
+fn push_capture_image_json(json: &mut String, path: &Path) -> Result<(), String> {
+    let _ = writeln!(
+        json,
+        "  \"image\": {},",
+        json_string(&path.display().to_string())
+    );
+    let png = fs::read(path).map_err(|error| format!("Cannot hash capture image: {error}"))?;
+    let _ = writeln!(
+        json,
+        "  \"image_sha256\": {},",
+        json_string(&sha256_hex(&png))
+    );
+    Ok(())
+}
+
 fn write_capture_manifest(path: &Path, context: &CaptureManifestContext<'_>) -> Result<(), String> {
     create_parent_dirs(path)?;
 
@@ -2915,11 +2929,7 @@ fn write_capture_manifest(path: &Path, context: &CaptureManifestContext<'_>) -> 
     let _ = writeln!(json, "{{");
     push_manifest_schema_json(&mut json);
     push_manifest_producer_json(&mut json);
-    let _ = writeln!(
-        json,
-        "  \"image\": {},",
-        json_string(&context.image_path.display().to_string())
-    );
+    push_capture_image_json(&mut json, context.image_path)?;
     let _ = writeln!(json, "  \"model\": {},", json_string(context.model.name()));
     let _ = writeln!(
         json,
@@ -3860,11 +3870,11 @@ fn push_file_evidence_json(
 }
 
 fn create_parent_dirs(path: &Path) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Failed to create directory '{}': {e}", parent.display()))?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create directory '{}': {e}", parent.display()))?;
     }
     Ok(())
 }
@@ -5314,11 +5324,12 @@ mod tests {
             sha256: "rom-hash".to_owned(),
         };
         let floppies: [Option<FileEvidence>; 4] = std::array::from_fn(|_| None);
-        let image_path = Path::new("rumiga.png");
         let manifest_path =
             std::env::temp_dir().join(format!("rumiga-manifest-test-{}.json", std::process::id()));
+        let image = manifest_path.with_extension("png");
+        write_rgb565_png(&image, &frame.pixels, frame.width, frame.height).unwrap();
         let context = CaptureManifestContext {
-            image_path,
+            image_path: &image,
             frame: &frame,
             args: &args,
             display: &display,
@@ -5336,6 +5347,11 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_str(&data).expect("manifest should be valid JSON");
         let _ = fs::remove_file(&manifest_path);
+        assert_eq!(
+            manifest["image_sha256"],
+            sha256_hex(&fs::read(&image).unwrap())
+        );
+        fs::remove_file(image).unwrap();
 
         assert_eq!(
             manifest["schema"]["id"],

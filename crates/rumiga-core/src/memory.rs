@@ -90,7 +90,7 @@ pub struct MemoryConfig {
 }
 
 impl MemoryConfig {
-    /// Amiga 500 default: 512KB chip, 512KB slow, no fast, 256KB ROM.
+    /// Amiga 500 default: 512KB chip, no slow or fast RAM, 256KB ROM.
     #[must_use]
     pub const fn a500() -> Self {
         Self {
@@ -156,7 +156,7 @@ pub struct AmigaMemory {
     config: MemoryConfig,
     /// Amiga chip RAM buffer.
     pub chip_ram: Vec<u8>,
-    /// Slow RAM (512KB at $C00000, directly accessible for workarounds).
+    /// Optional slow RAM at $C00000.
     pub slow_ram: Vec<u8>,
     fast_ram: Vec<u8>,
     rom: Vec<u8>,

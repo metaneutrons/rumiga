@@ -17,31 +17,26 @@ use super::{
     run_checked, sha256_bytes, sha256_file, supply_chain, workspace_root,
 };
 
-const FIRMWARE_EVIDENCE_DIRECTORY: &str = "target/m0-008-firmware-evidence";
 const SUPPLY_CHAIN_EVIDENCE_DIRECTORY: &str = "target/m0-009-supply-chain-evidence";
 const RUST_LINE_COVERAGE_FLOOR: &str = "45";
 
-const ALL_GATES: [Gate; 8] = [
+const ALL_GATES: [Gate; 6] = [
     Gate::Commits,
     Gate::Lockfiles,
-    Gate::Governance,
     Gate::Host,
     Gate::Compatibility,
     Gate::SupplyChain,
     Gate::Portable,
-    Gate::Firmware,
 ];
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Gate {
     Commits,
     Lockfiles,
-    Governance,
     Host,
     Compatibility,
     SupplyChain,
     Portable,
-    Firmware,
 }
 
 impl Gate {
@@ -49,12 +44,10 @@ impl Gate {
         match self {
             Self::Commits => "commits",
             Self::Lockfiles => "lockfiles",
-            Self::Governance => "governance",
             Self::Host => "host",
             Self::Compatibility => "compatibility",
             Self::SupplyChain => "supply-chain",
             Self::Portable => "portable",
-            Self::Firmware => "firmware",
         }
     }
 
@@ -62,12 +55,10 @@ impl Gate {
         match self {
             Self::Commits => "commits",
             Self::Lockfiles => "lockfiles",
-            Self::Governance => "governance",
             Self::Host => "host",
             Self::Compatibility => "compatibility",
             Self::SupplyChain => "supply-chain",
             Self::Portable => "portable",
-            Self::Firmware => "firmware",
         }
     }
 
@@ -75,12 +66,10 @@ impl Gate {
         match self {
             Self::Commits => "Conventional commit policy",
             Self::Lockfiles => "Lockfile integrity",
-            Self::Governance => "Engineering governance evidence",
             Self::Host => "Host validation",
             Self::Compatibility => "Public compatibility evidence",
             Self::SupplyChain => "Supply-chain policy",
             Self::Portable => "Portable Rust boundary",
-            Self::Firmware => "ESP32-P4 firmware evidence",
         }
     }
 
@@ -173,7 +162,7 @@ fn parse_arguments(arguments: &[String]) -> Result<CliAction> {
 fn print_help() {
     println!(
         "Rumiga quality gates\n\n\
-         Usage:\n  cargo +1.97.1 xtask ci [--gate <name>]...\n\n\
+         Usage:\n  cargo xtask ci [--gate <name>]...\n\n\
          With no --gate option, all gates run in canonical order. Repeating\n\
          --gate selects a subset while retaining that order. Use --list to\n\
          show the available gate names."
@@ -246,12 +235,10 @@ fn run_guarded_gate(root: &Path, manifest: &ToolchainManifest, gate: Gate) -> Re
     let result = match gate {
         Gate::Commits => run_commit_gate(root, manifest),
         Gate::Lockfiles => run_lockfile_gate(root, manifest),
-        Gate::Governance => run_governance_gate(root, manifest),
         Gate::Host => run_host_gate(root, manifest),
         Gate::Compatibility => run_compatibility_gate(root, manifest),
         Gate::SupplyChain => run_supply_chain_gate(root, manifest),
         Gate::Portable => run_portable_gate(root, manifest),
-        Gate::Firmware => run_firmware_gate(root, manifest),
     };
 
     let after = tracked_state(root)?;
@@ -452,22 +439,24 @@ fn run_lockfile_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
 }
 
 fn run_host_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
-    verify_host_tools(root, manifest, true)?;
-    run_pnpm(
-        root,
-        &["install", "--frozen-lockfile", "--ignore-scripts"],
-        "web dependency install",
-    )?;
-    run_pnpm(root, &["run", "lint"], "web lint")?;
-    run_pnpm(root, &["run", "typecheck"], "web typecheck")?;
-    run_pnpm(root, &["test", "--run"], "web tests")?;
-    run_pnpm(root, &["run", "build"], "web production build")?;
+    verify_host_tools(root, manifest, false)?;
+    let mut reports = Command::new("python3");
+    reports
+        .current_dir(root)
+        .args(["-B", "scripts/test_compatibility_report.py"]);
+    run_checked(&mut reports, "capture report tests")?;
 
     run_cargo(
         root,
         manifest,
         &["fmt", "--all", "--", "--check"],
         "Rust formatting",
+    )?;
+    run_cargo(
+        root,
+        manifest,
+        &["test", "--locked", "-p", "build-time"],
+        "ESP descriptor timestamp macro tests",
     )?;
     verify_m68k_feature_model(root, manifest)?;
     verify_core_feature_model(root, manifest)?;
@@ -477,7 +466,6 @@ fn run_host_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
         &[
             "clippy",
             "--locked",
-            "--workspace",
             "--all-targets",
             "--",
             "-D",
@@ -488,15 +476,14 @@ fn run_host_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
     run_cargo(
         root,
         manifest,
-        &["nextest", "run", "--workspace", "--locked"],
-        "Rust workspace tests",
+        &["nextest", "run", "--locked"],
+        "Core tests",
     )?;
     run_cargo(
         root,
         manifest,
         &[
             "llvm-cov",
-            "--workspace",
             "--locked",
             "--fail-under-lines",
             RUST_LINE_COVERAGE_FLOOR,
@@ -504,19 +491,15 @@ fn run_host_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
         "Rust line coverage",
     )?;
 
-    let mut docs = cargo_command(
+    run_cargo(
         root,
         manifest,
-        &["doc", "--locked", "--workspace", "--no-deps"],
-    );
+        &["test", "--locked", "--doc"],
+        "Core doctests",
+    )?;
+    let mut docs = cargo_command(root, manifest, &["doc", "--locked", "--no-deps"]);
     docs.env("RUSTDOCFLAGS", "-D warnings");
     run_checked(&mut docs, "warning-free Rust documentation")
-}
-
-fn run_governance_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
-    verify_host_tools(root, manifest, false)?;
-    super::governance::build_evidence()?;
-    verify_checksum_manifest(&root.join(super::governance::EVIDENCE_DIRECTORY))
 }
 
 fn run_supply_chain_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
@@ -527,6 +510,20 @@ fn run_supply_chain_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()
 
 fn run_compatibility_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
     verify_host_tools(root, manifest, false)?;
+    run_cargo(
+        root,
+        manifest,
+        &[
+            "test",
+            "--locked",
+            "-p",
+            "rumiga-xtask",
+            "--",
+            "ci::tests",
+            "compatibility::tests",
+        ],
+        "CI and compatibility contract tests",
+    )?;
     compatibility::build_evidence()?;
     verify_checksum_manifest(&root.join(compatibility::EVIDENCE_DIRECTORY))
 }
@@ -675,16 +672,6 @@ fn verify_portable_core_graph(root: &Path, manifest: &ToolchainManifest) -> Resu
     );
 
     Ok(())
-}
-
-fn run_firmware_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
-    verify_host_tools(root, manifest, false)?;
-    // The gate does not rebuild. A second build roughly doubles this job, and the stamp
-    // checks inside the evidence task already fail if the build clock reaches the image,
-    // which is the regression that would break reproducibility. The direct proof is
-    // `cargo xtask firmware-evidence --verify-rebuild`, run out of band.
-    super::build_firmware_evidence(false)?;
-    verify_checksum_manifest(&root.join(FIRMWARE_EVIDENCE_DIRECTORY))
 }
 
 fn run_pnpm(root: &Path, arguments: &[&str], description: &str) -> Result<()> {
@@ -1123,13 +1110,13 @@ mod tests {
         assert_eq!(
             parse_arguments(&strings(&[
                 "--gate",
-                "firmware",
+                "portable",
                 "--gate=lockfiles",
                 "--gate",
                 "host",
             ]))
             .expect("selection must parse"),
-            CliAction::Run(vec![Gate::Lockfiles, Gate::Host, Gate::Firmware])
+            CliAction::Run(vec![Gate::Lockfiles, Gate::Host, Gate::Portable])
         );
     }
 
@@ -1148,12 +1135,10 @@ mod tests {
             [
                 "commits",
                 "lockfiles",
-                "governance",
                 "host",
                 "compatibility",
                 "supply-chain",
                 "portable",
-                "firmware"
             ]
         );
         assert_eq!(

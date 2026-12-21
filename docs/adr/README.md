@@ -1,5 +1,7 @@
 # Architecture Decision Records
 
+> Historical procedure, frozen before Phase 0. See the repository AGENTS.md for current rules.
+
 ADRs capture decisions that are expensive, cross-cutting, safety-relevant, or
 hard to infer from code. They complement `ARCHITECTURE.md`: the architecture
 document describes the current model, while ADRs preserve why it changed.

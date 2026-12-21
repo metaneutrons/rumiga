@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
+import struct
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -18,7 +21,7 @@ EXPECTED_SCHEMA_VERSION = 1
 CATALOG_SCHEMA_ID = "rumiga.evidence.scenario-catalog.v1"
 CATALOG_SCHEMA_VERSION = 1
 REPORT_STATUSES = (
-    "pass",
+    "measured",
     "partial",
     "fail",
     "skipped-missing-assets",
@@ -63,7 +66,7 @@ class FilteredManifest:
     reason: str
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Generate a Rumiga compatibility report from rumiga.json manifests.",
     )
@@ -85,7 +88,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="Exit non-zero if any scenario is classified as fail.",
+        help="Also reject mixed reports with invalid captures or catalog errors.",
     )
     parser.add_argument(
         "--git-sha",
@@ -97,21 +100,24 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Only include manifests produced by the current Rumiga HEAD.",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def load_json(path: Path) -> tuple[dict[str, Any] | None, str | None]:
     try:
-        return json.loads(path.read_text()), None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None, "expected a JSON object"
+        return data, None
     except OSError as exc:
         return None, f"could not read manifest: {exc}"
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeError) as exc:
         return None, f"invalid JSON: {exc}"
 
 
 def load_catalog(path: Path) -> tuple[dict[str, ScenarioCatalogEntry], list[str]]:
     if not path.exists():
-        return {}, []
+        return {}, ["scenario catalog not found"]
 
     data, error = load_json(path)
     if data is None:
@@ -119,6 +125,8 @@ def load_catalog(path: Path) -> tuple[dict[str, ScenarioCatalogEntry], list[str]
 
     errors: list[str] = []
     schema = data.get("schema", {})
+    if not isinstance(schema, dict):
+        return {}, ["invalid catalog schema"]
     if schema.get("id") != CATALOG_SCHEMA_ID or schema.get("version") != CATALOG_SCHEMA_VERSION:
         errors.append(
             f"scenario catalog schema is {schema.get('id')}@{schema.get('version')}, "
@@ -127,7 +135,7 @@ def load_catalog(path: Path) -> tuple[dict[str, ScenarioCatalogEntry], list[str]
 
     entries: dict[str, ScenarioCatalogEntry] = {}
     scenarios = data.get("scenarios", [])
-    if not isinstance(scenarios, list):
+    if not isinstance(scenarios, list) or not scenarios:
         return {}, errors + ["scenario catalog `scenarios` must be a list"]
 
     for index, item in enumerate(scenarios):
@@ -150,6 +158,9 @@ def load_catalog(path: Path) -> tuple[dict[str, ScenarioCatalogEntry], list[str]
             )
             status = "skipped-missing-assets"
 
+        if not all(isinstance(item.get(key, []), list) for key in ("required_assets", "notes")):
+            errors.append(f"invalid asset or note list for {scenario}")
+            continue
         required_assets = tuple(
             str(asset)
             for asset in item.get("required_assets", [])
@@ -198,7 +209,7 @@ def bool_value(value: Any) -> bool:
 def int_value(value: Any) -> int:
     try:
         return int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -240,7 +251,7 @@ def manifest_git_sha(data: dict[str, Any]) -> str | None:
 
 
 def git_sha_matches(actual: str, required: str) -> bool:
-    return actual.startswith(required) or required.startswith(actual)
+    return bool(re.fullmatch(r"[a-f0-9]{12,40}", actual)) and (actual.startswith(required) or required.startswith(actual))
 
 
 def filter_reason(data: dict[str, Any], required_git_sha: str | None) -> str | None:
@@ -248,11 +259,124 @@ def filter_reason(data: dict[str, Any], required_git_sha: str | None) -> str | N
         return None
 
     actual_git_sha = manifest_git_sha(data)
-    if actual_git_sha is None:
-        return f"missing producer git SHA, required {short_sha(required_git_sha)}"
+    if actual_git_sha is None or not re.fullmatch(r"[a-f0-9]{12,40}", actual_git_sha):
+        return None  # Invalid manifests must reach validation even under a revision filter.
     if not git_sha_matches(actual_git_sha, required_git_sha):
         return f"git {short_sha(actual_git_sha)} does not match required {short_sha(required_git_sha)}"
     return None
+
+
+def require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def integer(value: Any) -> bool:
+    # JSON booleans are distinct from numbers even though bool subclasses int.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def positive(value: Any) -> bool:
+    return integer(value) and value > 0
+
+
+def validate_measurement(path: Path, scenario: str, data: dict[str, Any],
+                         entry: ScenarioCatalogEntry | None) -> None:
+    """Reject missing measurements before rendering any optional summaries."""
+    require(all(isinstance(data[key], str) and data[key].strip()
+                for key in ("model", "cpu", "video_standard")), "missing machine profile")
+    require(data["schema"] == {"id": EXPECTED_SCHEMA_ID, "version": EXPECTED_SCHEMA_VERSION}
+            and integer(data["schema"]["version"]), "invalid manifest schema")
+    producer = data["producer"]
+    require(isinstance(producer, dict) and isinstance(producer.get("git_dirty"), bool)
+            and re.fullmatch(r"[a-f0-9]{12,40}", producer["git_sha"]), "invalid source revision")
+    profile = (data["model"].replace("-", ""), data["cpu"].removeprefix("M"),
+               data["video_standard"])
+    if entry:
+        require(entry.status_when_missing != "unsupported-out-of-scope", "excluded scenario")
+        require("/".join(profile) == entry.profile, "machine, CPU or video standard mismatch")
+
+    if scenario == "rest-web-control-roundtrip":
+        require(isinstance(data["run"], dict), "invalid static check run")
+        for key in ("viewport", "presentation", "edge_integrity", "boot_workarounds",
+                    "gayle_ide", "network", "media"):
+            require(isinstance(data.get(key, {}), dict), f"invalid {key}")
+        contract = data["control_plane"]
+        require(producer["name"] == "check-api-dto-parity" and contract["scenario"] == scenario
+                and contract["parity_ok"] is True and contract["failures"] == [],
+                "invalid static contract check")
+        for kind in ("struct", "enum", "endpoint"):
+            count = contract[kind + "_count"]
+            items = contract[kind + "s"]
+            require(positive(count) and isinstance(items, list) and len(items) == count,
+                    f"missing {kind} measurements")
+        return
+
+    require(producer["name"] == "rumiga-desktop", "unexpected capture producer")
+    run = data["run"]
+    require(positive(run["frames"]) and positive(run["total_cycles"])
+            and isinstance(run["stopped"], bool), "missing or invalid run measurements")
+    require(positive(data["replay"]["frames_run"]) and data["replay"]["frames_run"] == run["frames"], "frame count mismatch")
+    for field in ("state", "frame", "media"):
+        require(re.fullmatch(r"0x[0-9a-f]{16}", data["digests"][field]), f"invalid {field} digest")
+    validate_media(scenario, data)
+    validate_framebuffer(path, data)
+
+
+def validate_media(scenario: str, data: dict[str, Any]) -> None:
+    media = data["media"]
+    required = {"rom"}
+    if scenario.endswith("-adf"):
+        required.add("df0")
+    if scenario.endswith("-hdf") or scenario.startswith("a2065-"):
+        required.add("hdf")
+    for key in ("rom", "df0", "df1", "df2", "df3", "hdf"):
+        if key in required or media.get(key) is not None:
+            item = media[key]
+            require(positive(item["bytes"]) and re.fullmatch(r"[a-f0-9]{64}", item["sha256"]),
+                    f"invalid {key} evidence")
+        if scenario.endswith("-insert-screen") and key != "rom":
+            require(media.get(key) is None, "insert screen requires empty drives")
+    for section in ("boot_workarounds", "edge_integrity", "network", "gayle_ide", "presentation"):
+        require(isinstance(data[section], dict), f"invalid {section}")
+    require(isinstance(data["network"]["enabled"], bool), "invalid network state")
+    if scenario.startswith("a2065-"):
+        require(data["network"]["enabled"], "network disabled")
+    ide = data["gayle_ide"]
+    require(isinstance(ide.get("rdb", {}), dict), "invalid RDB data")
+    if media.get("hdf") is not None:
+        require(ide["disk_inserted"] is True and isinstance(ide["hdf_dirty"], bool),
+                "missing HDF measurements")
+    boot = data["boot_workarounds"]
+    require(isinstance(boot["forced_cia_timer_start"], bool)
+            and isinstance(boot["rom_drive_step_patch"], bool)
+            and integer(boot["forced_cia_timer_start_count"])
+            and boot["forced_cia_timer_start_count"] >= 0, "invalid boot diagnostics")
+
+
+def validate_framebuffer(path: Path, data: dict[str, Any]) -> None:
+    edge = data["edge_integrity"]
+    require(positive(edge["sampled_lines"]), "no sampled scanlines")
+    for field in ("mirrored_non_background_pixels", "right_edge_wrapped_to_left_pixels",
+                  "left_edge_wrapped_to_right_pixels", "left_non_background_pixels",
+                  "right_non_background_pixels"):
+        require(integer(edge[field]) and edge[field] >= 0, f"invalid edge metric {field}")
+
+    width, height = (data["viewport"]["output_" + dim] for dim in ("width", "height"))
+    require(positive(width) and positive(height), "invalid output dimensions")
+    pixels = data["framebuffer"]
+    require(positive(pixels["distinct_colors"]) and pixels["distinct_colors"] <= width * height
+            and integer(pixels["non_zero_rgb565_pixels"])
+            and 0 <= pixels["non_zero_rgb565_pixels"] <= width * height,
+            "invalid framebuffer measurements")
+    # Read only the sibling capture, never an arbitrary path supplied in JSON.
+    require(Path(data["image"]).name == "rumiga.png", "expected rumiga.png")
+    png = path.with_name("rumiga.png").read_bytes()
+    require(png.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+            and png.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82")
+            and b"IDAT" in png and struct.unpack(">II", png[16:24]) == (width, height),
+            "invalid PNG or dimension mismatch")
+    require(hashlib.sha256(png).hexdigest() == data["image_sha256"], "PNG checksum mismatch")
 
 
 def classify_manifest(
@@ -263,7 +387,12 @@ def classify_manifest(
     error: str | None,
 ) -> ScenarioResult:
     scenario = scenario_name(path, root)
-    catalog_entry = catalog.get(scenario)
+    catalog_entry = catalog.get(scenario) or catalog.get(scenario.split("/")[0])
+    if data is not None:
+        try:
+            validate_measurement(path, scenario, data, catalog_entry)
+        except (KeyError, TypeError, AttributeError, ValueError, OSError, struct.error) as exc:
+            data, error = None, f"missing or invalid evidence ({exc})"
     if data is None:
         return ScenarioResult(
             path=path,
@@ -282,7 +411,6 @@ def classify_manifest(
             notes=(error or "manifest could not be loaded",),
         )
 
-    schema = data.get("schema", {})
     producer = data.get("producer", {})
     run = data.get("run", {})
     viewport = data.get("viewport", {})
@@ -292,22 +420,17 @@ def classify_manifest(
     hdf = data.get("gayle_ide", {})
     network = data.get("network", {})
     media = data.get("media", {})
-    control_plane = data.get("control_plane", {})
 
     notes: list[str] = []
     hard_fail = False
     partial = False
     if catalog_entry:
-        notes.append(f"catalog milestone: {catalog_entry.milestone}")
+        notes.append(f"unverified target: {catalog_entry.milestone}")
 
-    if schema.get("id") != EXPECTED_SCHEMA_ID or schema.get("version") != EXPECTED_SCHEMA_VERSION:
-        hard_fail = True
-        notes.append(
-            f"schema is {schema.get('id')}@{schema.get('version')}, expected "
-            f"{EXPECTED_SCHEMA_ID}@{EXPECTED_SCHEMA_VERSION}"
-        )
-
-    if not bool_value(run.get("stopped")):
+    if scenario == "rest-web-control-roundtrip":
+        partial = True
+        notes.append("static API check only, no round trip measured")
+    elif not bool_value(run.get("stopped")):
         notes.append("capture reached the fixed frame budget with the guest CPU still running")
 
     mirrored = int_value(edge.get("mirrored_non_background_pixels"))
@@ -337,18 +460,6 @@ def classify_manifest(
     if bool_value(boot.get("rom_drive_step_patch")):
         partial = True
         notes.append("ROM drive step patch is active")
-
-    if scenario == "rest-web-control-roundtrip":
-        if not isinstance(control_plane, dict) or not bool_value(control_plane.get("parity_ok")):
-            hard_fail = True
-            notes.append("REST/Web control-plane parity check did not pass")
-        else:
-            notes.append(
-                "REST/Web control-plane parity passed: "
-                f"{scalar(control_plane.get('struct_count'))} structs, "
-                f"{scalar(control_plane.get('enum_count'))} enums, "
-                f"{scalar(control_plane.get('endpoint_count'))} endpoints"
-            )
 
     has_hdf = media.get("hdf") is not None or bool_value(hdf.get("disk_inserted"))
     if has_hdf:
@@ -399,10 +510,10 @@ def classify_manifest(
     elif partial:
         status = "partial"
     else:
-        status = "pass"
+        status = "measured"
 
     if not notes:
-        notes.append("all configured evidence gates passed")
+        notes.append("capture validated")
 
     model = scalar(data.get("model"))
     cpu = scalar(data.get("cpu"))
@@ -445,6 +556,8 @@ def classify_manifest(
 
 
 def scenario_name(path: Path, root: Path) -> str:
+    if path == root or path.parent == root:
+        return path.parent.name
     try:
         parent = path.parent.relative_to(root)
     except ValueError:
@@ -577,7 +690,7 @@ def render_report(
         f"- Filtered manifests: `{len(filtered)}`",
         f"- Output: `{output}`",
         (
-            f"- Scenarios: `{len(results)}` pass=`{counts['pass']}` "
+            f"- Scenarios: `{len(results)}` measured=`{counts['measured']}` "
             f"partial=`{counts['partial']}` fail=`{counts['fail']}` "
             f"skipped=`{counts['skipped-missing-assets']}` "
             f"unsupported=`{counts['unsupported-out-of-scope']}`"
@@ -585,8 +698,8 @@ def render_report(
         "",
         "## Status Rules",
         "",
-        "- `pass`: configured gates passed for the scenario manifest.",
-        "- `partial`: emulator path is usable but an evidence gate is incomplete, such as guest TCP traffic not observed.",
+        "- `measured` records a validated local capture. Compatibility with UAE has not been tested.",
+        "- `partial` records limited evidence such as a static interface check.",
         "- `fail`: schema, viewport edge, boot workaround, RDB, or required network contract failed.",
         "- `skipped-missing-assets`: cataloged scenario was not run because local ROM/media inputs were not supplied.",
         "- `unsupported-out-of-scope`: cataloged feature is explicitly outside the current WinUAE-parity target.",
@@ -661,8 +774,8 @@ def render_report(
     return "\n".join(lines)
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     root = Path(args.evidence_root)
     output = Path(args.output)
     catalog_path = Path(args.scenario_catalog)
@@ -707,12 +820,12 @@ def main() -> int:
 
     fail_count = sum(1 for result in results if result.status == "fail")
     partial_count = sum(1 for result in results if result.status == "partial")
-    pass_count = sum(1 for result in results if result.status == "pass")
+    measured_count = sum(1 for result in results if result.status == "measured")
     skipped_count = sum(1 for result in results if result.status == "skipped-missing-assets")
     unsupported_count = sum(1 for result in results if result.status == "unsupported-out-of-scope")
     print(
         f"wrote {output} from {len(results)} scenario entries "
-        f"(pass={pass_count} partial={partial_count} fail={fail_count} "
+        f"(measured={measured_count} partial={partial_count} fail={fail_count} "
         f"skipped={skipped_count} unsupported={unsupported_count} filtered={len(filtered)})"
     )
 
@@ -720,6 +833,9 @@ def main() -> int:
         return 5
     if args.strict and fail_count:
         return 4
+    if not measured_count:
+        print("no validated emulator capture", file=sys.stderr)
+        return 3
     return 0
 
 

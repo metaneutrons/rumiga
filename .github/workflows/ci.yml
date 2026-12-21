@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   workflow_dispatch:
 
 permissions:
@@ -21,10 +22,6 @@ env:
   CARGO_NEXTEST_VERSION: "0.9.143"
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: always
-  EMBEDDED_RUST_CHANNEL: "nightly-2026-07-27"
-  ESPFLASH_VERSION: "4.5.0"
-  LDPROXY_VERSION: "0.3.5"
-  NEXT_TELEMETRY_DISABLED: "1"
   RUST_BACKTRACE: "1"
 
 defaults:
@@ -34,6 +31,8 @@ defaults:
 jobs:
   commits:
     name: Commit Policy
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -51,6 +50,21 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: commit-policy-linux
+
+      - name: Test CI scope and required results
+        run: python3 -I scripts/test_ci_scope.py
+
+      - name: Classify changes
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -I scripts/ci_scope.py >> "$GITHUB_OUTPUT"
+
+      - name: Test contribution licence
+        run: python3 -I scripts/test-contribution-license.py
+
+      - name: Test commit policy
+        run: cargo +1.98.1 test --locked -p rumiga-xtask commit_policy::tests
 
       - name: Run commit policy gate
         env:
@@ -107,6 +121,9 @@ jobs:
       - name: Run lockfile gate
         run: cargo +1.98.1 xtask ci --gate lockfiles
 
+      - name: Validate Git hook configuration
+        run: web/node_modules/.bin/lefthook validate
+
       - name: Publish lockfile summary
         if: always()
         env:
@@ -121,56 +138,9 @@ jobs:
             echo "| pnpm frozen install without lifecycle scripts | ${JOB_STATUS} |"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-  governance:
-    name: Engineering Governance Evidence
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install pinned Rust toolchain
-        run: >-
-          rustup toolchain install 1.98.1 --profile minimal --no-self-update
-
-      - name: Cache Rust build inputs
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          shared-key: governance-linux
-
-      - name: Run governance gate
-        run: cargo +1.98.1 xtask ci --gate governance
-
-      - name: Upload governance evidence
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: governance-${{ github.sha }}
-          path: target/m0-012-governance-evidence
-          if-no-files-found: error
-          retention-days: 30
-          compression-level: 9
-
-      - name: Publish governance summary
-        if: always()
-        env:
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          manifest=target/m0-012-governance-evidence/manifest.json
-          {
-            echo "## Engineering governance evidence"
-            echo
-            echo "| Field | Value |"
-            echo "| --- | --- |"
-            echo "| Contracts | $(jq -r '.summary.contracts // "unavailable"' "${manifest}" 2>/dev/null || echo unavailable) |"
-            echo "| ADRs / release notes / change records | $(jq -r '[.summary.architecture_decisions, .summary.release_notes, .summary.change_records] | join(" / ")' "${manifest}" 2>/dev/null || echo unavailable) |"
-            echo "| Test / evidence references | $(jq -r '[.summary.test_references, .summary.evidence_references] | join(" / ")' "${manifest}" 2>/dev/null || echo unavailable) |"
-            echo "| Artifact | governance-${GITHUB_SHA} |"
-            echo "| Result | ${JOB_STATUS} |"
-          } >> "${GITHUB_STEP_SUMMARY}"
-
   host:
+    needs: commits
+    if: needs.commits.outputs.docs_only == 'false'
     name: Host / ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -188,30 +158,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Linux host dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends --yes \
-            libglib2.0-dev \
-            libslirp-dev \
-            pkg-config
-
-      - name: Install macOS host dependencies
-        if: runner.os == 'macOS'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-        run: |
-          # The hosted image carries this unused tap; remove it before Homebrew's trust check.
-          if brew tap | grep -Fqx "aws/tap"; then
-            brew untap aws/tap
-          fi
-          brew install libslirp pkg-config
-
       - name: Install pinned Rust toolchains
         run: |
           rustup toolchain install 1.98.1 --profile minimal \
-            --component clippy,rustfmt --no-self-update
+            --component clippy,rustfmt,llvm-tools-preview --no-self-update
           rustup toolchain install 1.85.0 --profile minimal --no-self-update
           cargo +1.98.1 install --locked --version "${CARGO_NEXTEST_VERSION}" cargo-nextest
           cargo +1.98.1 install --locked --version "${CARGO_LLVM_COV_VERSION}" cargo-llvm-cov
@@ -220,17 +170,6 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: host-${{ matrix.os }}
-
-      - name: Install pinned Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version-file: .node-version
-
-      - name: Install pinned pnpm
-        run: |
-          pnpm_version="$(node -p "require('./web/package.json').packageManager.split('@').at(-1)")"
-          npm install --global --no-audit --no-fund "pnpm@${pnpm_version}"
-          test "$(pnpm --version)" = "${pnpm_version}"
 
       - name: Run host gate
         run: cargo +1.98.1 xtask ci --gate host
@@ -250,14 +189,14 @@ jobs:
             echo "| Runner | \`${MATRIX_OS}\` |"
             echo "| Architecture | \`$(uname -m)\` |"
             echo "| Rust | \`$(rustc --version 2>/dev/null || echo unavailable)\` |"
-            echo "| Node.js | \`$(node --version 2>/dev/null || echo unavailable)\` |"
-            echo "| pnpm | \`$(pnpm --version 2>/dev/null || echo unavailable)\` |"
             echo "| Result | ${JOB_STATUS} |"
             echo
-            echo "Rust format, the rumiga-core std/no_std matrix, Clippy, tests, documentation, web lint, and web build are required."
+            echo "Core and CPU checks cover std/no_std, tests, lint, documentation and capture report validation."
           } >> "${GITHUB_STEP_SUMMARY}"
 
   compatibility:
+    needs: commits
+    if: needs.commits.outputs.docs_only == 'false'
     name: Public Compatibility Evidence
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -266,14 +205,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Install host dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends --yes \
-            libglib2.0-dev \
-            libslirp-dev \
-            pkg-config
 
       - name: Install pinned Rust toolchain
         run: >-
@@ -307,7 +238,7 @@ jobs:
             echo
             echo "| Field | Value |"
             echo "| --- | --- |"
-            echo "| Scenario pass / skipped / unsupported | $(jq -r '[.summary.compatibility.pass, .summary.compatibility.skipped, .summary.compatibility.unsupported] | join(" / ")' "${manifest}" 2>/dev/null || echo unavailable) |"
+            echo "| Scenario pass / partial / fail / skipped / unsupported | $(jq -r '[.summary.compatibility.pass, .summary.compatibility.partial, .summary.compatibility.fail, .summary.compatibility.skipped, .summary.compatibility.unsupported] | join(" / ")' "${manifest}" 2>/dev/null || echo unavailable) |"
             echo "| Tests discovered / ignored / runnable | $(jq -r '[.summary.tests.discovered, .summary.tests.ignored, .summary.tests.runnable] | join(" / ")' "${manifest}" 2>/dev/null || echo unavailable) |"
             echo "| Private media included | $(jq -r '.scope.private_media_included // "unavailable"' "${manifest}" 2>/dev/null || echo unavailable) |"
             echo "| Artifact | compatibility-${GITHUB_SHA} |"
@@ -379,6 +310,8 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
   portable:
+    needs: commits
+    if: needs.commits.outputs.docs_only == 'false'
     name: Portable Rust / RISC-V no_std
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -426,122 +359,48 @@ jobs:
             echo "| Result | ${JOB_STATUS} |"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-  firmware:
-    name: Firmware / ESP32-P4 release evidence
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install ESP-IDF prerequisites
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends --yes \
-            bison \
-            ccache \
-            cmake \
-            dfu-util \
-            flex \
-            gperf \
-            jq \
-            libffi-dev \
-            libssl-dev \
-            libudev-dev \
-            libusb-1.0-0 \
-            ninja-build \
-            pkg-config \
-            python3 \
-            python3-pip \
-            python3-venv \
-            wget
-
-      - name: Install pinned Rust toolchains
-        run: |
-          rustup toolchain install 1.98.1 --profile minimal --no-self-update
-          rustup toolchain install "${EMBEDDED_RUST_CHANNEL}" \
-            --profile minimal --component rust-src --no-self-update
-
-      - name: Cache Rust build inputs
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          cache-targets: false
-          shared-key: firmware-esp32p4
-
-      - name: Install pinned firmware tools
-        run: |
-          cargo +1.98.1 install --locked --version "${LDPROXY_VERSION}" ldproxy
-          cargo +1.98.1 install --locked --version "${ESPFLASH_VERSION}" espflash
-
-      - name: Run firmware gate
-        run: cargo +1.98.1 xtask ci --gate firmware
-
-      - name: Upload firmware evidence
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: firmware-esp32p4-${{ github.sha }}
-          path: target/m0-008-firmware-evidence
-          if-no-files-found: error
-          retention-days: 30
-          compression-level: 9
-
-      - name: Publish firmware summary
-        if: always()
-        env:
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          manifest=target/m0-008-firmware-evidence/manifest.json
-          {
-            echo "## ESP32-P4 firmware evidence"
-            echo
-            echo "| Field | Value |"
-            echo "| --- | --- |"
-            echo "| Board | \`$(jq -r '.board // "unavailable"' "${manifest}" 2>/dev/null || echo unavailable)\` |"
-            echo "| Target | \`$(jq -r '.target // "unavailable"' "${manifest}" 2>/dev/null || echo unavailable)\` |"
-            echo "| ESP-IDF | \`$(jq -r '.esp_idf.version // "unavailable"' "${manifest}" 2>/dev/null || echo unavailable)\` |"
-            echo "| Artifact | \`firmware-esp32p4-${GITHUB_SHA}\` |"
-            echo "| Result | ${JOB_STATUS} |"
-          } >> "${GITHUB_STEP_SUMMARY}"
-
   quality-gate:
     name: Required Quality Gate
     if: always()
-    needs: [commits, lockfiles, governance, host, compatibility, supply-chain, portable, firmware]
+    needs: [commits, lockfiles, host, compatibility, supply-chain, portable]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
     steps:
       - name: Publish and enforce aggregate result
         env:
+          DOCS_ONLY: ${{ needs.commits.outputs.docs_only }}
           COMMIT_RESULT: ${{ needs.commits.result }}
           COMPATIBILITY_RESULT: ${{ needs.compatibility.result }}
-          FIRMWARE_RESULT: ${{ needs.firmware.result }}
-          GOVERNANCE_RESULT: ${{ needs.governance.result }}
           HOST_RESULT: ${{ needs.host.result }}
           LOCKFILE_RESULT: ${{ needs.lockfiles.result }}
           PORTABLE_RESULT: ${{ needs.portable.result }}
           SUPPLY_CHAIN_RESULT: ${{ needs.supply-chain.result }}
         run: |
-          aggregate=success
-          if [[ "${COMMIT_RESULT}" != success || "${LOCKFILE_RESULT}" != success || "${GOVERNANCE_RESULT}" != success || "${HOST_RESULT}" != success || "${COMPATIBILITY_RESULT}" != success || "${SUPPLY_CHAIN_RESULT}" != success || "${PORTABLE_RESULT}" != success || "${FIRMWARE_RESULT}" != success ]]; then
-            aggregate=failure
+          aggregate=failure
+          case "$DOCS_ONLY" in
+            true) expected=skipped ;;
+            false) expected=success ;;
+            *) echo "::error::Missing or invalid CI scope"; exit 1 ;;
+          esac
+          if [[ "$COMMIT_RESULT" == success && "$LOCKFILE_RESULT" == success &&
+                "$SUPPLY_CHAIN_RESULT" == success && "$HOST_RESULT" == "$expected" &&
+                "$COMPATIBILITY_RESULT" == "$expected" && "$PORTABLE_RESULT" == "$expected" ]]; then
+            aggregate=success
           fi
 
           {
             echo "## Required quality gate"
+            echo "Documentation only: $DOCS_ONLY"
             echo
             echo "| Required job | Result |"
             echo "| --- | --- |"
             echo "| Conventional Commit Policy | ${COMMIT_RESULT} |"
             echo "| Lockfile Integrity | ${LOCKFILE_RESULT} |"
-            echo "| Engineering Governance Evidence | ${GOVERNANCE_RESULT} |"
             echo "| Host matrix (Linux x86_64, macOS arm64) | ${HOST_RESULT} |"
             echo "| Public Compatibility Evidence | ${COMPATIBILITY_RESULT} |"
             echo "| Supply Chain Policy | ${SUPPLY_CHAIN_RESULT} |"
             echo "| Portable Rust / RISC-V no_std | ${PORTABLE_RESULT} |"
-            echo "| Firmware / ESP32-P4 release evidence | ${FIRMWARE_RESULT} |"
             echo "| Aggregate | **${aggregate}** |"
           } >> "${GITHUB_STEP_SUMMARY}"
 
