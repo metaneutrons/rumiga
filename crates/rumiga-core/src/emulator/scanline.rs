@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2025 Fabian Schmieder
+
+//! Ordered work between two scanline boundaries.
+
+use super::{
+    DISPLAY_WIDTH, EARLY_VIDEO_SCANLINE_DUMP, Emulator, VideoScanlineSnapshot,
+    snapshot_bitplane_words, translate_amiga_keycode,
+};
+use crate::{chipset::HPOS_MAX, copper::CopperAction, custom, playfield, sprites::SpriteEngine};
+use m68k::{NoOpHleHandler, StepResult};
+
+const CYCLES_PER_LINE: usize = crate::events::LINE_CLOCKS as usize * 2;
+
+impl Emulator {
+    /// Execute one scanline worth of emulation.
+    pub fn run_scanline(&mut self) {
+        self.audio.filter_active = (self.memory.cia_a_pra & 2) != 0;
+        self.sync_readable_regs();
+        self.run_cpu_budget();
+        let vertical_blank = self.chipset.advance_scanline();
+        let vpos = self.chipset.vpos;
+        self.run_copper(vpos);
+        self.sync_playfield();
+        self.render_line(vpos);
+        self.tick_cias();
+        self.tick_drive();
+        self.transmit_key();
+
+        // Floppy DMA: advance the selected drive according to the configured speed.
+        if self.chipset.dmaen(crate::custom::DMA_DISK) {
+            let cycles = self.floppy.dma_word_cycles_for_scanline();
+            self.run_floppy_dma_cycles(cycles);
+        }
+
+        if vertical_blank {
+            self.begin_vertical_blank();
+        }
+        // Sync INTREQR/INTENAR so the CPU reads correct values in interrupt handlers
+        self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
+        self.memory.custom_regs[(custom::INTENAR / 2) as usize] = self.chipset.intena;
+        self.update_interrupt_level();
+    }
+
+    fn update_interrupt_level(&mut self) {
+        let pending = self.chipset.intreq & self.chipset.intena & 0x3FFF;
+        if pending != 0 && (self.chipset.intena & custom::INT_SETCLR) != 0 {
+            self.cpu.int_level = u32::from(self.chipset.interrupt_level());
+        } else {
+            self.cpu.int_level = 0;
+        }
+    }
+
+    fn run_cpu_budget(&mut self) {
+        let mut cycles_used: usize = 0;
+        let mut handler = NoOpHleHandler;
+        while cycles_used < CYCLES_PER_LINE {
+            self.process_gayle_ide_interrupts();
+
+            // Sync interrupt registers so CPU reads see current state
+            self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq & 0x7FFF;
+            self.memory.custom_regs[(custom::INTENAR / 2) as usize] = self.chipset.intena & 0x7FFF;
+
+            self.update_interrupt_level();
+
+            self.write_trace_line();
+            let step_res = self
+                .cpu
+                .step_with_hle_handler(&mut self.memory, &mut handler);
+            let cycles = match step_res {
+                StepResult::Ok { cycles } => cycles,
+                _ => 0,
+            };
+            if cycles <= 0 || self.cpu.is_stopped() {
+                cycles_used = CYCLES_PER_LINE;
+                break;
+            }
+            cycles_used += cycles as usize;
+            // Update HPOS based on cycles consumed (2 CPU cycles = 1 color clock)
+            self.chipset.hpos = u16::try_from(cycles_used / 2)
+                .unwrap_or(HPOS_MAX)
+                .min(HPOS_MAX);
+            // Sync beam position so CPU reads of VHPOSR see advancing hpos
+            self.memory.custom_regs[(custom::VHPOSR / 2) as usize] =
+                (self.chipset.vpos << 8) | (self.chipset.hpos & 0xFF);
+            self.dispatch_guest_writes();
+        }
+        self.total_cycles += cycles_used as u64;
+    }
+
+    fn dispatch_guest_writes(&mut self) {
+        // Dispatch register writes immediately. The buffer is moved out so the drain
+        // of the memory log does not overlap the dispatch calls, then put back with
+        // its capacity, which is what keeps this loop allocation-free.
+        let mut writes = core::mem::take(&mut self.guest_reg_writes);
+        writes.clear();
+        writes.extend(self.memory.drain_reg_writes());
+        #[allow(
+            clippy::iter_with_drain,
+            reason = "into_iter would consume the buffer and reintroduce the per-scanline allocation this retains"
+        )]
+        for (offset, value) in writes.drain(..) {
+            self.dispatch_register_write(offset, value);
+        }
+        self.guest_reg_writes = writes;
+        // Handle CIA-B PRB writes (disk drive selection/motor/step)
+        if self.memory.cia_b_prb_dirty {
+            self.memory.cia_b_prb_dirty = false;
+            let prb = self.memory.cia.borrow().cia_b.prb;
+            self.floppy.disk_select(prb);
+            self.update_disk_status();
+        }
+    }
+
+    fn run_copper(&mut self, vpos: u16) {
+        // A Copper MOVE takes effect at its beam position. Keep the colour
+        // changes for the pixel loop, including the bank selected at the MOVE.
+        self.copper_writes.clear();
+        if self.copper.enabled {
+            for h in 0..=HPOS_MAX {
+                let Some(CopperAction::WriteRegister { offset, value }) =
+                    self.copper.cycle(self.memory.chip_ram(), vpos, h)
+                else {
+                    continue;
+                };
+                self.memory.custom_regs[usize::from(offset / 2)] = value;
+                if (custom::COLOR00..=custom::COLOR31).contains(&offset) {
+                    self.chipset.write_register(offset, value);
+                    self.copper_writes.push(playfield::PaletteWrite {
+                        hpos: h,
+                        index: usize::from((offset - custom::COLOR00) / 2),
+                        value,
+                        bplcon3: self.playfield.bplcon3,
+                    });
+                } else {
+                    self.dispatch_register_write(offset, value);
+                }
+            }
+        }
+    }
+
+    fn sync_playfield(&mut self) {
+        // Sync playfield state from shadow registers (copper has updated them)
+        let regs = &self.memory.custom_regs;
+        self.playfield.bplcon0 = regs[(custom::BPLCON0 / 2) as usize];
+        self.playfield.bplcon1 = regs[(custom::BPLCON1 / 2) as usize];
+        self.playfield.bplcon2 = regs[(custom::BPLCON2 / 2) as usize];
+        self.playfield.diwstrt = regs[(custom::DIWSTRT / 2) as usize];
+        self.playfield.diwstop = regs[(custom::DIWSTOP / 2) as usize];
+        self.playfield.diwhigh = regs[(custom::DIWHIGH / 2) as usize];
+        self.playfield.ddfstrt = regs[(custom::DDFSTRT / 2) as usize];
+        self.playfield.ddfstop = regs[(custom::DDFSTOP / 2) as usize];
+    }
+
+    fn render_line(&mut self, vpos: u16) {
+        // Render this scanline AFTER copper sets up registers for this line.
+        let (_, _, vstart, vstop) = self.playfield.display_window();
+        let active_height = self.active_height();
+        let framebuffer_line = vpos
+            .checked_sub(vstart)
+            .filter(|line| *line < active_height);
+        if let Some(framebuffer_line) = framebuffer_line {
+            let bitplane_dma = self.chipset.dmaen(custom::DMA_BITPLANE);
+            let saved_bplcon0 = self.playfield.bplcon0;
+            let num_planes = self.playfield.num_planes();
+            if bitplane_dma && num_planes > 0 {
+                self.capture_line(vpos, framebuffer_line, num_planes);
+            }
+            let chip_ram = self.memory.chip_ram();
+            if !bitplane_dma {
+                self.playfield.bplcon0 = 0;
+            }
+
+            let mut line_buffer = [0u16; DISPLAY_WIDTH];
+            self.playfield.render_with_palette(
+                vpos,
+                chip_ram,
+                &mut line_buffer,
+                &self.copper_writes,
+            );
+            self.playfield.bplcon0 = saved_bplcon0;
+            if self.chipset.dmaen(custom::DMA_SPRITE) {
+                self.render_sprites(vpos, &mut line_buffer);
+            }
+            if bitplane_dma && vpos < vstop {
+                self.apply_modulos(num_planes.min(6));
+            }
+            let offset = usize::from(framebuffer_line) * DISPLAY_WIDTH;
+            self.framebuffer[offset..offset + DISPLAY_WIDTH].copy_from_slice(&line_buffer);
+        } else {
+            for write in &self.copper_writes {
+                self.playfield.apply_palette_write(*write);
+            }
+        }
+    }
+
+    fn capture_line(&mut self, vpos: u16, framebuffer_line: u16, num_planes: usize) {
+        let chip_ram = self.memory.chip_ram();
+        let (hstart, hstop, vstart, vstop) = self.playfield.display_window();
+        let bplpt = self.playfield.bplpt;
+        let snapshot = VideoScanlineSnapshot {
+            vpos,
+            framebuffer_line,
+            hstart,
+            hstop,
+            vstart,
+            vstop,
+            bplcon0: self.playfield.bplcon0,
+            bplcon1: self.playfield.bplcon1,
+            ddfstrt: self.playfield.ddfstrt,
+            ddfstop: self.playfield.ddfstop,
+            bpl1mod: self.memory.custom_regs[(custom::BPL1MOD / 2) as usize],
+            bpl2mod: self.memory.custom_regs[(custom::BPL2MOD / 2) as usize],
+            bplpt,
+            bitplane_words: snapshot_bitplane_words(chip_ram, bplpt, num_planes),
+            num_planes,
+        };
+        if self.early_video_scanlines.len() < EARLY_VIDEO_SCANLINE_DUMP {
+            self.early_video_scanlines.push(snapshot);
+        }
+        self.first_video_scanline.get_or_insert(snapshot);
+        self.last_video_scanline = Some(snapshot);
+    }
+
+    fn render_sprites(&mut self, vpos: u16, line_buffer: &mut [u16]) {
+        let chip_ram = self.memory.chip_ram();
+        for i in 0..self.sprites.sprites.len() {
+            let sprite = &self.sprites.sprites[i];
+            let was_active = sprite.active;
+            if !was_active {
+                if !sprite.armed {
+                    self.sprites.fetch_data(i, chip_ram, self.playfield.fmode);
+                    self.sprites.sprites[i].armed = true;
+                    continue;
+                }
+                if vpos != SpriteEngine::vstart(sprite) {
+                    continue;
+                }
+                self.sprites.sprites[i].active = true;
+            }
+            self.sprites.fetch_data(i, chip_ram, self.playfield.fmode);
+            self.sprites.render_into_line(
+                line_buffer,
+                &self.playfield.color_aga,
+                &self.playfield.color,
+                i,
+                playfield::DISPLAY_LEFT_HPOS,
+                2,
+                self.playfield.bplcon4,
+                self.playfield.fmode,
+            );
+            // Deactivate at vstop
+            if was_active && vpos + 1 == SpriteEngine::vstop(&self.sprites.sprites[i]) {
+                self.sprites.sprites[i].active = false;
+                self.sprites.sprites[i].armed = false;
+            }
+        }
+    }
+
+    #[allow(clippy::cast_possible_wrap)]
+    fn apply_modulos(&mut self, num_planes: usize) {
+        let bpl1mod = self.memory.custom_regs[(custom::BPL1MOD / 2) as usize] as i16;
+        let bpl2mod = self.memory.custom_regs[(custom::BPL2MOD / 2) as usize] as i16;
+        for (i, pointer) in self.playfield.bplpt[..num_planes].iter_mut().enumerate() {
+            let modulo = if i % 2 == 0 { bpl1mod } else { bpl2mod };
+            *pointer = pointer.wrapping_add_signed(i32::from(modulo));
+        }
+    }
+
+    fn tick_cias(&mut self) {
+        // CIA E-clock: ~45 ticks per scanline (709379 Hz / 15625 Hz)
+        for _ in 0..45 {
+            let mut cia = self.memory.cia.borrow_mut();
+            if cia.cia_a.tick() {
+                self.chipset.intreq |= custom::INT_PORTS;
+            }
+            if cia.cia_b.tick() {
+                self.chipset.intreq |= custom::INT_EXTER;
+            }
+        }
+        // Also fire INT_PORTS / INT_EXTER if CIA-A/B has any masked interrupt pending
+        {
+            let cia = self.memory.cia.borrow();
+            if cia.cia_a.icr_ir {
+                self.chipset.intreq |= custom::INT_PORTS;
+            }
+            if cia.cia_b.icr_ir {
+                self.chipset.intreq |= custom::INT_EXTER;
+            }
+        }
+        self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
+
+        // CIA-B TOD clocked by HSync (every scanline)
+        self.memory.cia.borrow_mut().cia_b.tick_tod();
+    }
+
+    fn tick_drive(&mut self) {
+        // Tick floppy drive spin-up delays and update status
+        self.floppy.tick_scanline();
+        self.update_disk_status();
+
+        // Approximate the index pulse once per frame for a spinning disk.
+        if self.floppy.any_drive_selected()
+            && self.floppy.motor_on()
+            && self.floppy.has_disk()
+            && self.chipset.vpos == 0
+        {
+            let mut cia = self.memory.cia.borrow_mut();
+            if cia.cia_b.set_flag() {
+                self.chipset.intreq |= custom::INT_EXTER;
+                self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
+            }
+        }
+    }
+
+    fn transmit_key(&mut self) {
+        // Process pending key events into CIA-A serial data register
+        if self.keyboard_delay == 0 && !self.memory.cia.borrow().cia_a.icr_ir {
+            if let Some((keycode, pressed)) = self.key_events.peek().copied() {
+                // Amiga keyboard protocol: bit 7 = 0 for press, 1 for release
+                let code = if pressed { keycode } else { keycode | 0x80 };
+                let sdr_val = translate_amiga_keycode(code);
+                {
+                    let mut cia_ref = self.memory.cia.borrow_mut();
+                    let cia_a = &mut cia_ref.cia_a;
+                    cia_a.sdr = sdr_val;
+                    cia_a.icr_data |= 0x08; // Set Serial Port interrupt bit (ICR_SP)
+                    if (cia_a.icr_mask & 0x08) != 0 {
+                        cia_a.icr_ir = true;
+                    }
+                }
+                self.key_events.pop();
+                self.keyboard_delay = 3; // Enforce a 3-frame delay between key events
+            }
+        }
+    }
+
+    fn begin_vertical_blank(&mut self) {
+        if self.keyboard_delay > 0 {
+            self.keyboard_delay -= 1;
+        }
+        {
+            self.chipset.intreq |= custom::INT_VERTB;
+            self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
+        }
+
+        self.copper.restart_vertical_blank();
+        self.frame_ready = true;
+        // Reset sprites for new frame — they re-fetch pos/ctl from DMA
+        for sprite in &mut self.sprites.sprites {
+            sprite.active = false;
+            sprite.armed = false;
+        }
+        // CIA-A TOD clocked by VSync (once per frame)
+        self.memory.cia.borrow_mut().cia_a.tick_tod();
+        // Reset mouse deltas at frame boundary
+        self.mouse_dx = 0;
+        self.mouse_dy = 0;
+    }
+}

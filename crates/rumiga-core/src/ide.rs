@@ -437,16 +437,7 @@ impl AtaController {
             val = val.swap_bytes();
         }
 
-        self.data_index += 2;
-        if self.data_index >= self.data_buffer.len() {
-            self.status &= !IDE_STATUS_DRQ;
-            self.data_direction = DataDirection::None;
-        } else if self.data_index % 512 == 0 {
-            // Finished reading a sector, but more sectors remain!
-            // Fire another interrupt to signal next sector data is ready.
-            self.pending_irq = true;
-        }
-
+        self.advance_read(2);
         val
     }
 
@@ -462,33 +453,7 @@ impl AtaController {
             self.data_buffer[idx + 1] = (val & 0xFF) as u8;
         }
 
-        self.data_index += 2;
-        if self.data_index >= self.data_buffer.len() {
-            // Finished receiving data: commit to in-memory hardfile buffer
-            self.status |= IDE_STATUS_BSY;
-            self.status &= !IDE_STATUS_DRQ;
-
-            let lba = self.current_lba();
-            let count = (self.data_buffer.len() / 512) as u32;
-
-            if let Some(ref mut data) = self.disk_data {
-                let start_offset = (lba as usize) * 512;
-                let end_offset = start_offset + (count as usize) * 512;
-                if end_offset > data.len() {
-                    data.resize(end_offset, 0);
-                }
-                data[start_offset..end_offset].copy_from_slice(&self.data_buffer);
-                self.hdf_dirty = true;
-            }
-
-            self.status &= !IDE_STATUS_BSY;
-            self.data_direction = DataDirection::None;
-            self.pending_irq = true;
-        } else if self.data_index % 512 == 0 {
-            // Finished receiving one sector of data, but more sectors remain!
-            // Fire another interrupt to signal ready for next sector.
-            self.pending_irq = true;
-        }
+        self.advance_write(2);
     }
 
     fn read_data_byte(&mut self) -> u8 {
@@ -496,14 +461,18 @@ impl AtaController {
             return 0xFF;
         }
         let val = self.data_buffer[self.data_index];
-        self.data_index += 1;
+        self.advance_read(1);
+        val
+    }
+
+    fn advance_read(&mut self, bytes: usize) {
+        self.data_index += bytes;
         if self.data_index >= self.data_buffer.len() {
             self.status &= !IDE_STATUS_DRQ;
             self.data_direction = DataDirection::None;
         } else if self.data_index % 512 == 0 {
             self.pending_irq = true;
         }
-        val
     }
 
     fn write_data_byte(&mut self, val: u8) {
@@ -512,7 +481,11 @@ impl AtaController {
         }
         let idx = self.data_index;
         self.data_buffer[idx] = val;
-        self.data_index += 1;
+        self.advance_write(1);
+    }
+
+    fn advance_write(&mut self, bytes: usize) {
+        self.data_index += bytes;
         if self.data_index >= self.data_buffer.len() {
             self.status |= IDE_STATUS_BSY;
             self.status &= !IDE_STATUS_DRQ;

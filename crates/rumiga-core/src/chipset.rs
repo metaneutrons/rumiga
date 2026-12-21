@@ -13,7 +13,7 @@ use crate::video::VideoStandard;
 const PALETTE_SIZE: usize = 32;
 
 /// Maximum horizontal position (color clocks per line, 0-indexed).
-const HPOS_MAX: u16 = 226;
+pub(crate) const HPOS_MAX: u16 = crate::events::LINE_CLOCKS - 1;
 
 /// Custom chip register state.
 #[derive(Clone, Debug)]
@@ -121,15 +121,19 @@ impl CustomChipState {
     /// Advance beam position by one color clock. Returns true on vertical wrap.
     pub fn advance_beam(&mut self) -> bool {
         if self.hpos >= HPOS_MAX {
-            self.hpos = 0;
-            if self.vpos >= self.video_standard.last_line() {
-                self.vpos = 0;
-                return true;
-            }
-            self.vpos += 1;
-        } else {
-            self.hpos += 1;
+            return self.advance_scanline();
         }
+        self.hpos += 1;
+        false
+    }
+
+    pub(crate) fn advance_scanline(&mut self) -> bool {
+        self.hpos = 0;
+        if self.vpos >= self.video_standard.last_line() {
+            self.vpos = 0;
+            return true;
+        }
+        self.vpos += 1;
         false
     }
 

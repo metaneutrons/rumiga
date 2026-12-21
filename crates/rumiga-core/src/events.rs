@@ -7,7 +7,10 @@
 //! scheduler itself.
 
 /// Color clocks per scanline (PAL and NTSC).
-pub const CYCLES_PER_SCANLINE: u64 = 227;
+pub(crate) const LINE_CLOCKS: u16 = 227;
+
+/// Scanline duration in scheduler ticks.
+pub const CYCLES_PER_SCANLINE: u64 = LINE_CLOCKS as u64;
 
 /// Total scanlines per frame (PAL).
 pub const SCANLINES_PAL: u64 = 312;
