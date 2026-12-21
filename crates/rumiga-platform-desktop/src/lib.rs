@@ -72,6 +72,11 @@ impl DesktopVideo {
         })
     }
 
+    /// Discard the previous session's pixels before the next refresh.
+    pub fn clear(&mut self) {
+        self.buffer.fill(0);
+    }
+
     /// Process window events while the guest is suspended. Use the same
     /// minifb update method as normal presentation and keep the last image.
     ///

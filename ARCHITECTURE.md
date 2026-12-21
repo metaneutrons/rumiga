@@ -39,12 +39,40 @@ The host can save it, attach it to another controller or dispose of it.
 The next `start` creates an independent machine. Only `resume` continues the
 attached session. Neither transition executes guest instructions.
 
-The interactive desktop processes commands between frames. While suspended
-it refreshes the last window image and stops guest input and network pumping.
-Reset, media and configuration requests wait for resume. The latest request
-per drive or setting wins. These pending host commands stay outside snapshots.
-Closing the window detaches the session for host cleanup. The legacy REST
-start and stop routes still alias resume and pause.
+## Desktop control and media
+
+The interactive desktop applies commands on the emulation thread between
+frames. HTTP handlers wait for the outcome. Both the status endpoint and
+the support bundle expose `lifecycle` as `Running`, `Suspended` or `Stopped`.
+The legacy `running` flag is true only in `Running`. The host window and
+REST server remain responsive while guest execution is inactive.
+
+| POST under `/api/machine/` | Accepted from | Effect |
+| --- | --- | --- |
+| `pause` | Running or Suspended | Freeze and keep the last display |
+| `resume` | Suspended or Running | Continue the attached session |
+| `stop` | Running or Suspended | Finalize host outputs, release the machine and clear the display |
+| `start` | Stopped | Cold boot with the launch hardware and ROM, configured media and runtime settings |
+| `reset` | Running or Suspended | Reset the CPU, deferred while suspended |
+
+Invalid transitions return HTTP 409. A failed boot leaves the controller
+stopped. A failed writeback leaves the session in its previous lifecycle
+with its media attached. Files are replaced atomically one at a time.
+An error on a later file cannot undo earlier writes.
+
+While suspended, device commands return HTTP 202. The desktop applies the
+latest request per drive or setting on resume and discards queued changes on
+stop. The queue stays outside snapshots. While stopped, floppy selection and
+runtime settings apply to the next start. Use the floppy endpoints to change
+images. Hardware, ROM and HDF path and policy come from the desktop launch
+arguments. PUT requests that try to change these fields return HTTP 409.
+
+The desktop writes back dirty ADF images before eject, replacement or stop.
+The core releases the image and its cached track while retaining the drive,
+motor and cylinder. The next cold boot rereads mounted disks. HDF writeback
+still requires explicit opt-in. The host gives later CPU traces, input
+recordings and HDF snapshots separate numbered paths such as `boot.trace.2`.
+Stopping does not create a machine state file.
 
 ## Suspending a machine
 

@@ -46,8 +46,10 @@ use storage::{
 #[cfg_attr(not(test), folder = "../web/out/")]
 struct Asset;
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug)]
 enum ApiCommand {
+    Start,
+    Stop,
     Reset,
     Pause,
     Resume,
@@ -62,12 +64,7 @@ enum ApiCommand {
     UpdateAudioSeparation {
         separation: u8,
     },
-    UpdateFloppySpeed {
-        percent: u16,
-    },
-    UpdateNetwork {
-        config: rumiga_api::NetworkConfig,
-    },
+    Configure(Box<rumiga_api::MachineConfig>),
 }
 
 struct SharedState {
@@ -92,25 +89,57 @@ struct SharedState {
     pub native_screenshot: Vec<u32>,
     pub native_screenshot_width: u32,
     pub native_screenshot_height: u32,
-    pub pending_commands: Vec<ApiCommand>,
 }
 
 #[derive(Clone)]
-struct MachineState(Arc<Mutex<SharedState>>);
+struct MachineHandle {
+    state: Arc<Mutex<SharedState>>,
+    requests: tokio::sync::mpsc::Sender<session::Request>,
+}
 
-impl MachineState {
+impl MachineHandle {
+    fn new(
+        state: Arc<Mutex<SharedState>>,
+    ) -> (Self, tokio::sync::mpsc::Receiver<session::Request>) {
+        // Bound both the queued images and the work per frame.
+        let (requests, receiver) = tokio::sync::mpsc::channel(32);
+        (Self { state, requests }, receiver)
+    }
+
+    async fn command(&self, command: ApiCommand) -> ApiJsonResponse {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if self
+            .requests
+            .try_send(session::Request { command, reply })
+            .is_err()
+        {
+            return api_error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "machine_unavailable",
+                "Machine command queue is full or closed",
+            );
+        }
+        result.await.unwrap_or_else(|_| {
+            api_error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "machine_unavailable",
+                "Machine loop stopped",
+            )
+        })
+    }
+
     fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, SharedState>> {
-        self.0.lock()
+        self.state.lock()
     }
 }
 
 #[derive(Clone)]
 struct AppState {
-    machine: MachineState,
+    machine: MachineHandle,
     media_store: MediaStore,
 }
 
-impl axum::extract::FromRef<AppState> for MachineState {
+impl axum::extract::FromRef<AppState> for MachineHandle {
     fn from_ref(state: &AppState) -> Self {
         state.machine.clone()
     }
@@ -147,7 +176,7 @@ fn get_mime_type(path: &str) -> &'static str {
 }
 
 async fn static_handler(
-    State(_state): State<MachineState>,
+    State(_state): State<MachineHandle>,
     req: axum::http::Request<axum::body::Body>,
 ) -> impl axum::response::IntoResponse {
     let path = req.uri().path().trim_start_matches('/');
@@ -189,6 +218,11 @@ impl SharedState {
     fn status(&self) -> rumiga_api::MachineStatus {
         let running = self.lifecycle == MachineStatus::Running;
         rumiga_api::MachineStatus {
+            lifecycle: match self.lifecycle {
+                MachineStatus::Running => rumiga_api::MachineLifecycle::Running,
+                MachineStatus::Suspended => rumiga_api::MachineLifecycle::Suspended,
+                MachineStatus::Stopped => rumiga_api::MachineLifecycle::Stopped,
+            },
             running,
             fps: if running { self.fps } else { 0.0 },
             model: api_model_from_name(&self.model),
@@ -197,12 +231,12 @@ impl SharedState {
     }
 }
 
-async fn get_status(State(state): State<MachineState>) -> axum::response::Json<serde_json::Value> {
+async fn get_status(State(state): State<MachineHandle>) -> axum::response::Json<serde_json::Value> {
     let status = state.lock().unwrap().status();
     axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::ok(status)))
 }
 
-async fn get_config(State(state): State<MachineState>) -> axum::response::Json<serde_json::Value> {
+async fn get_config(State(state): State<MachineHandle>) -> axum::response::Json<serde_json::Value> {
     let config = {
         let s = state.lock().unwrap();
         let model_enum = api_model_from_name(&s.model);
@@ -245,7 +279,7 @@ async fn get_config(State(state): State<MachineState>) -> axum::response::Json<s
 }
 
 async fn get_support_bundle(
-    State(state): State<MachineState>,
+    State(state): State<MachineHandle>,
 ) -> axum::response::Json<serde_json::Value> {
     let bundle = {
         let s = state.lock().unwrap();
@@ -348,102 +382,58 @@ fn support_file_name(path: &str) -> Option<String> {
 }
 
 async fn put_config(
-    State(state): State<MachineState>,
-    axum::Json(payload): axum::Json<rumiga_api::MachineConfig>,
-) -> axum::response::Json<serde_json::Value> {
+    State(state): State<MachineHandle>,
+    Json(payload): Json<rumiga_api::MachineConfig>,
+) -> ApiJsonResponse {
     if !is_supported_floppy_speed_percent(payload.floppy_speed_percent) {
-        return axum::response::Json(serde_json::json!(
-            rumiga_api::ApiResponse::<()>::err_with_code(
-                "invalid_floppy_speed",
-                "Unsupported floppy speed".to_string()
-            )
-        ));
+        return api_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_floppy_speed",
+            "Unsupported floppy speed",
+        );
     }
     if payload.audio.stereo_separation > 100 {
-        return axum::response::Json(serde_json::json!(
-            rumiga_api::ApiResponse::<()>::err_with_code(
-                "invalid_audio_separation",
-                "Stereo separation must be 0-100".to_string()
-            )
-        ));
+        return invalid_separation();
     }
     if payload.display.viewport.width == 0 || payload.display.viewport.height == 0 {
-        return axum::response::Json(serde_json::json!(
-            rumiga_api::ApiResponse::<()>::err_with_code(
-                "invalid_viewport",
-                "Viewport width and height must be greater than zero".to_string()
-            )
-        ));
+        return api_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_viewport",
+            "Viewport dimensions must be positive",
+        );
     }
-    if payload.network.backend != rumiga_api::NetworkBackend::Disabled
+    if payload.network.enabled()
         && !rumiga_api::is_valid_unicast_mac_address(&payload.network.mac_address)
     {
-        return axum::response::Json(serde_json::json!(
-            rumiga_api::ApiResponse::<()>::err_with_code(
-                "invalid_network_mac",
-                "Network MAC address must be a unicast address like 02:52:55:4d:49:47".to_string()
-            )
-        ));
+        return api_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_network_mac",
+            "Network MAC address must be unicast",
+        );
     }
-
-    let mut s = state.lock().unwrap();
-    if s.floppy_speed_percent != payload.floppy_speed_percent {
-        s.pending_commands.push(ApiCommand::UpdateFloppySpeed {
-            percent: payload.floppy_speed_percent,
-        });
-    }
-    if s.stereo_separation != payload.audio.stereo_separation {
-        s.pending_commands.push(ApiCommand::UpdateAudioSeparation {
-            separation: payload.audio.stereo_separation,
-        });
-    }
-    if s.network != payload.network {
-        s.pending_commands.push(ApiCommand::UpdateNetwork {
-            config: payload.network.clone(),
-        });
-    }
-
-    s.chip_ram_kb = payload.chip_ram_kb;
-    s.slow_ram_kb = payload.slow_ram_kb;
-    s.fast_ram_kb = payload.fast_ram_kb;
-    s.rom_file = payload.rom_file;
-    s.floppy = payload.floppy;
-    s.floppy_speed_percent = payload.floppy_speed_percent;
-    s.hdf_path = payload.hdf_path;
-    s.hdf_write_policy = payload.hdf_write_policy;
-    s.network = payload.network;
-    s.stereo_separation = payload.audio.stereo_separation;
-    s.display = payload.display;
-    drop(s);
-
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::<()>::ok(())))
+    state
+        .command(ApiCommand::Configure(Box::new(payload)))
+        .await
 }
 
-async fn post_reset(State(state): State<MachineState>) -> axum::response::Json<serde_json::Value> {
-    state
-        .lock()
-        .unwrap()
-        .pending_commands
-        .push(ApiCommand::Reset);
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::<()>::ok(())))
+async fn post_reset(State(state): State<MachineHandle>) -> ApiJsonResponse {
+    state.command(ApiCommand::Reset).await
 }
 
-async fn post_pause(State(state): State<MachineState>) -> axum::response::Json<serde_json::Value> {
-    state
-        .lock()
-        .unwrap()
-        .pending_commands
-        .push(ApiCommand::Pause);
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::<()>::ok(())))
+async fn post_pause(State(state): State<MachineHandle>) -> ApiJsonResponse {
+    state.command(ApiCommand::Pause).await
 }
 
-async fn post_resume(State(state): State<MachineState>) -> axum::response::Json<serde_json::Value> {
-    state
-        .lock()
-        .unwrap()
-        .pending_commands
-        .push(ApiCommand::Resume);
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::<()>::ok(())))
+async fn post_resume(State(state): State<MachineHandle>) -> ApiJsonResponse {
+    state.command(ApiCommand::Resume).await
+}
+
+async fn post_start(State(state): State<MachineHandle>) -> ApiJsonResponse {
+    state.command(ApiCommand::Start).await
+}
+
+async fn post_stop(State(state): State<MachineHandle>) -> ApiJsonResponse {
+    state.command(ApiCommand::Stop).await
 }
 
 async fn post_floppy_insert(
@@ -463,63 +453,56 @@ async fn post_floppy_insert(
     };
     state
         .machine
-        .lock()
-        .unwrap()
-        .pending_commands
-        .push(ApiCommand::InsertFloppy {
+        .command(ApiCommand::InsertFloppy {
             drive_idx: payload.drive_idx,
             path: path.to_string_lossy().into_owned(),
             data,
-        });
-    api_ok_response(())
+        })
+        .await
 }
 
 async fn post_floppy_eject(
-    State(state): State<MachineState>,
-    axum::Json(payload): axum::Json<rumiga_api::FloppyEjectRequest>,
-) -> axum::response::Json<serde_json::Value> {
+    State(state): State<MachineHandle>,
+    Json(payload): Json<rumiga_api::FloppyEjectRequest>,
+) -> ApiJsonResponse {
     if payload.drive_idx >= 4 {
-        return axum::response::Json(serde_json::json!(
-            rumiga_api::ApiResponse::<()>::err_with_code(
-                "invalid_drive_index",
-                "Invalid drive index".to_string()
-            )
-        ));
+        return api_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_drive_index",
+            "Invalid drive index",
+        );
     }
     state
-        .lock()
-        .unwrap()
-        .pending_commands
-        .push(ApiCommand::EjectFloppy {
+        .command(ApiCommand::EjectFloppy {
             drive_idx: payload.drive_idx,
-        });
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::<()>::ok(())))
+        })
+        .await
+}
+
+fn invalid_separation() -> ApiJsonResponse {
+    api_error_response(
+        StatusCode::BAD_REQUEST,
+        "invalid_audio_separation",
+        "Separation must be 0-100",
+    )
 }
 
 async fn post_audio_separation(
-    State(state): State<MachineState>,
-    axum::Json(payload): axum::Json<rumiga_api::AudioSeparationRequest>,
-) -> axum::response::Json<serde_json::Value> {
+    State(state): State<MachineHandle>,
+    Json(payload): Json<rumiga_api::AudioSeparationRequest>,
+) -> ApiJsonResponse {
     if payload.separation > 100 {
-        return axum::response::Json(serde_json::json!(
-            rumiga_api::ApiResponse::<()>::err_with_code(
-                "invalid_audio_separation",
-                "Separation must be 0-100".to_string()
-            )
-        ));
+        return invalid_separation();
     }
     state
-        .lock()
-        .unwrap()
-        .pending_commands
-        .push(ApiCommand::UpdateAudioSeparation {
+        .command(ApiCommand::UpdateAudioSeparation {
             separation: payload.separation,
-        });
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::<()>::ok(())))
+        })
+        .await
 }
 
 async fn get_screenshot(
-    State(state): State<MachineState>,
+    State(state): State<MachineHandle>,
     axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response<axum::body::Body> {
     let kind = match query.get("kind") {
@@ -1076,7 +1059,7 @@ impl ViewportMode {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct LaunchArgs {
     model: Option<MachineModel>,
     scale: usize,
@@ -1335,50 +1318,9 @@ fn main() {
         eprintln!("Failed to initialize network backend: {e}");
         process::exit(1);
     }
-    if let Some(ref trace_path) = launch_args.trace_cpu {
-        match FileTraceSink::create(trace_path) {
-            Ok(sink) => emulator.set_trace_sink(Box::new(sink), launch_args.trace_limit),
-            Err(e) => {
-                eprintln!("Failed to enable CPU tracing to '{trace_path}': {e}");
-                process::exit(1);
-            }
-        }
-    }
-    // Recording and replay are mutually exclusive: recording a replay would just
-    // copy the input file back out while claiming to have observed it.
-    if launch_args.record_input.is_some() && launch_args.replay_input.is_some() {
-        eprintln!("Options --record-input and --replay-input are mutually exclusive");
+    if let Err(error) = session::attach_diagnostics(&mut emulator, &launch_args) {
+        eprintln!("{error}");
         process::exit(1);
-    }
-    if launch_args.record_input.is_some() {
-        emulator.start_input_recording();
-        eprintln!("  Input:          recording");
-    }
-    if let Some(ref replay_path) = launch_args.replay_input {
-        // The core neither opens files nor parses paths; the shell reads the bytes and
-        // the core owns the format, as with the trace sink.
-        let text = match fs::read_to_string(replay_path) {
-            Ok(text) => text,
-            Err(e) => {
-                eprintln!("Failed to read input recording '{replay_path}': {e}");
-                process::exit(1);
-            }
-        };
-        match InputRecording::parse(&text) {
-            Ok(recording) => {
-                eprintln!(
-                    "  Input:          replaying {} events over {} frames (digest {:#018x})",
-                    recording.len(),
-                    recording.last_frame().map_or(0, |frame| frame + 1),
-                    recording.digest()
-                );
-                emulator.attach_input_replay(recording);
-            }
-            Err(e) => {
-                eprintln!("Invalid input recording '{replay_path}': {e}");
-                process::exit(1);
-            }
-        }
     }
     emulator.set_floppy_speed_percent(launch_args.floppy_speed_percent);
     emulator
@@ -1511,8 +1453,7 @@ fn main() {
     let initial_network_status = network_status_from_emulator(&launch_args.network, &emulator);
 
     let frame_period = emulator.frame_period();
-    let mut controller = MachineController::from(emulator);
-    let mut deferred = Vec::new();
+    let controller = MachineController::from(emulator);
     let shared_state = Arc::new(Mutex::new(SharedState {
         lifecycle: controller.status(),
         fps: 50.0,
@@ -1521,7 +1462,7 @@ fn main() {
         slow_ram_kb: config_summary.slow_ram_size / 1024,
         fast_ram_kb: config_summary.fast_ram_size / 1024,
         rom_file: launch_args.rom_path.clone(),
-        floppy: floppy_paths.clone(),
+        floppy: floppy_paths,
         floppy_speed_percent: launch_args.floppy_speed_percent,
         hdf_path: launch_args.hdf_path.clone(),
         hdf_write_policy: launch_args.hdf_write_policy,
@@ -1535,11 +1476,19 @@ fn main() {
         native_screenshot: vec![0; WIDTH * HEIGHT],
         native_screenshot_width: u32::try_from(WIDTH).unwrap(),
         native_screenshot_height: u32::try_from(HEIGHT).unwrap(),
-        pending_commands: Vec::new(),
     }));
 
+    let mut session = session::DesktopSession::new(
+        controller,
+        network_backend,
+        &shared_state,
+        &config_summary,
+        &rom_data,
+        &launch_args,
+    );
+    let (machine, mut requests) = MachineHandle::new(Arc::clone(&shared_state));
     let server_state = AppState {
-        machine: MachineState(Arc::clone(&shared_state)),
+        machine,
         media_store,
     };
     std::thread::spawn(move || {
@@ -1562,8 +1511,8 @@ fn main() {
                 .route(rumiga_api::MACHINE_RESET_PATH, post(post_reset))
                 .route(rumiga_api::MACHINE_PAUSE_PATH, post(post_pause))
                 .route(rumiga_api::MACHINE_RESUME_PATH, post(post_resume))
-                .route(rumiga_api::MACHINE_START_PATH, post(post_resume))
-                .route(rumiga_api::MACHINE_STOP_PATH, post(post_pause))
+                .route(rumiga_api::MACHINE_START_PATH, post(post_start))
+                .route(rumiga_api::MACHINE_STOP_PATH, post(post_stop))
                 .route(
                     rumiga_api::MACHINE_FLOPPY_INSERT_PATH,
                     post(post_floppy_insert),
@@ -1635,15 +1584,17 @@ fn main() {
             break;
         }
 
-        session::process_commands(
-            &mut controller,
-            &mut deferred,
-            &shared_state,
-            &mut network_backend,
-            &mut floppy_paths,
-        );
+        if session.process_commands(&mut requests) {
+            keys_down.clear();
+            last_mouse = None;
+            mouse_accum_x = 0.0;
+            mouse_accum_y = 0.0;
+            frames_since_sample = 0;
+            sample_started = clock.now();
+            video.clear();
+        }
 
-        if let Some(emulator) = controller.running_mut() {
+        if let Some(emulator) = session.controller.running_mut() {
             session::sync_keys(emulator, &mut keys_down, window_handle.borrow().get_keys());
 
             // Pass mouse events to emulator
@@ -1690,7 +1641,7 @@ fn main() {
             }
 
             emulator.run_frame();
-            if let Err(e) = network_backend.pump(emulator) {
+            if let Err(e) = session.network.pump(emulator) {
                 eprintln!("Network backend error: {e}");
             }
             let network_status = {
@@ -1769,83 +1720,65 @@ fn main() {
         }
     }
 
-    let stopped = controller.stop().expect("the desktop owns one session");
-    shared_state.lock().unwrap().lifecycle = controller.status();
-    // Recover the devices for host writeback. No more guest instructions run.
-    let mut emulator = stopped.resume();
-
     if frames_dropped > 0 {
         eprintln!("Display refused {frames_dropped} frames under backpressure.");
     }
+    if session.controller.status() != MachineStatus::Stopped
+        && let Err(error) = session.stop()
+    {
+        eprintln!("Failed to finalize session: {error}");
+        process::exit(1);
+    }
+}
 
+fn report_keyboard(keys: &rumiga_platform::BoundedQueue<(u8, bool)>) {
     // Report keyboard queue saturation. The per-event admission result is not handled
     // at each call site because the aggregate is what a user can act on; what matters
     // is that a loss is recorded somewhere rather than nowhere.
-    let keys_dropped = emulator.key_events_dropped();
-    let key_high_water = emulator.key_queue_high_water();
+    let keys_dropped = keys.dropped();
+    let key_high_water = keys.high_water();
     if keys_dropped > 0 {
         eprintln!(
             "Keyboard queue lost {keys_dropped} events; peak depth {key_high_water} of {}.",
-            emulator.key_queue_capacity()
+            keys.capacity()
         );
-    } else if key_high_water == emulator.key_queue_capacity() && key_high_water > 0 {
+    } else if key_high_water == keys.capacity() && key_high_water > 0 {
         eprintln!(
             "Keyboard queue reached its limit of {key_high_water} events without losing any."
         );
     }
+}
 
-    write_input_recording_if_requested(&mut emulator, &launch_args);
-
-    if let Err(e) = write_hdf_snapshot_if_requested(&emulator, &launch_args) {
-        eprintln!("{e}");
-        process::exit(1);
+fn flush_drive(drive: &rumiga_core::floppy::DriveState, path: Option<&str>) -> Result<(), String> {
+    if drive.dirty {
+        let path = path.ok_or("Dirty floppy has no backing path")?;
+        let data = drive
+            .data
+            .as_deref()
+            .ok_or("Dirty floppy has no backing image")?;
+        atomic_write_file(Path::new(path), data)?;
     }
-    flush_dirty_media(&mut emulator, &launch_args, &floppy_paths);
+    Ok(())
 }
 
 fn flush_dirty_media(
-    emulator: &mut Emulator,
+    state: &rumiga_core::MachineState,
     launch_args: &LaunchArgs,
     floppy_paths: &[Option<String>; 4],
-) {
-    // Write back dirty HDF sectors before exiting
-    if let Some(ref hdf_path) = launch_args.hdf_path
-        && emulator.hdf_dirty()
-    {
-        match launch_args.hdf_write_policy {
-            rumiga_api::HdfWritePolicy::ReadOnly => {
-                eprintln!(
-                    "Discarding dirty HDF session buffer for {hdf_path}; source file is protected by read-only policy."
-                );
-                emulator.clear_hdf_dirty();
-            }
-            rumiga_api::HdfWritePolicy::Writeback => {
-                if let Some(data) = emulator.extract_hdf() {
-                    eprintln!("Writing dirty HDF sectors back to {hdf_path}...");
-                    if let Err(e) = atomic_write_file(Path::new(hdf_path), &data) {
-                        eprintln!("{e}");
-                    } else {
-                        emulator.clear_hdf_dirty();
-                    }
-                }
-            }
-        }
+) -> Result<(), String> {
+    for (drive, path) in state.floppy.drives.iter().zip(floppy_paths) {
+        flush_drive(drive, path.as_deref())?;
     }
-
-    // Write back dirty floppy disk data before exiting
-    for (drive_idx, path_opt) in floppy_paths.iter().enumerate() {
-        if let Some(path) = path_opt
-            && emulator.floppy_dirty(drive_idx)
-            && let Some(data) = emulator.extract_floppy(drive_idx)
-        {
-            eprintln!("Writing dirty floppy sectors back to {path}...");
-            if let Err(e) = fs::write(path, data) {
-                eprintln!("Failed to write ADF file '{path}': {e}");
-            } else {
-                emulator.clear_floppy_dirty(drive_idx);
-            }
-        }
+    let ide = &state.memory.ide;
+    if ide.hdf_dirty && launch_args.hdf_write_policy == rumiga_api::HdfWritePolicy::Writeback {
+        let path = launch_args
+            .hdf_path
+            .as_deref()
+            .ok_or("Missing hardfile path")?;
+        let data = ide.disk_data.as_deref().ok_or("Missing hardfile data")?;
+        atomic_write_file(Path::new(path), data)?;
     }
+    Ok(())
 }
 
 fn atomic_write_file(path: &Path, data: &[u8]) -> Result<(), String> {
@@ -1854,7 +1787,7 @@ fn atomic_write_file(path: &Path, data: &[u8]) -> Result<(), String> {
 }
 
 fn write_hdf_snapshot_if_requested(
-    emulator: &Emulator,
+    ide: &rumiga_core::ide::AtaController,
     launch_args: &LaunchArgs,
 ) -> Result<Option<HdfSnapshotEvidence>, String> {
     let Some(snapshot_path) = &launch_args.hdf_snapshot_path else {
@@ -1869,22 +1802,22 @@ fn write_hdf_snapshot_if_requested(
         return Err("--hdf-snapshot must not point at the source HDF".to_owned());
     }
 
-    let Some(snapshot_data) = emulator.extract_hdf() else {
+    let Some(snapshot_data) = ide.disk_data.as_deref() else {
         return Err("Cannot write HDF snapshot because no HDF is mounted".to_owned());
     };
     let source_data = fs::read(source_path)
         .map_err(|e| format!("Failed to read source HDF '{source_path}' for diff: {e}"))?;
-    let diff = hdf_diff_stats(&source_data, &snapshot_data, HDF_DIFF_SECTOR_SIZE);
+    let diff = hdf_diff_stats(&source_data, snapshot_data, HDF_DIFF_SECTOR_SIZE);
     let snapshot_file = Path::new(snapshot_path);
     create_parent_dirs(snapshot_file)?;
-    atomic_write_file(snapshot_file, &snapshot_data)?;
+    atomic_write_file(snapshot_file, snapshot_data)?;
 
     let evidence = HdfSnapshotEvidence {
         path: snapshot_path.clone(),
         bytes: snapshot_data.len(),
-        sha256: sha256_hex(&snapshot_data),
+        sha256: sha256_hex(snapshot_data),
         source_sha256: sha256_hex(&source_data),
-        dirty: emulator.hdf_dirty(),
+        dirty: ide.hdf_dirty,
         changed_bytes: diff.changed_bytes,
         changed_sectors: diff.changed_sectors,
         sector_size: diff.sector_size,
@@ -2659,7 +2592,8 @@ fn capture_evidence(
     emulator.flush_trace();
     write_input_recording_if_requested(emulator, context.args);
 
-    let hdf_snapshot = write_hdf_snapshot_if_requested(emulator, context.args)?;
+    let hdf_snapshot =
+        write_hdf_snapshot_if_requested(&emulator.memory.ide.borrow(), context.args)?;
     let active_height = usize::from(emulator.active_height());
     let frame = prepare_capture_frame_for_kind(
         emulator.framebuffer(),
@@ -3058,23 +2992,23 @@ fn write_input_recording_if_requested(emulator: &mut Emulator, args: &LaunchArgs
     let Some(result) = emulator.finish_input_recording() else {
         return;
     };
-    match result {
-        Ok(recording) => {
-            if let Err(e) = create_parent_dirs(Path::new(path)).and_then(|()| {
-                fs::write(path, recording.to_text()).map_err(|error| error.to_string())
-            }) {
-                eprintln!("Failed to write input recording '{path}': {e}");
-                return;
-            }
-            eprintln!(
-                "Input recording: {} events over {} frames (digest {:#018x}) -> {path}",
-                recording.len(),
-                emulator.frames_run(),
-                recording.digest()
-            );
-        }
-        Err(e) => eprintln!("Refusing to write an inconsistent input recording: {e}"),
+    if let Err(error) = result
+        .map_err(|e| e.to_string())
+        .and_then(|recording| save_recording(path, &recording, emulator.frames_run()))
+    {
+        eprintln!("Failed to write input recording: {error}");
     }
+}
+
+fn save_recording(path: &str, recording: &InputRecording, frames: u64) -> Result<(), String> {
+    create_parent_dirs(Path::new(path))?;
+    atomic_write_file(Path::new(path), recording.to_text().as_bytes())?;
+    eprintln!(
+        "Input recording: {} events over {frames} frames (digest {:#018x}) -> {path}",
+        recording.len(),
+        recording.digest()
+    );
+    Ok(())
 }
 
 fn push_input_queue_json(json: &mut String, emulator: &Emulator) {
@@ -4251,7 +4185,7 @@ mod tests {
         path
     }
 
-    fn default_test_args() -> LaunchArgs {
+    pub fn default_test_args() -> LaunchArgs {
         LaunchArgs {
             model: None,
             scale: DEFAULT_SCALE,
@@ -4292,7 +4226,7 @@ mod tests {
         }
     }
 
-    fn default_shared_state() -> SharedState {
+    pub fn default_shared_state() -> SharedState {
         SharedState {
             lifecycle: MachineStatus::Running,
             fps: 50.0,
@@ -4315,79 +4249,7 @@ mod tests {
             native_screenshot: vec![0xFF00_0000; WIDTH * HEIGHT],
             native_screenshot_width: u32::try_from(WIDTH).unwrap(),
             native_screenshot_height: u32::try_from(HEIGHT).unwrap(),
-            pending_commands: Vec::new(),
         }
-    }
-
-    #[test]
-    fn paused_desktop_defers_mutations_until_resume_in_command_order() {
-        let shared = Mutex::new(default_shared_state());
-        let mut controller = MachineController::new();
-        let machine = controller.start(MemoryConfig::a500()).unwrap();
-        machine.cpu.pc = 0x1000;
-        let mut deferred = Vec::new();
-        let mut backend = DesktopNetworkBackend::new();
-        let mut paths = [None, None, None, None];
-        let disk = |drive_idx, byte| ApiCommand::InsertFloppy {
-            drive_idx,
-            path: format!("{byte}.adf"),
-            data: vec![byte; 16],
-        };
-
-        shared.lock().unwrap().pending_commands = vec![
-            ApiCommand::Pause,
-            ApiCommand::Reset,
-            disk(0, 1),
-            disk(1, 2),
-            disk(0, 3),
-            ApiCommand::Pause,
-        ];
-        session::process_commands(
-            &mut controller,
-            &mut deferred,
-            &shared,
-            &mut backend,
-            &mut paths,
-        );
-        assert_eq!(shared.lock().unwrap().lifecycle, MachineStatus::Suspended);
-        let status = shared.lock().unwrap().status();
-        assert!(!status.running);
-        assert_eq!(status.fps.to_bits(), 0.0_f32.to_bits());
-        assert_eq!(deferred.len(), 3);
-        assert!(paths.iter().all(Option::is_none));
-        let frozen = controller.suspended().unwrap().state();
-        assert_eq!(frozen.cpu.pc, 0x1000);
-        assert!(frozen.floppy.drives[0].data.is_none());
-
-        shared.lock().unwrap().pending_commands =
-            vec![ApiCommand::Resume, disk(1, 4), ApiCommand::Pause];
-        session::process_commands(
-            &mut controller,
-            &mut deferred,
-            &shared,
-            &mut backend,
-            &mut paths,
-        );
-        assert!(deferred.is_empty());
-        assert_eq!(paths[0].as_deref(), Some("3.adf"));
-        assert_eq!(paths[1].as_deref(), Some("4.adf"));
-        let frozen = controller.suspended().unwrap().state();
-        assert_ne!(frozen.cpu.pc, 0x1000);
-        assert_eq!(frozen.frames_run, 0);
-
-        shared.lock().unwrap().pending_commands = vec![ApiCommand::Resume, ApiCommand::Resume];
-        session::process_commands(
-            &mut controller,
-            &mut deferred,
-            &shared,
-            &mut backend,
-            &mut paths,
-        );
-        assert_eq!(shared.lock().unwrap().lifecycle, MachineStatus::Running);
-        assert_eq!(
-            controller.running_mut().unwrap().extract_floppy(1),
-            Some(vec![4; 16])
-        );
     }
 
     #[test]
@@ -4541,36 +4403,40 @@ mod tests {
         let root = unique_temp_directory("rest-storage");
         let disk = root.join("Workbench.adf");
         fs::write(&disk, [0_u8; 16]).unwrap();
+        let (machine, mut requests) =
+            MachineHandle::new(Arc::new(Mutex::new(default_shared_state())));
         let state = AppState {
-            machine: MachineState(Arc::new(Mutex::new(default_shared_state()))),
+            machine,
             media_store: MediaStore::new(&root, 1024).unwrap(),
         };
 
-        let (status, Json(body)) = post_floppy_insert(
+        let insert = tokio::spawn(post_floppy_insert(
             State(state.clone()),
             Json(rumiga_api::FloppyInsertRequest {
                 drive_idx: 0,
                 path: "Workbench.adf".to_owned(),
             }),
-        )
-        .await;
+        ));
+        let request = tokio::time::timeout(std::time::Duration::from_secs(3), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!insert.is_finished(), "must wait for the machine thread");
+        let ApiCommand::InsertFloppy {
+            drive_idx,
+            path,
+            data,
+        } = request.command
+        else {
+            panic!("expected an insert-floppy command");
+        };
+        assert_eq!(drive_idx, 0);
+        assert_eq!(Path::new(&path), fs::canonicalize(&disk).unwrap());
+        assert_eq!(data, [0_u8; 16]);
+        request.reply.send(api_ok_response(())).unwrap();
+        let (status, Json(body)) = insert.await.unwrap();
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["success"], true);
-        {
-            let machine = state.machine.lock().unwrap();
-            match machine.pending_commands.last().unwrap() {
-                ApiCommand::InsertFloppy {
-                    drive_idx,
-                    path,
-                    data,
-                } => {
-                    assert_eq!(*drive_idx, 0);
-                    assert_eq!(Path::new(path), fs::canonicalize(&disk).unwrap());
-                    assert_eq!(data, &[0_u8; 16]);
-                }
-                _ => panic!("expected an insert-floppy command"),
-            }
-        }
 
         let (status, Json(body)) = post_floppy_insert(
             State(state),
@@ -5477,13 +5343,12 @@ mod tests {
         };
         let floppies = [None, None, None, None];
 
-        flush_dirty_media(&mut emulator, &args, &floppies);
+        flush_dirty_media(emulator.suspend().state(), &args, &floppies).unwrap();
 
         assert_eq!(
             fs::read(&path).expect("temp HDF should remain"),
             [0x11u8; 512]
         );
-        assert!(!emulator.hdf_dirty());
         let _ = fs::remove_file(path);
     }
 
@@ -5502,13 +5367,12 @@ mod tests {
         };
         let floppies = [None, None, None, None];
 
-        flush_dirty_media(&mut emulator, &args, &floppies);
+        flush_dirty_media(emulator.suspend().state(), &args, &floppies).unwrap();
 
         assert_eq!(
             fs::read(&path).expect("temp HDF should remain"),
             [0x22u8; 512]
         );
-        assert!(!emulator.hdf_dirty());
         let _ = fs::remove_file(path);
     }
 
@@ -5548,7 +5412,7 @@ mod tests {
             ..default_test_args()
         };
 
-        let evidence = write_hdf_snapshot_if_requested(&emulator, &args)
+        let evidence = write_hdf_snapshot_if_requested(&emulator.memory.ide.borrow(), &args)
             .expect("snapshot should write")
             .expect("snapshot evidence should exist");
 

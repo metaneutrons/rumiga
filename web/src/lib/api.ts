@@ -156,7 +156,10 @@ export interface MachineConfig {
   network: NetworkConfig;
 }
 
+export type MachineLifecycle = 'Running' | 'Suspended' | 'Stopped';
+
 export interface MachineStatus {
+  lifecycle: MachineLifecycle;
   running: boolean;
   fps: number;
   model: AmigaModel;

@@ -501,8 +501,18 @@ const fn hex_nibble(value: u8) -> Option<u8> {
     }
 }
 
+/// Session lifecycle reported by the host, independent of CPU execution state.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MachineLifecycle {
+    Running,
+    Suspended,
+    Stopped,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct MachineStatus {
+    pub lifecycle: MachineLifecycle,
+    /// Compatibility projection for existing clients.
     pub running: bool,
     pub fps: f32,
     pub model: AmigaModel,

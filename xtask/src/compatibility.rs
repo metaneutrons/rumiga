@@ -53,7 +53,8 @@ const DTO_STRUCTS: [&str; 25] = [
     "ApiResponse",
 ];
 
-const DTO_ENUMS: [&str; 10] = [
+const DTO_ENUMS: [&str; 11] = [
+    "MachineLifecycle",
     "WifiMode",
     "AmigaModel",
     "ScalingMode",
@@ -1707,7 +1708,7 @@ export const API_ENDPOINTS = [
             build_control_plane_evidence(&root, &source).expect("control-plane evidence");
         assert!(evidence.failures.is_empty(), "{:?}", evidence.failures);
         assert_eq!(evidence.summary.structs, 25);
-        assert_eq!(evidence.summary.enums, 10);
+        assert_eq!(evidence.summary.enums, 11);
         assert_eq!(evidence.summary.endpoints, 20);
         let catalog = read_json(&root.join(CATALOG_PATH)).expect("scenario catalog");
         let report = super::build_compatibility_report(&catalog, &evidence, &source);
