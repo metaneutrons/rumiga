@@ -319,6 +319,18 @@ impl Emulator {
     /// Insert an ADF disk image into the specified floppy drive (0–3).
     pub fn insert_floppy(&mut self, drive: usize, data: Vec<u8>) {
         self.floppy.insert_disk(drive, data);
+        if self.floppy.any_drive_selected() {
+            self.update_disk_status();
+        }
+    }
+
+    /// Detach the mounted image without copying. The host must handle any
+    /// dirty data before discarding the returned buffer.
+    #[must_use]
+    pub fn eject_floppy(&mut self, drive: usize) -> Option<Vec<u8>> {
+        let image = self.floppy.eject_disk(drive)?;
+        self.update_disk_status();
+        Some(image)
     }
 
     /// Returns whether the specified floppy drive (0–3) has dirty data.

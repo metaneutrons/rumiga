@@ -82,3 +82,64 @@ fn suspension_and_stop_preserve_the_exact_execution_boundary() {
     assert_eq!(machine.state_digest(), reference.state_digest());
     assert_eq!(machine.framebuffer(), reference.framebuffer());
 }
+
+// Source comparison only: WinUAE ab97b12f, disk.cpp drive_eject,
+// drive_insert and drive_step, A500 DD drive with motor on. Rumiga uses
+// the deterministic base spin-up delay without WinUAE's random jitter.
+#[test]
+fn eject_removes_media_and_signals_a_change_without_unplugging_the_drive() {
+    let mut machine = counter();
+    machine.insert_floppy(0, vec![0; 901_120]);
+    let drive = &mut machine.floppy.drives[0];
+    drive.dirty = true;
+    drive.cyl = 3;
+    drive.motor = true;
+    drive.dskready = true;
+    drive.disk_changed = false;
+    drive.mfm_track.push(0x4489);
+    drive.mfm_pos = 12;
+    let original = drive.data.as_ref().unwrap().as_ptr();
+    machine.floppy.selected = 0x0e;
+    machine.update_disk_status();
+    assert_eq!(machine.memory.disk_status & 0x24, 0x04);
+
+    let image = machine.eject_floppy(0).unwrap();
+    assert!(!machine.floppy.has_disk());
+    assert_eq!(image.as_ptr(), original);
+    assert_eq!(machine.memory.disk_status & 0x24, 0x20);
+    let drive = &machine.floppy.drives[0];
+    assert!(drive.motor && drive.disk_changed && !drive.dskready && !drive.dirty);
+    assert_eq!(drive.cyl, 3);
+    assert_eq!(drive.mfm_track, [] as [u16; 0]);
+    assert_eq!(drive.mfm_pos, 0);
+    assert!(machine.eject_floppy(0).is_none());
+    assert!(machine.eject_floppy(4).is_none());
+    machine.insert_floppy(0, image);
+    assert!(machine.floppy.drives[0].dskready_up_time > 0);
+    machine.floppy.disk_select(0x70);
+    machine.floppy.disk_select(0x71);
+    assert!(!machine.floppy.drives[0].disk_changed);
+}
+
+#[test]
+fn disk_change_drops_partial_writes_only_for_the_selected_drive() {
+    use rumiga_core::floppy::{DskDmaState, FloppyController};
+    let mut controller = FloppyController::new();
+    controller.insert_disk(0, vec![1; 512]);
+    controller.insert_disk(1, vec![2; 512]);
+    controller.selected = 0x0e;
+    controller.write_dsklen(0xc004, 0);
+    controller.write_dsklen(0xc004, 0);
+    let mut ram = [0x44, 0x89, 0x12, 0x34, 0x56, 0x78, 0, 0];
+    assert!(controller.disk_dma_cycle(&mut ram));
+    let _ = controller.eject_disk(1);
+    assert_eq!(controller.write_buffer, [0x4489]);
+    let _ = controller.eject_disk(0);
+    assert_eq!(controller.write_buffer, [] as [u16; 0]);
+    assert!(controller.disk_dma_cycle(&mut ram));
+    controller.insert_disk(0, vec![3; 512]);
+    assert_eq!(controller.write_buffer, [] as [u16; 0]);
+    assert_eq!(controller.dma_state, DskDmaState::Write);
+    assert_eq!(controller.dsk_length, 2);
+    assert!(!controller.pending_blk_irq);
+}

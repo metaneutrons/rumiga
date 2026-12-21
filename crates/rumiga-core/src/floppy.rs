@@ -16,6 +16,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+const SPIN_UP_SCANLINES: u16 = 18 * 312;
+
 /// Sectors per track in an ADF image.
 const SECTORS_PER_TRACK: u32 = 11;
 
@@ -238,13 +240,38 @@ impl FloppyController {
 
     /// Insert an ADF image into the specified drive.
     pub fn insert_disk(&mut self, drive: usize, data: Vec<u8>) {
-        if let Some(d) = self.drives.get_mut(drive) {
-            d.data = Some(data);
-            d.mfm_track.clear();
-            d.drive_id = 0xFFFF_FFFF; // Standard present DD drive ID
-            d.disk_changed = true; // Mark disk as changed so /DSKCHANGE goes low until step!
-            d.dskready = false;
+        let _ = self.replace_disk(drive, Some(data));
+    }
+
+    /// Remove the image, keeping the drive, motor and head position intact.
+    /// Paula's DMA remains armed. A partial write belongs to the old medium.
+    #[must_use]
+    pub fn eject_disk(&mut self, drive: usize) -> Option<Vec<u8>> {
+        self.replace_disk(drive, None)
+    }
+
+    fn replace_disk(&mut self, drive: usize, image: Option<Vec<u8>>) -> Option<Vec<u8>> {
+        let d = self.drives.get_mut(drive)?;
+        if d.data.is_none() && image.is_none() {
+            return None;
         }
+        let previous = core::mem::replace(&mut d.data, image);
+        d.mfm_track.clear();
+        d.mfm_pos = 0;
+        d.dskready = false;
+        d.dskready_up_time = 0;
+        d.disk_changed = true;
+        d.dirty = false;
+        if d.data.is_some() {
+            d.drive_id = u32::MAX;
+            if d.motor {
+                d.dskready_up_time = SPIN_UP_SCANLINES;
+            }
+        }
+        if self.dma_state == DskDmaState::Write && self.selected & (1 << drive) == 0 {
+            self.write_buffer.clear();
+        }
+        previous
     }
 
     /// Handle CIA-B PRB write (drive selection, motor, step, side).
@@ -272,7 +299,7 @@ impl FloppyController {
                 let prev_motor = d.motor;
                 d.motor = next_motor;
                 if !prev_motor && next_motor {
-                    d.dskready_up_time = 5616; // 18 frames * 312 scanlines
+                    d.dskready_up_time = SPIN_UP_SCANLINES;
                     d.dskready = false;
                 } else if prev_motor && !next_motor {
                     d.id_shift_count = 0;
