@@ -31,5 +31,5 @@ Earlier plans and results are in the [historical archive](docs/archive/pre-phase
 
 ## License
 
-[GPL-3.0-only](LICENSE). Retain third-party notices and follow the
+[GPL-3.0-only](LICENSE). Retain [third-party notices](THIRD_PARTY.md) and follow the
 [provenance policy](docs/provenance/VELLUM_REUSE.md). Supply your own media.

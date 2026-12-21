@@ -1,26 +1,63 @@
-# Rust
 target/
-# The workspace root lockfile is tracked; member-local locks are not authoritative.
-**/Cargo.lock
-!/Cargo.lock
+**/*.rs.bk
+*.pdb
 
-# IDE
+# Coverage
+lcov.info
+coverage/
+*.profraw
+
+# Node, in case a subproject appears somewhere
+node_modules/
+dist/
+.pnpm-store/
+
+# Environment and state
+.env
+.env.*
+!.env.example
+*.log
+
+# Editor and operating system
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.DocumentRevisions-V100/
+.fseventsd/
+.Spotlight-V100/
+.TemporaryItems/
+.Trashes/
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+[Dd]esktop.ini
+$RECYCLE.BIN/
+*.stackdump
+.fuse_hidden*
+.directory
+.Trash-*
+.nfs*
 .idea/
 .vscode/
 *.swp
 *.swo
+*~
 
-# macOS
-.DS_Store
+# Only the workspace lockfile is a release input.
+**/Cargo.lock
+!/Cargo.lock
 
 # ESP-IDF build artifacts
 .embuild/
-firmware/build/
-firmware/sdkconfig
-firmware/sdkconfig.old
+build/
+sdkconfig
+sdkconfig.old
 
 # Web UI
-node_modules/
 .next/
 out/
 *.tsbuildinfo
@@ -45,4 +82,4 @@ out/
 rumiga-media/
 
 # Private notes from the previous checkout
-/docs/archive/pre-phase0/HANDOFF.local.md
+HANDOFF.local.md
