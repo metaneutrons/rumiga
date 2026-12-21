@@ -13,7 +13,17 @@ Gate execution checks that the tracked worktree and index stay unchanged.
 | `supply-chain` | Dependency and license policy for all retained packages |
 | `portable` | Bare-metal RISC-V build and dependency boundary |
 
-The hosted host matrix runs on Linux x86_64 and macOS arm64.
+The hosted matrix runs on Linux x86_64 and macOS arm64.
+For an exclusively [documentation-only diff](scripts/ci_scope.py), the hosted
+workflow skips host, compatibility and portable jobs. Commits, lockfiles
+and supply-chain checks always run. Manual runs and unknown ranges use
+all six gates. The Required Quality Gate rejects unexpected skips, failures,
+cancellations and missing scope output. Run `python3 -I scripts/test_ci_scope.py`
+to test classification and the aggregate shell step.
+
+The commit hook and CI use the same Rust validator. Titles are limited to
+100 characters and full messages to 256 KiB. CI also checks the PR body
+for AI attribution because GitHub uses it in the squash message.
 The public compatibility job checks reporting and test inventory. It cannot
 certify any guest boot or UAE match. See [local measurements](evidence/README.md).
 

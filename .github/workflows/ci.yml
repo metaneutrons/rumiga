@@ -31,6 +31,8 @@ defaults:
 jobs:
   commits:
     name: Commit Policy
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -48,6 +50,15 @@ jobs:
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           shared-key: commit-policy-linux
+
+      - name: Test CI scope and required results
+        run: python3 -I scripts/test_ci_scope.py
+
+      - name: Classify changes
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 -I scripts/ci_scope.py >> "$GITHUB_OUTPUT"
 
       - name: Test contribution licence
         run: python3 -I scripts/test-contribution-license.py
@@ -128,6 +139,8 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
   host:
+    needs: commits
+    if: needs.commits.outputs.docs_only == 'false'
     name: Host / ${{ matrix.label }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -182,6 +195,8 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
   compatibility:
+    needs: commits
+    if: needs.commits.outputs.docs_only == 'false'
     name: Public Compatibility Evidence
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -295,6 +310,8 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
   portable:
+    needs: commits
+    if: needs.commits.outputs.docs_only == 'false'
     name: Portable Rust / RISC-V no_std
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -352,6 +369,7 @@ jobs:
     steps:
       - name: Publish and enforce aggregate result
         env:
+          DOCS_ONLY: ${{ needs.commits.outputs.docs_only }}
           COMMIT_RESULT: ${{ needs.commits.result }}
           COMPATIBILITY_RESULT: ${{ needs.compatibility.result }}
           HOST_RESULT: ${{ needs.host.result }}
@@ -359,13 +377,21 @@ jobs:
           PORTABLE_RESULT: ${{ needs.portable.result }}
           SUPPLY_CHAIN_RESULT: ${{ needs.supply-chain.result }}
         run: |
-          aggregate=success
-          if [[ "${COMMIT_RESULT}" != success || "${LOCKFILE_RESULT}" != success || "${HOST_RESULT}" != success || "${COMPATIBILITY_RESULT}" != success || "${SUPPLY_CHAIN_RESULT}" != success || "${PORTABLE_RESULT}" != success ]]; then
-            aggregate=failure
+          aggregate=failure
+          case "$DOCS_ONLY" in
+            true) expected=skipped ;;
+            false) expected=success ;;
+            *) echo "::error::Missing or invalid CI scope"; exit 1 ;;
+          esac
+          if [[ "$COMMIT_RESULT" == success && "$LOCKFILE_RESULT" == success &&
+                "$SUPPLY_CHAIN_RESULT" == success && "$HOST_RESULT" == "$expected" &&
+                "$COMPATIBILITY_RESULT" == "$expected" && "$PORTABLE_RESULT" == "$expected" ]]; then
+            aggregate=success
           fi
 
           {
             echo "## Required quality gate"
+            echo "Documentation only: $DOCS_ONLY"
             echo
             echo "| Required job | Result |"
             echo "| --- | --- |"
