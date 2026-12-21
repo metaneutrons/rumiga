@@ -14,7 +14,6 @@ mod cpu;
 mod devices;
 mod sequences;
 
-use cpu::CpuCoreV1;
 use devices::{FloppyStateV1, MemoryStateV1};
 use m68k::CpuCore;
 use rumiga_core::audio::AudioChannel;
@@ -44,7 +43,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "MachineState")]
 pub(super) struct MachineStateV1 {
-    #[serde(with = "CpuCoreV1")]
+    #[serde(with = "cpu")]
     cpu: CpuCore,
     #[serde(with = "MemoryStateV1")]
     memory: MemoryState,

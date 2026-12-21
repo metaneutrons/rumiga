@@ -7,7 +7,7 @@ use rumiga_core::{custom, emulator::Emulator, memory::MemoryConfig, playfield::D
 const LIST: u16 = 0x2000;
 
 fn write_words(dest: &mut [u8], words: &[u16]) {
-    for (out, word) in dest.chunks_exact_mut(2).zip(words) {
+    for (out, word) in dest.as_chunks_mut::<2>().0.iter_mut().zip(words) {
         out.copy_from_slice(&word.to_be_bytes());
     }
 }

@@ -130,7 +130,7 @@ impl AtaController {
     pub(crate) fn valid_state(&self) -> bool {
         self.data_direction == DataDirection::None
             || (self.data_index < self.data_buffer.len()
-                && self.data_buffer.len() % 512 == 0
+                && self.data_buffer.len().is_multiple_of(512)
                 && self.data_buffer.len() <= 256 * 512)
     }
 
@@ -477,7 +477,7 @@ impl AtaController {
         if self.data_index >= self.data_buffer.len() {
             self.status &= !IDE_STATUS_DRQ;
             self.data_direction = DataDirection::None;
-        } else if self.data_index % 512 == 0 {
+        } else if self.data_index.is_multiple_of(512) {
             self.pending_irq = true;
         }
     }
@@ -513,7 +513,7 @@ impl AtaController {
             self.status &= !IDE_STATUS_BSY;
             self.data_direction = DataDirection::None;
             self.pending_irq = true;
-        } else if self.data_index % 512 == 0 {
+        } else if self.data_index.is_multiple_of(512) {
             self.pending_irq = true;
         }
     }
@@ -744,11 +744,11 @@ fn checksum_longwords_to_bytes(longwords: u32) -> Option<usize> {
 
 #[must_use]
 fn rdb_checksum_valid(block: &[u8]) -> bool {
-    if block.len() % 4 != 0 {
+    if !block.len().is_multiple_of(4) {
         return false;
     }
 
-    let sum = block.chunks_exact(4).fold(0u32, |sum, word| {
+    let sum = block.as_chunks::<4>().0.iter().fold(0u32, |sum, word| {
         sum.wrapping_add(u32::from_be_bytes([word[0], word[1], word[2], word[3]]))
     });
     sum == 0
@@ -786,7 +786,7 @@ mod tests {
 
     fn finalize_rdb_checksum(block: &mut [u8]) {
         put_be_u32(block, 8, 0);
-        let sum = block.chunks_exact(4).fold(0u32, |sum, word| {
+        let sum = block.as_chunks::<4>().0.iter().fold(0u32, |sum, word| {
             sum.wrapping_add(u32::from_be_bytes([word[0], word[1], word[2], word[3]]))
         });
         put_be_u32(block, 8, 0u32.wrapping_sub(sum));

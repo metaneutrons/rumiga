@@ -315,23 +315,24 @@ impl Emulator {
 
     fn transmit_key(&mut self) {
         // Process pending key events into CIA-A serial data register
-        if self.keyboard_delay == 0 && !self.memory.cia.borrow().cia_a.icr_ir {
-            if let Some((keycode, pressed)) = self.key_events.peek().copied() {
-                // Amiga keyboard protocol: bit 7 = 0 for press, 1 for release
-                let code = if pressed { keycode } else { keycode | 0x80 };
-                let sdr_val = translate_amiga_keycode(code);
-                {
-                    let mut cia_ref = self.memory.cia.borrow_mut();
-                    let cia_a = &mut cia_ref.cia_a;
-                    cia_a.sdr = sdr_val;
-                    cia_a.icr_data |= 0x08; // Set Serial Port interrupt bit (ICR_SP)
-                    if (cia_a.icr_mask & 0x08) != 0 {
-                        cia_a.icr_ir = true;
-                    }
+        if self.keyboard_delay == 0
+            && !self.memory.cia.borrow().cia_a.icr_ir
+            && let Some((keycode, pressed)) = self.key_events.peek().copied()
+        {
+            // Amiga keyboard protocol: bit 7 = 0 for press, 1 for release
+            let code = if pressed { keycode } else { keycode | 0x80 };
+            let sdr_val = translate_amiga_keycode(code);
+            {
+                let mut cia_ref = self.memory.cia.borrow_mut();
+                let cia_a = &mut cia_ref.cia_a;
+                cia_a.sdr = sdr_val;
+                cia_a.icr_data |= 0x08; // Set Serial Port interrupt bit (ICR_SP)
+                if (cia_a.icr_mask & 0x08) != 0 {
+                    cia_a.icr_ir = true;
                 }
-                self.key_events.pop();
-                self.keyboard_delay = 3; // Enforce a 3-frame delay between key events
             }
+            self.key_events.pop();
+            self.keyboard_delay = 3; // Enforce a 3-frame delay between key events
         }
     }
 

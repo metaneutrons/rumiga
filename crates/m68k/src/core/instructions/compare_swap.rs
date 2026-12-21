@@ -1,6 +1,6 @@
 //! 68020+ compare-and-swap instructions.
 //!
-//! Implements CAS and CAS2 (long-sized, as used by the mc68040 Musashi fixture set).
+//! Implements byte, word, and long CAS plus word and long CAS2.
 
 use crate::core::cpu::CpuCore;
 use crate::core::ea::AddressingMode;
@@ -10,7 +10,8 @@ use crate::core::types::Size;
 impl CpuCore {
     /// `CAS.<size> Dc,Du,<ea>`
     ///
-    /// Musashi fixtures only use CAS.L (opcode pattern 0x0EC0..0x0EFF).
+    /// The primary opcode selects the operand size and memory effective
+    /// address; the extension word selects the compare and update registers.
     pub fn exec_cas<B: AddressBus>(&mut self, bus: &mut B, opcode: u16) -> i32 {
         // Extension word encodes Du and Dc.
         let ext = self.read_imm_16(bus);
@@ -24,12 +25,47 @@ impl CpuCore {
             Some(m) => m,
             None => return self.take_exception(bus, 4),
         };
-        if mode.is_register_direct() || matches!(mode, AddressingMode::Immediate) {
+        // Memory alterable only: register direct, PC-relative and immediate
+        // forms do not exist (and must not consume the extension word).
+        if !((2..=6).contains(&ea_mode) || (ea_mode == 7 && ea_reg <= 1)) {
             return self.take_exception(bus, 4);
         }
 
         let size = decode_cas_size(opcode);
-        let addr = self.get_ea_address(bus, mode, size);
+        // Resolve the operand address with post-increment/pre-decrement
+        // commits deferred: a misaligned CAS was dropped from 68060 silicon
+        // and must trap with no architectural state changed, so the 68060SP
+        // handler can emulate the whole instruction.
+        let (addr, ea_commit) = match mode {
+            AddressingMode::PostIncrement(reg) => {
+                let addr = self.a(reg as usize);
+                let inc = if reg == 7 && size == Size::Byte {
+                    2 // A7 always stays word-aligned
+                } else {
+                    size.bytes()
+                };
+                (addr, Some((reg as usize, addr.wrapping_add(inc))))
+            }
+            AddressingMode::PreDecrement(reg) => {
+                let dec = if reg == 7 && size == Size::Byte {
+                    2
+                } else {
+                    size.bytes()
+                };
+                let addr = self.a(reg as usize).wrapping_sub(dec);
+                (addr, Some((reg as usize, addr)))
+            }
+            _ => (self.get_ea_address(bus, mode, size), None),
+        };
+        let misalign_mask = if size == Size::Long { 3 } else { 1 };
+        if size != Size::Byte && (addr & misalign_mask) != 0 && self.trap_unimpl_060() {
+            return self
+                .take_exception(bus, crate::core::exceptions::vector::UNIMPLEMENTED_INTEGER);
+        }
+        if let Some((reg, value)) = ea_commit {
+            self.set_a(reg, value);
+        }
+        self.begin_locked_rmw(bus);
         let mem = match size {
             Size::Byte => self.read_8(bus, addr) as u32,
             Size::Word => self.read_16(bus, addr) as u32,
@@ -37,8 +73,9 @@ impl CpuCore {
         };
         let dc_val = self.d(dc);
 
-        // Flags are set as if CMP.<size> mem, Dc (i.e. Dc - mem).
-        self.exec_cmp(size, mem, dc_val);
+        // Flags are set as for CMP.<size> Dc,<ea>: the destination operand
+        // minus the compare register (M68000PRM CAS: "<ea> - Dc -> cc").
+        self.exec_cmp(size, dc_val, mem);
 
         if (dc_val & size.mask()) == (mem & size.mask()) {
             // Compare succeeded: write update register to memory.
@@ -50,15 +87,21 @@ impl CpuCore {
             }
         } else {
             // Compare failed: load memory value into compare register.
+            if self.is_040() || self.is_060() {
+                self.write_resolved_ea(bus, crate::core::ea::EaResult::Memory(addr), size, mem);
+            }
             self.set_d(dc, write_d_sized(dc_val, mem, size));
         }
 
+        self.end_locked_rmw(bus);
+        self.trace_t0_68040_sync();
         20
     }
 
     /// `CAS2.<size> Dc1:Dc2,Du1:Du2,(Rn1):(Rn2)`
     ///
-    /// Musashi fixtures use CAS2.L with two extension words.
+    /// The primary opcode selects the operand size. Two extension words select
+    /// the address, compare, and update register pairs.
     pub fn exec_cas2<B: AddressBus>(&mut self, bus: &mut B, opcode: u16) -> i32 {
         let ext1 = self.read_imm_16(bus);
         let ext2 = self.read_imm_16(bus);
@@ -70,6 +113,7 @@ impl CpuCore {
         let addr2 = self.read_cas2_rn_address(rn2);
 
         let size = decode_cas_size(opcode);
+        self.begin_locked_rmw(bus);
         let mem1 = match size {
             Size::Byte => self.read_8(bus, addr1) as u32,
             Size::Word => self.read_16(bus, addr1) as u32,
@@ -84,10 +128,13 @@ impl CpuCore {
         let dc1_val = self.d(dc1);
         let dc2_val = self.d(dc2);
 
-        // Compare first operand; if equal, compare second operand.
-        self.exec_cmp(size, mem1, dc1_val);
+        // Compare the first operand; if equal, compare the second. Each
+        // compare is destination minus compare register (M68000PRM CAS2:
+        // "destination 1 - compare 1 -> cc; if Z, destination 2 -
+        // compare 2 -> cc"), so the flags come from the pair that differed.
+        self.exec_cmp(size, dc1_val, mem1);
         if (dc1_val & size.mask()) == (mem1 & size.mask()) {
-            self.exec_cmp(size, mem2, dc2_val);
+            self.exec_cmp(size, dc2_val, mem2);
         }
 
         if (dc1_val & size.mask()) == (mem1 & size.mask())
@@ -111,11 +158,33 @@ impl CpuCore {
                 }
             }
         } else {
-            // Any mismatch: load both memory operands into compare registers.
-            self.set_d(dc1, write_d_sized(dc1_val, mem1, size));
-            self.set_d(dc2, write_d_sized(dc2_val, mem2, size));
+            // Any mismatch loads both memory operands into the compare
+            // registers. The write order is generation-dependent and decides
+            // which value survives when Dc1 == Dc2: pre-68040 parts write
+            // Dc2 then Dc1, the 68040/060 write Dc1 then Dc2.
+            let is_040_plus = matches!(
+                self.cpu_type,
+                crate::core::types::CpuType::M68EC040
+                    | crate::core::types::CpuType::M68LC040
+                    | crate::core::types::CpuType::M68040
+                    | crate::core::types::CpuType::M68060
+            );
+            // M68000PRM, CAS2: the 040 writes destination 1 back to
+            // terminate the locked sequence even on a failed comparison.
+            if self.is_040() {
+                self.write_resolved_ea(bus, crate::core::ea::EaResult::Memory(addr1), size, mem1);
+            }
+            if is_040_plus {
+                self.set_d(dc1, write_d_sized(self.d(dc1), mem1, size));
+                self.set_d(dc2, write_d_sized(self.d(dc2), mem2, size));
+            } else {
+                self.set_d(dc2, write_d_sized(self.d(dc2), mem2, size));
+                self.set_d(dc1, write_d_sized(self.d(dc1), mem1, size));
+            }
         }
 
+        self.end_locked_rmw(bus);
+        self.trace_t0_68040_sync();
         40
     }
 
@@ -123,7 +192,7 @@ impl CpuCore {
         if rn >= 8 {
             self.a((rn - 8) as usize)
         } else {
-            // Not expected in our fixtures; treat as data register containing address.
+            // CAS2 permits either data or address registers as address sources.
             self.d(rn as usize)
         }
     }
@@ -131,7 +200,7 @@ impl CpuCore {
 
 #[inline]
 fn decode_cas2_ext(ext: u16) -> (u8, usize, usize) {
-    // Layout (as used by Musashi fixtures):
+    // Architectural extension-word layout:
     // - bits 15..12: Rn (0..15; 8..15 == A0..A7)
     // - bits 8..6: Du
     // - bits 2..0: Dc

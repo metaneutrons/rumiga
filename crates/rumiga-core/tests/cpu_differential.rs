@@ -165,7 +165,7 @@ fn compare_ram_program(words: &[u16]) -> Emulator {
     let mut ram = vec![0_u8; 0x1000];
     write_long(&mut ram, 0, 0x1000);
     write_long(&mut ram, 4, u32::try_from(START).unwrap());
-    for (dest, word) in ram[START..].chunks_exact_mut(2).zip(words) {
+    for (dest, word) in ram[START..].as_chunks_mut::<2>().0.iter_mut().zip(words) {
         dest.copy_from_slice(&word.to_be_bytes());
     }
 

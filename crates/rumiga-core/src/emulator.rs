@@ -636,10 +636,10 @@ impl Emulator {
     /// Does nothing when no sink is attached or the trace limit is reached.
     pub fn write_trace_line(&mut self) {
         if let Some(sink) = self.trace_sink.as_mut() {
-            if let Some(limit) = self.trace_limit {
-                if self.trace_count >= limit {
-                    return;
-                }
+            if let Some(limit) = self.trace_limit
+                && self.trace_count >= limit
+            {
+                return;
             }
 
             let pc = self.cpu.pc;

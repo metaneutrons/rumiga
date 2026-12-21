@@ -79,7 +79,7 @@ fn invalid_device_state_is_rejected_before_execution() {
 fn instruction_boundary_preserves_pending_writes_and_device_state() {
     let mut machine = running_machine();
     machine.step_instruction();
-    machine.cpu.fpr[2] = f64::from_bits(0x7ff8_0000_0000_1234);
+    machine.cpu.fpr[2] = m68k::fpu::FloatX80::from_extended(0x7fff, 0xc000_0000_0000_1234);
     machine.audio.filter_state_l = -0.0;
     machine.memory.cia.borrow_mut().cia_b.tod_latch = [7, 8, 9];
     machine.memory.dskbytr.set(0x84a4);
@@ -99,7 +99,10 @@ fn instruction_boundary_preserves_pending_writes_and_device_state() {
     assert_eq!(copy.cpu.dar[0], 1);
     assert_eq!(copy.memory.read_word(0x0020_0000), 0x1234);
     assert_eq!(copy.memory.read_word(0x00c0_0000), 0x5678);
-    assert_eq!(copy.cpu.fpr[2].to_bits(), 0x7ff8_0000_0000_1234);
+    assert_eq!(
+        copy.cpu.fpr[2].to_extended(),
+        (0x7fff, 0xc000_0000_0000_1234)
+    );
     assert_eq!(copy.audio.filter_state_l.to_bits(), (-0.0_f32).to_bits());
     assert_eq!(copy.memory.dskbytr.get(), 0x84a4);
     assert_eq!(copy.memory.cia.borrow().cia_b.tod_latch, [7, 8, 9]);

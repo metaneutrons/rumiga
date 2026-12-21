@@ -4,8 +4,8 @@ Use rustup with [rust-toolchain.toml](rust-toolchain.toml). The machine-readable
 pins are in [toolchain/manifest.toml](toolchain/manifest.toml). The default
 Rust tests require neither Node.js nor an embedded SDK.
 
-The stock core still targets Rust 1.85.0. Use Rust 1.88.0 or newer for the
-full host workspace, including the desktop and xtask. The ESP target uses
+The stock core and host workspace require Rust 1.88.0 or newer. The
+0.19 interpreter uses let chains stabilized in this release. The ESP target uses
 the separate nightly pinned in `firmware/rust-toolchain.toml`. Its Rust
 dependencies come from crates.io with checksums in `Cargo.lock`.
 
@@ -27,7 +27,7 @@ and cargo-llvm-cov versions from the manifest, then run
 
 ```sh
 rustup component add llvm-tools-preview
-rustup toolchain install 1.85.0 --profile minimal
+rustup toolchain install 1.88.0 --profile minimal
 rustup target add riscv32imafc-unknown-none-elf
 cargo xtask ci --gate host --gate compatibility --gate portable
 ```

@@ -159,6 +159,10 @@ payload in [desktop v1 field order](desktop/src/state/v1/mod.rs) follows. The fi
 header and payload and detects accidental corruption. It provides no
 authentication or encryption. Images are buffered in memory. The entire
 payload must fit in 4 GiB minus one byte, including mounted images.
-Incompatible changes to this desktop schema require a new version. Tests
-pin the stock A500 layout and populated A500 and A1200 images.
+The v1 layout targets the m68k 0.19 interpreter. The host saves the two-word
+prefetch queue, pending bus and exception state, raw 80-bit FP registers,
+address translation caches and pipeline timing at instruction boundaries.
+The earlier development layout for m68k 0.1.5 also used version 1. Its CPU
+record is incompatible and the reader rejects it. Tests pin the stock A500
+layout and populated A500 and A1200 images.
 This is a Rumiga-specific format and cannot import UAE save states.

@@ -111,6 +111,15 @@ impl MachineState {
     /// # Errors
     /// Returns the first inconsistent subsystem.
     pub fn validate(&self) -> Result<(), StateError> {
+        let cpu = &self.cpu;
+        if usize::from(cpu.prefetch_count) > cpu.prefetch_queue.len()
+            || usize::from(cpu.atc_030.mru) >= cpu.atc_030.entries.len()
+            || cpu.atc_030.shift > 31
+            || !matches!(cpu.s_flag, 0 | 4)
+            || !matches!(cpu.m_flag, 0 | 2)
+        {
+            return Err(StateError("CPU"));
+        }
         self.validate_video()?;
         self.validate_input()?;
         if !self
@@ -145,12 +154,11 @@ impl MachineState {
         {
             return Err(StateError("keyboard queue"));
         }
-        if let Some((recording, cursor)) = &self.replay {
-            if *cursor > recording.events.len()
-                || InputRecording::validate_order(&recording.events).is_err()
-            {
-                return Err(StateError("input replay"));
-            }
+        if let Some((recording, cursor)) = &self.replay
+            && (*cursor > recording.events.len()
+                || InputRecording::validate_order(&recording.events).is_err())
+        {
+            return Err(StateError("input replay"));
         }
         if let Some(recorder) = &self.input_recorder {
             InputRecording::validate_order(&recorder.events)

@@ -722,7 +722,7 @@ fn encode_mfm_even_raw(dst: &mut [u16], offset: usize, value: u32) {
 
 fn checksum_mfm_longs(words: &[u16]) -> u32 {
     let mut checksum = 0u32;
-    for pair in words.chunks_exact(2) {
+    for pair in words.as_chunks::<2>().0 {
         checksum ^= (u32::from(pair[0]) << 16) | u32::from(pair[1]);
     }
     checksum

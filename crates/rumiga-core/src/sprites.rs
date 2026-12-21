@@ -155,7 +155,7 @@ impl SpriteEngine {
         }
 
         let hstart = Self::hstart(sprite);
-        let spr_bank = if sprite_idx % 2 == 0 {
+        let spr_bank = if sprite_idx.is_multiple_of(2) {
             bplcon4 & 0x0F
         } else {
             (bplcon4 >> 4) & 0x0F

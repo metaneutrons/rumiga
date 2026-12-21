@@ -9,7 +9,7 @@ fn v1_stock_image_has_a_stable_wire_layout() {
     let image = encode_state(Emulator::new(MemoryConfig::a500()).suspend().state()).unwrap();
     let (body, crc) = image.split_last_chunk::<4>().unwrap();
     assert_eq!(&body[..10], b"RUMIGAST\x01\x00");
-    assert_eq!(u32::from_le_bytes(*crc), 3_056_012_059);
+    assert_eq!(u32::from_le_bytes(*crc), 3_969_991_164);
 }
 
 #[test]
@@ -61,13 +61,13 @@ fn corrupted_or_incompatible_images_leave_the_original_resumable() {
     assert!(stopped.resume().memory.overlay);
 }
 
-// V1 values captured with the original codec at 232a5f6, using synthetic media.
+// V1 includes exact extended registers and the instruction prefetch queue.
 #[test]
 fn v1_populated_images_survive_restore_and_continued_execution() {
     use rumiga_core::{network::MacAddress, replay::InputRecorder};
     for (config, expected_crc) in [
-        (MemoryConfig::a500(), 2_362_323_531_u32),
-        (MemoryConfig::a1200(), 2_386_780_632_u32),
+        (MemoryConfig::a500(), 4_250_824_889_u32),
+        (MemoryConfig::a1200(), 3_397_162_467_u32),
     ] {
         let mut machine = Emulator::new(config);
         machine.enable_a2065(MacAddress::A2065_COMPATIBLE_DEFAULT);
@@ -82,7 +82,7 @@ fn v1_populated_images_survive_restore_and_continued_execution() {
         machine.run_frame();
         machine.key_event(14, true);
         machine.mouse_move(21, 3);
-        machine.cpu.fpr[4] = f64::from_bits(0x7ff8_0000_0000_1234);
+        machine.cpu.fpr[4] = m68k::fpu::FloatX80::from_extended(0x7fff, 0xc000_0000_0000_1234);
         let paused = machine.suspend();
         let image = encode_state(paused.state()).unwrap();
         assert_eq!(
@@ -102,5 +102,76 @@ fn v1_populated_images_survive_restore_and_continued_execution() {
             encode_state(original.suspend().state()).unwrap()
                 == encode_state(restored.suspend().state()).unwrap()
         );
+    }
+}
+
+// MC68000UM, instruction prefetch. The word at PC has already been fetched
+// when the host pauses after NOP. A later write must not replace that word.
+#[test]
+fn resume_executes_the_prefetched_word_even_if_ram_changed() {
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.memory.overlay = false;
+    machine.cpu.pc = 0x100;
+    machine.memory.chip_ram_mut()[0x100..0x104].copy_from_slice(&[0x4e, 0x71, 0x70, 5]);
+    machine.step_instruction();
+    assert_eq!(machine.cpu.prefetch_queue[0], 0x7005);
+    machine.memory.chip_ram_mut()[0x103] = 7;
+    let bytes = encode_state(machine.suspend().state()).unwrap();
+    let mut restored = decode_state(&bytes).unwrap().resume();
+    restored.step_instruction();
+    assert_eq!(restored.cpu.dar[0], 5);
+    assert_eq!(restored.memory.chip_ram[0x103], 7);
+}
+
+#[test]
+fn a_valid_crc_cannot_admit_an_invalid_cpu_queue_or_cache_index() {
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.cpu.prefetch_count = 3;
+    let paused = machine.suspend();
+    assert!(matches!(
+        decode_state(&encode(paused.state()).unwrap()),
+        Err(StateError::InvalidState(rumiga_core::state::StateError(
+            "CPU"
+        )))
+    ));
+    let mut machine = paused.resume();
+    machine.cpu.prefetch_count = 0;
+    machine.cpu.atc_030.mru = 22;
+    assert!(encode_state(machine.suspend().state()).is_err());
+}
+
+#[test]
+fn translation_and_pipeline_state_survive_a_host_round_trip() {
+    for model in [m68k::CpuType::M68030, m68k::CpuType::M68040] {
+        let mut config = MemoryConfig::a1200();
+        config.cpu_type = model;
+        let mut emu = Emulator::new(config);
+        let cpu = &mut emu.cpu;
+        cpu.atc_030.insert(1, 0x34, 12, 0x12000, false);
+        cpu.atc.insert(7, true, 0x5000, false, false);
+        cpu.mmu_read_override = Some((4, 17));
+        cpu.mmu_write_suppress = Some(8);
+        cpu.pending_fault_wdata = 42;
+        cpu.fpu_040.frame = m68k::fpu::Fpu040Frame::Busy;
+        cpu.fpu_040.longs[23] = 77;
+        cpu.timing_ext.pipeline_040.fpu_registers[7] = 27;
+        cpu.timing_ext.overlap_tail = 2;
+        cpu.timing_ext.write_held = 1;
+        let paused = emu.suspend();
+        let image = encode_state(paused.state()).unwrap();
+        let restored = decode_state(&image).unwrap();
+        let cpu = &restored.state().cpu;
+        assert_eq!(cpu.atc_030, paused.state().cpu.atc_030);
+        assert_eq!(cpu.atc.lookup(7, true, false), Some(0x5000));
+        assert_eq!(cpu.mmu_read_override, Some((4, 17)));
+        assert_eq!(cpu.mmu_write_suppress, Some(8));
+        assert_eq!(cpu.pending_fault_wdata, 42);
+        assert_eq!(cpu.fpu_040, paused.state().cpu.fpu_040);
+        assert_eq!(
+            cpu.timing_ext.pipeline_040,
+            paused.state().cpu.timing_ext.pipeline_040
+        );
+        assert_eq!(cpu.timing_ext.overlap_tail, 2);
+        assert_eq!(cpu.timing_ext.write_held, 1);
     }
 }

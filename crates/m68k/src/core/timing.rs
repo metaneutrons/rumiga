@@ -322,3 +322,88 @@ pub const EXCEPTION_CYCLES: [[u8; 256]; 5] = [
         4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
     ],
 ];
+
+use super::ea::AddressingMode;
+use super::types::Size;
+
+/// M68000UM Table 8-2: effective-address calculation time, including the
+/// operand fetch, for the 68000/68010. Added to a standard instruction's
+/// base time when the operand is in memory (register-direct forms cost 0).
+#[inline]
+pub(crate) fn ea_cycles_68000(mode: AddressingMode, size: Size) -> i32 {
+    let long = size == Size::Long;
+    match mode {
+        AddressingMode::DataDirect(_) | AddressingMode::AddressDirect(_) => 0,
+        AddressingMode::AddressIndirect(_) | AddressingMode::PostIncrement(_) => {
+            if long {
+                8
+            } else {
+                4
+            }
+        }
+        AddressingMode::PreDecrement(_) => {
+            if long {
+                10
+            } else {
+                6
+            }
+        }
+        AddressingMode::Displacement(_)
+        | AddressingMode::AbsoluteShort
+        | AddressingMode::PcDisplacement => {
+            if long {
+                12
+            } else {
+                8
+            }
+        }
+        AddressingMode::Index(_) | AddressingMode::PcIndex => {
+            if long {
+                14
+            } else {
+                10
+            }
+        }
+        AddressingMode::AbsoluteLong => {
+            if long {
+                16
+            } else {
+                12
+            }
+        }
+        AddressingMode::Immediate => {
+            if long {
+                8
+            } else {
+                4
+            }
+        }
+    }
+}
+
+/// Control-address calculation time for LEA (M68000UM Table 8-9 column).
+#[inline]
+pub(crate) fn lea_ea_cycles_68000(mode: AddressingMode) -> i32 {
+    match mode {
+        AddressingMode::AddressIndirect(_) => 4,
+        AddressingMode::Displacement(_)
+        | AddressingMode::AbsoluteShort
+        | AddressingMode::PcDisplacement => 8,
+        AddressingMode::Index(_) | AddressingMode::PcIndex => 12,
+        AddressingMode::AbsoluteLong => 12,
+        _ => 0,
+    }
+}
+
+impl super::cpu::CpuCore {
+    /// Standard-operand EA time (M68000UM Table 8-2) on 68000/68010;
+    /// 0 on later types, which keep the legacy flat timings.
+    #[inline]
+    pub(crate) fn ea_time(&self, mode: AddressingMode, size: Size) -> i32 {
+        if self.is_pre_68020 {
+            ea_cycles_68000(mode, size)
+        } else {
+            0
+        }
+    }
+}

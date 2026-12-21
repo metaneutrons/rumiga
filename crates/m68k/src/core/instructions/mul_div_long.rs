@@ -1,6 +1,5 @@
-//! 68020+ long multiply/divide instructions (MULU.L/MULS.L, DIVU.L/DIVS.L and remainder forms).
-//!
-//! This matches the Musashi mc68040 fixture programs (`mul_long.s`, `divu_long.s`, `divs_long.s`).
+//! 68020+ long multiply/divide instructions (MULU.L/MULS.L, DIVU.L/DIVS.L
+//! and their wide-result or remainder forms).
 
 use crate::core::cpu::CpuCore;
 use crate::core::ea::AddressingMode;
@@ -11,16 +10,23 @@ impl CpuCore {
     /// DIVU.L / DIVS.L / DIVUL.L / DIVSL.L family.
     ///
     /// Opcode word: 0x4C40..0x4C7F (EA in low 6 bits)
-    /// Extension word (Musashi-style, as observed in fixtures):
+    /// Extension word:
     /// - bit 11 (0x0800): signed (DIVS) when set, unsigned (DIVU) when clear
     /// - bit 10 (0x0400): 64-bit dividend when set (hi part in remainder reg)
     /// - bits 14..12: quotient destination register (Dq)
     /// - bits 2..0: remainder register (Dr) (also holds hi dividend when 0x0400 set)
     pub fn exec_divl<B: AddressBus>(&mut self, bus: &mut B, opcode: u16) -> i32 {
         let ext = self.read_imm_16(bus);
+        self.timing_ext.words.operand = ext;
 
         let signed = (ext & 0x0800) != 0;
         let use_64 = (ext & 0x0400) != 0;
+        // The 64/32 form was dropped from 68060 silicon; trap before the
+        // divisor EA is touched (no zero-divide evaluation either).
+        if use_64 && self.trap_unimpl_060() {
+            return self
+                .take_exception(bus, crate::core::exceptions::vector::UNIMPLEMENTED_INTEGER);
+        }
         let dq = ((ext >> 12) & 7) as usize;
         let dr = (ext & 7) as usize;
 
@@ -33,6 +39,9 @@ impl CpuCore {
 
         let divisor_u32 = self.read_ea(bus, mode, Size::Long);
         if divisor_u32 == 0 {
+            // C is cleared before the zero-divide frame is stacked
+            // (M68000PRM DIVS/DIVU: "C - always cleared").
+            self.c_flag = 0;
             return self.exception_zero_divide(bus);
         }
 
@@ -45,10 +54,16 @@ impl CpuCore {
             } else {
                 self.d(dq) as i32 as i64
             };
-            let q = dividend / divisor;
-            let r = dividend % divisor;
-            let overflow = q < i32::MIN as i64 || q > i32::MAX as i64;
-            (q as i32 as u32, r as i32 as u32, overflow)
+            if dividend == i64::MIN && divisor == -1 {
+                // The one quotient that does not fit i64: hardware flags
+                // overflow (Rust's division would panic on it).
+                (0, 0, true)
+            } else {
+                let q = dividend / divisor;
+                let r = dividend % divisor;
+                let overflow = q < i32::MIN as i64 || q > i32::MAX as i64;
+                (q as i32 as u32, r as i32 as u32, overflow)
+            }
         } else {
             let divisor = divisor_u32 as u64;
             let dividend = if use_64 {
@@ -69,12 +84,10 @@ impl CpuCore {
             return 40;
         }
 
-        // Write results.
+        // Write results: remainder first, then quotient, so the quotient
+        // wins when Dr == Dq (the hardware write order).
+        self.set_d(dr, rem_u32);
         self.set_d(dq, quot_u32);
-        // Remainder is produced if Dr != Dq (DIVUL/DIVSL) or if 64-bit dividend form is used.
-        if use_64 || dr != dq {
-            self.set_d(dr, rem_u32);
-        }
 
         // Flags: Z/N from quotient, V=0, C=0. X unaffected.
         self.not_z_flag = quot_u32;
@@ -89,19 +102,40 @@ impl CpuCore {
         40
     }
 
+    /// Register write order for the 64-bit MUL result: the 68040/060 write
+    /// Dh before Dl, so Dl survives a Dh == Dl collision; the 020/030 write
+    /// in the reverse order.
+    fn mull_high_written_first(&self) -> bool {
+        matches!(
+            self.cpu_type,
+            crate::core::types::CpuType::M68EC040
+                | crate::core::types::CpuType::M68LC040
+                | crate::core::types::CpuType::M68040
+                | crate::core::types::CpuType::M68060
+        )
+    }
+
     /// MULU.L / MULS.L family.
     ///
     /// Opcode word: 0x4C00..0x4C3F (EA in low 6 bits)
-    /// Extension word (Musashi-style, as observed in fixtures):
+    /// Extension word:
     /// - bit 11 (0x0800): signed (MULS) when set, unsigned (MULU) when clear
     /// - bit 10 (0x0400): 64-bit result when set (high in Dh, low in Dl)
     /// - bits 14..12: low (and primary) destination register Dl
     /// - bits 2..0: high destination register Dh (only used when 0x0400 set)
     pub fn exec_mull<B: AddressBus>(&mut self, bus: &mut B, opcode: u16) -> i32 {
         let ext = self.read_imm_16(bus);
+        self.timing_ext.words.operand = ext;
 
         let signed = (ext & 0x0800) != 0;
         let wide = (ext & 0x0400) != 0;
+        // The 64-bit-result form was dropped from 68060 silicon (the 32-bit
+        // form stays native). The consumed extension word is harmless: the
+        // trap stacks the instruction address and the handler re-decodes.
+        if wide && self.trap_unimpl_060() {
+            return self
+                .take_exception(bus, crate::core::exceptions::vector::UNIMPLEMENTED_INTEGER);
+        }
         let dl = ((ext >> 12) & 7) as usize;
         let dh = (ext & 7) as usize;
 
@@ -123,11 +157,19 @@ impl CpuCore {
             let hi = (prod >> 32) as i32 as u32;
 
             if wide {
-                self.set_d(dl, lo);
-                self.set_d(dh, hi);
-                // Flags from low part; V/C cleared for wide result.
-                self.not_z_flag = lo;
-                self.n_flag = if (lo & 0x8000_0000) != 0 { 0x80 } else { 0 };
+                // The register write order flips per generation and decides
+                // which half survives when Dh == Dl: 020/030 write Dl then
+                // Dh, the 68040+ write Dh then Dl.
+                if self.mull_high_written_first() {
+                    self.set_d(dh, hi);
+                    self.set_d(dl, lo);
+                } else {
+                    self.set_d(dl, lo);
+                    self.set_d(dh, hi);
+                }
+                // Z/N reflect the full 64-bit product; V/C cleared.
+                self.not_z_flag = lo | hi;
+                self.n_flag = if (hi & 0x8000_0000) != 0 { 0x80 } else { 0 };
                 self.v_flag = 0;
                 self.c_flag = 0;
                 return 40;
@@ -151,10 +193,15 @@ impl CpuCore {
             let hi = (prod >> 32) as u32;
 
             if wide {
-                self.set_d(dl, lo);
-                self.set_d(dh, hi);
-                self.not_z_flag = lo;
-                self.n_flag = if (lo & 0x8000_0000) != 0 { 0x80 } else { 0 };
+                if self.mull_high_written_first() {
+                    self.set_d(dh, hi);
+                    self.set_d(dl, lo);
+                } else {
+                    self.set_d(dl, lo);
+                    self.set_d(dh, hi);
+                }
+                self.not_z_flag = lo | hi;
+                self.n_flag = if (hi & 0x8000_0000) != 0 { 0x80 } else { 0 };
                 self.v_flag = 0;
                 self.c_flag = 0;
                 return 40;

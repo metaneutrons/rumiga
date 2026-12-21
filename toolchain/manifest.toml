@@ -38,7 +38,7 @@ crates = ["m68k", "rumiga-core", "rumiga-platform"]
 
 [host]
 rust = "1.100.1"
-rust_msrv = "1.85.0"
+rust_msrv = "1.88.0"
 node = "24.20.0"
 pnpm = "12.3.4"
 
