@@ -6,7 +6,6 @@ use super::memory::AddressBus;
 /// Supported CPU types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u32)]
-#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub enum CpuType {
     Invalid = 0,
     #[default]

@@ -1,134 +1,145 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Fabian Schmieder
 
-//! Ownership is the pause barrier. There is no second execution flag to poll.
+//! Move the emulated state out of the execution loop. Host handles and scratch
+//! buffers stay with the suspended session and never enter a snapshot.
 
-use super::Emulator;
+use super::{Emulator, MachineState, StateError, TraceSink, playfield};
+use crate::replay::{InputRecorder, RecorderState};
+use alloc::{boxed::Box, vec::Vec};
 
-#[cfg(feature = "std")]
-pub use crate::state::{MAX_STATE_BYTES, StateError};
-
-/// A stopped machine. Only `resume` can return a runnable emulator.
-///
-/// `suspend` and `resume` also work in the portable profile. Persistence
-/// requires `std`. External host resources are never part of a state image.
-#[must_use = "resume the machine or save it before dropping it"]
-pub struct SuspendedMachine(Emulator);
+/// A stopped machine with its original session resources.
+#[must_use = "resume the machine or retain its state before dropping it"]
+pub struct SuspendedMachine {
+    state: MachineState,
+    trace_sink: Option<Box<dyn TraceSink + Send>>,
+    guest_reg_writes: Vec<(u16, u16)>,
+    copper_writes: Vec<playfield::PaletteWrite>,
+}
 
 impl Emulator {
-    /// Freeze between calls to the execution API, without advancing guest time.
-    /// Flushes a trace sink and retains it for in-memory resume.
+    /// Freeze between execution calls without advancing time or copying media.
     pub fn suspend(mut self) -> SuspendedMachine {
         self.flush_trace();
-        SuspendedMachine(self)
+        SuspendedMachine {
+            state: MachineState {
+                cpu: self.cpu,
+                memory: self.memory.into_state(),
+                chipset: self.chipset.into_state(),
+                events: self.events.into_state(),
+                copper: self.copper,
+                playfield: self.playfield,
+                blitter: self.blitter.into_state(),
+                floppy: self.floppy.into_state(),
+                audio: self.audio.into_state(),
+                sprites: self.sprites,
+                framebuffer: self.framebuffer,
+                frames_run: self.frames_run,
+                input_recorder: self.input_recorder.map(InputRecorder::into_state),
+                replay: self.replay.map(|(r, cursor)| (r.into_state(), cursor)),
+                trace_limit: self.trace_limit,
+                trace_count: self.trace_count,
+                frame_ready: self.frame_ready,
+                total_cycles: self.total_cycles,
+                first_video_scanline: self.first_video_scanline,
+                early_video_scanlines: self.early_video_scanlines,
+                last_video_scanline: self.last_video_scanline,
+                key_events: self.key_events,
+                mouse_dx: self.mouse_dx,
+                mouse_dy: self.mouse_dy,
+                mouse_left: self.mouse_left,
+                mouse_right: self.mouse_right,
+                mouse_x_counter: self.mouse_x_counter,
+                mouse_y_counter: self.mouse_y_counter,
+                keyboard_delay: self.keyboard_delay,
+            },
+            trace_sink: self.trace_sink,
+            guest_reg_writes: self.guest_reg_writes,
+            copper_writes: self.copper_writes,
+        }
+    }
+
+    /// Restore a detached machine without a reset or attached host resources.
+    ///
+    /// # Errors
+    /// Returns the first inconsistent subsystem.
+    pub fn restore(state: MachineState) -> Result<Self, StateError> {
+        SuspendedMachine::from_state(state).map(SuspendedMachine::resume)
     }
 }
 
 impl SuspendedMachine {
-    /// Continue at the exact boundary where execution stopped, without a reset.
+    /// Borrow the frozen machine without duplicating RAM or disk images.
+    #[must_use]
+    pub const fn state(&self) -> &MachineState {
+        &self.state
+    }
+
+    /// Take an independent copy including all mounted media.
+    #[must_use]
+    pub fn snapshot(&self) -> MachineState {
+        self.state.clone()
+    }
+
+    /// Transfer the state to the caller without copying it. Drops host resources.
+    #[must_use]
+    pub fn into_state(self) -> MachineState {
+        self.state
+    }
+
+    /// Validate a detached state and keep it paused.
+    ///
+    /// # Errors
+    /// Returns the first inconsistent subsystem.
+    pub fn from_state(state: MachineState) -> Result<Self, StateError> {
+        state.validate()?;
+        Ok(Self {
+            state,
+            trace_sink: None,
+            guest_reg_writes: Vec::new(),
+            copper_writes: Vec::new(),
+        })
+    }
+
+    /// Continue at the same boundary, keeping any attached trace sink.
     #[must_use]
     pub fn resume(self) -> Emulator {
-        self.0
-    }
-
-    /// Encode a self-contained snapshot, including private ROM and media bytes.
-    /// The machine stays suspended even if encoding fails.
-    ///
-    /// # Errors
-    /// Fails for inconsistent machine state or images outside the format limits.
-    #[cfg(feature = "std")]
-    pub fn to_bytes(&self) -> Result<alloc::vec::Vec<u8>, StateError> {
-        self.0.validate_state()?;
-        crate::state::encode(&self.0)
-    }
-
-    /// Rebuild a stopped machine from a trusted local snapshot.
-    ///
-    /// A checksum detects accidental damage. It does not authenticate the file.
-    /// Reattach host transports such as a trace sink after resuming.
-    ///
-    /// # Errors
-    /// Rejects unsupported versions, damaged data and inconsistent machine state.
-    #[cfg(feature = "std")]
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, StateError> {
-        let machine = crate::state::decode(bytes)?;
-        machine.validate_state()?;
-        Ok(Self(machine))
-    }
-}
-
-#[cfg(feature = "std")]
-impl Emulator {
-    fn validate_state(&self) -> Result<(), StateError> {
-        self.validate_video()?;
-        self.validate_input()?;
-        if !self
-            .memory
-            .matches_configuration(self.cpu.cpu_type, self.video_standard())
-        {
-            return Err(StateError::InvalidState("memory configuration"));
+        Emulator {
+            cpu: self.state.cpu,
+            memory: self.state.memory.into_memory(),
+            chipset: self.state.chipset.into_device(),
+            events: self.state.events.into_device(),
+            copper: self.state.copper,
+            playfield: self.state.playfield,
+            blitter: self.state.blitter.into_device(),
+            floppy: self.state.floppy.into_device(),
+            audio: self.state.audio.into_device(),
+            sprites: self.state.sprites,
+            framebuffer: self.state.framebuffer,
+            frames_run: self.state.frames_run,
+            input_recorder: self.state.input_recorder.map(RecorderState::into_device),
+            replay: self
+                .state
+                .replay
+                .map(|(r, cursor)| (r.into_device(), cursor)),
+            trace_limit: self.state.trace_limit,
+            trace_count: self.state.trace_count,
+            frame_ready: self.state.frame_ready,
+            total_cycles: self.state.total_cycles,
+            first_video_scanline: self.state.first_video_scanline,
+            early_video_scanlines: self.state.early_video_scanlines,
+            last_video_scanline: self.state.last_video_scanline,
+            key_events: self.state.key_events,
+            mouse_dx: self.state.mouse_dx,
+            mouse_dy: self.state.mouse_dy,
+            mouse_left: self.state.mouse_left,
+            mouse_right: self.state.mouse_right,
+            mouse_x_counter: self.state.mouse_x_counter,
+            mouse_y_counter: self.state.mouse_y_counter,
+            keyboard_delay: self.state.keyboard_delay,
+            trace_sink: self.trace_sink,
+            guest_reg_writes: self.guest_reg_writes,
+            copper_writes: self.copper_writes,
         }
-        if !self.floppy.valid_state() || !self.memory.ide.borrow().valid_state() {
-            return Err(StateError::InvalidState("disk controller"));
-        }
-        if !self.memory.a2065.borrow().valid_state() {
-            return Err(StateError::InvalidState("A2065"));
-        }
-        Ok(())
-    }
-
-    fn validate_video(&self) -> Result<(), StateError> {
-        if self.framebuffer.len() != super::FRAMEBUFFER_SIZE
-            || self.chipset.hpos > crate::chipset::HPOS_MAX
-            || self.chipset.vpos > self.video_standard().last_line()
-            || self.early_video_scanlines.len() > super::EARLY_VIDEO_SCANLINE_DUMP
-        {
-            return Err(StateError::InvalidState("video"));
-        }
-        Ok(())
-    }
-
-    fn validate_input(&self) -> Result<(), StateError> {
-        use crate::replay::InputRecording;
-        if let Some((recording, cursor)) = &self.replay {
-            if *cursor > recording.len()
-                || InputRecording::validate_order(recording.events()).is_err()
-            {
-                return Err(StateError::InvalidState("input replay"));
-            }
-        }
-        if let Some(recorder) = &self.input_recorder {
-            InputRecording::validate_order(recorder.events())
-                .map_err(|_| StateError::InvalidState("input recorder"))?;
-        }
-        Ok(())
-    }
-}
-
-/// Queue policy and capacity are machine constants. Only the variable state
-/// belongs in the image. Restore the original preallocation as well.
-#[cfg(feature = "std")]
-pub(super) mod keyboard {
-    use super::super::{KEY_EVENT_OVERFLOW, MAX_KEY_EVENTS};
-    use rumiga_platform::BoundedQueue;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
-
-    type Keyboard = BoundedQueue<(u8, bool)>;
-
-    pub fn serialize<S: Serializer>(keys: &Keyboard, out: S) -> Result<S::Ok, S::Error> {
-        let pending: alloc::vec::Vec<_> = keys.iter().copied().collect();
-        (pending, keys.high_water(), keys.dropped()).serialize(out)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Keyboard, D::Error> {
-        let (items, high_water, dropped) = Deserialize::deserialize(input)?;
-        Keyboard::from_snapshot(
-            MAX_KEY_EVENTS,
-            KEY_EVENT_OVERFLOW,
-            items,
-            high_water,
-            dropped,
-        )
-        .ok_or_else(|| D::Error::custom("inconsistent keyboard queue"))
     }
 }

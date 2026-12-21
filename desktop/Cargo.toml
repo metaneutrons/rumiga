@@ -11,24 +11,51 @@ keywords.workspace = true
 categories.workspace = true
 publish = false
 
+[[bin]]
+name = "rumiga-desktop"
+path = "src/main.rs"
+required-features = ["app"]
+
+[features]
+default = ["app"]
+app = [
+    "dep:axum",
+    "dep:fs2",
+    "dep:libslirp",
+    "dep:minifb",
+    "dep:mio",
+    "dep:png",
+    "dep:rumiga-api",
+    "dep:rumiga-platform-desktop",
+    "dep:rust-embed",
+    "dep:serde_json",
+    "dep:sha2",
+    "dep:tokio",
+]
+
 [dependencies]
-tempfile = { workspace = true }
-minifb = { workspace = true }
+crc32fast = { workspace = true }
 m68k = { workspace = true, features = ["std", "fpu"] }
-png = "0.18"
+rmp-serde = { workspace = true }
 rumiga-core = { workspace = true }
 rumiga-platform = { workspace = true }
-rumiga-platform-desktop = { workspace = true }
-rumiga-api = { workspace = true }
-sha2 = { workspace = true }
-axum = { version = "0.8", features = ["macros", "multipart", "json"] }
-tokio = { version = "1.55", features = ["full"] }
-rust-embed = "8.14"
 serde = { workspace = true, features = ["std"] }
-serde_json = { workspace = true }
-fs2 = "0.4.3"
-libslirp = { version = "4.3.2", default-features = false }
-mio = { version = "1.2.6", features = ["os-poll", "os-ext"] }
+serde_bytes = { workspace = true }
+tempfile = { workspace = true }
+
+# Only the interactive application needs the native window and network stack.
+axum = { version = "0.8", features = ["macros", "multipart", "json"], optional = true }
+fs2 = { version = "0.4.3", optional = true }
+libslirp = { version = "4.3.2", default-features = false, optional = true }
+minifb = { workspace = true, optional = true }
+mio = { version = "1.2.6", features = ["os-poll", "os-ext"], optional = true }
+png = { version = "0.18", optional = true }
+rumiga-api = { workspace = true, optional = true }
+rumiga-platform-desktop = { workspace = true, optional = true }
+rust-embed = { version = "8.14", optional = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+tokio = { version = "1.55", features = ["full"], optional = true }
 
 [lints]
 workspace = true

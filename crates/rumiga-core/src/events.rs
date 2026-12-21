@@ -54,22 +54,23 @@ pub enum EventType {
 
 /// A single event slot.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-struct EventSlot {
+pub struct EventSlot {
     /// Whether this event is pending.
-    active: bool,
+    pub active: bool,
     /// Absolute cycle at which this event fires.
-    trigger_cycle: u64,
+    pub trigger_cycle: u64,
 }
 
-/// Fixed-size cycle-accurate event scheduler.
-#[derive(Clone, Debug)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-pub struct EventScheduler {
-    /// Current cycle counter.
-    current_cycle: u64,
-    /// Event slots indexed by `EventType`.
-    slots: [EventSlot; EVENT_SLOTS],
+crate::state::device_state! {
+    SchedulerState;
+    /// Fixed-size cycle-accurate event scheduler.
+    #[derive(Clone, Debug)]
+    pub struct EventScheduler {
+        /// Current cycle counter.
+        current_cycle: u64,
+        /// Event slots indexed by `EventType`.
+        slots: [EventSlot; EVENT_SLOTS],
+    }
 }
 
 impl Default for EventScheduler {

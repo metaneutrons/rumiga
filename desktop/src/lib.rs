@@ -16,7 +16,9 @@
 //! # }
 //! ```
 
-use rumiga_core::emulator::{MAX_STATE_BYTES, SuspendedMachine};
+mod state;
+use rumiga_core::emulator::SuspendedMachine;
+pub use state::{MAX_STATE_BYTES, StateError, decode_state, encode_state};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -27,7 +29,7 @@ use std::path::Path;
 /// Returns an error on encoding or I/O failure. The caller retains the
 /// suspended machine. An existing image is replaced only after file sync.
 pub fn save_state(path: &Path, machine: &SuspendedMachine) -> io::Result<()> {
-    let image = machine.to_bytes().map_err(io::Error::other)?;
+    let image = encode_state(machine.state()).map_err(io::Error::other)?;
     atomic_write_file(path, &image)
 }
 
@@ -46,8 +48,7 @@ pub fn load_state(path: &Path) -> io::Result<SuspendedMachine> {
     }
     let mut image = Vec::new();
     file.take(MAX_STATE_BYTES + 1).read_to_end(&mut image)?;
-    SuspendedMachine::from_bytes(&image)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    decode_state(&image).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 /// Stage the complete file on the same filesystem as its destination.

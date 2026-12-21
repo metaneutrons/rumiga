@@ -58,7 +58,6 @@ pub const fn is_supported_floppy_speed_percent(percent: u16) -> bool {
 
 /// DMA state machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub enum DskDmaState {
     /// DMA is off.
     Off,
@@ -70,10 +69,8 @@ pub enum DskDmaState {
 
 /// State of a single floppy drive.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct DriveState {
     /// ADF image data (`None` = no disk inserted).
-    #[cfg_attr(feature = "std", serde(with = "serde_bytes"))]
     pub data: Option<Vec<u8>>,
     /// MFM-encoded track buffer (built on demand).
     pub mfm_track: Vec<u16>,
@@ -115,57 +112,58 @@ impl Default for DriveState {
     }
 }
 
-/// Floppy disk controller managing up to four drives.
-#[derive(Clone, Debug)]
-#[allow(clippy::struct_excessive_bools)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-pub struct FloppyController {
-    /// Drive states for DF0–DF3.
-    pub drives: [DriveState; 4],
-    /// Currently selected drives (bitmask from CIA-B PRB bits 3-6, active low).
-    pub selected: u8,
-    /// Current side (0 or 1), derived from CIA-B PRB bit 2.
-    pub side: u8,
-    /// Current step direction (0=inward, 1=outward/toward track 0).
-    pub direction: u8,
-    /// Previous step pulse state (for edge detection).
-    prev_step: bool,
-    /// Previous CIA-B PRB value (for edge detection).
-    prev_prb: u8,
-    /// DSKLEN register value.
-    pub dsklen: u16,
-    /// Previous DSKLEN value (for double-write detection).
-    prev_dsklen: u16,
-    /// DMA state.
-    pub dma_state: DskDmaState,
-    /// Whether sync word has been found (gates DMA transfer).
-    dma_enable: bool,
-    /// Remaining words to transfer.
-    pub dsk_length: u16,
-    /// DSKSYNC register value (sync word to match, default $4489).
-    pub dsksync: u16,
-    /// Shift register for sync word detection.
-    word: u16,
-    /// Bit offset within current word (0-15).
-    bit_offset: u8,
-    /// Pending DSKSYNC interrupt.
-    pub pending_sync_irq: bool,
-    /// Pending DSKBLK interrupt (DMA complete).
-    pub pending_blk_irq: bool,
-    /// Disk DMA pointer (DSKPT).
-    pub dskpt: u32,
-    /// DSKBYTR register value.
-    pub dskbytr_val: u16,
-    /// Floppy transfer speed percentage. `0` means turbo.
-    speed_percent: u16,
-    /// Fractional MFM word timing accumulator.
-    dma_word_accumulator: u32,
-    /// Written MFM word buffer collected during write DMA.
-    pub write_buffer: Vec<u16>,
+crate::state::device_state! {
+    FloppyState;
+    /// Floppy disk controller managing up to four drives.
+    #[derive(Clone, Debug)]
+    #[allow(clippy::struct_excessive_bools)]
+    pub struct FloppyController {
+        /// Drive states for DF0–DF3.
+        pub drives: [DriveState; 4],
+        /// Currently selected drives (bitmask from CIA-B PRB bits 3-6, active low).
+        pub selected: u8,
+        /// Current side (0 or 1), derived from CIA-B PRB bit 2.
+        pub side: u8,
+        /// Current step direction (0=inward, 1=outward/toward track 0).
+        pub direction: u8,
+        /// Previous step pulse state (for edge detection).
+        prev_step: bool,
+        /// Previous CIA-B PRB value (for edge detection).
+        prev_prb: u8,
+        /// DSKLEN register value.
+        pub dsklen: u16,
+        /// Previous DSKLEN value (for double-write detection).
+        prev_dsklen: u16,
+        /// DMA state.
+        pub dma_state: DskDmaState,
+        /// Whether sync word has been found (gates DMA transfer).
+        dma_enable: bool,
+        /// Remaining words to transfer.
+        pub dsk_length: u16,
+        /// DSKSYNC register value (sync word to match, default $4489).
+        pub dsksync: u16,
+        /// Shift register for sync word detection.
+        word: u16,
+        /// Bit offset within current word (0-15).
+        bit_offset: u8,
+        /// Pending DSKSYNC interrupt.
+        pub pending_sync_irq: bool,
+        /// Pending DSKBLK interrupt (DMA complete).
+        pub pending_blk_irq: bool,
+        /// Disk DMA pointer (DSKPT).
+        pub dskpt: u32,
+        /// DSKBYTR register value.
+        pub dskbytr_val: u16,
+        /// Floppy transfer speed percentage. `0` means turbo.
+        speed_percent: u16,
+        /// Fractional MFM word timing accumulator.
+        dma_word_accumulator: u32,
+        /// Written MFM word buffer collected during write DMA.
+        pub write_buffer: Vec<u16>,
+    }
 }
 
-impl FloppyController {
-    #[cfg(feature = "std")]
+impl FloppyState {
     pub(crate) fn valid_state(&self) -> bool {
         self.selected <= 0x0f
             && self.side <= 1
@@ -174,7 +172,9 @@ impl FloppyController {
             && is_supported_floppy_speed_percent(self.speed_percent)
             && self.drives.iter().all(|d| d.id_shift_count < 32)
     }
+}
 
+impl FloppyController {
     /// Create a new floppy controller with all drives empty.
     #[must_use]
     pub fn new() -> Self {

@@ -69,7 +69,6 @@ const IDE_DRVADDR_REG: usize = 0x0407;
 
 /// Memory configuration for a specific Amiga model.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct MemoryConfig {
     /// Chip RAM size in bytes (512KB, 1MB, or 2MB).
     pub chip_ram_size: u32,
@@ -153,25 +152,19 @@ const CUSTOM_REG_COUNT: usize = 256;
 
 /// The Amiga memory subsystem implementing m68k's `AddressBus` trait.
 #[allow(clippy::struct_excessive_bools)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct AmigaMemory {
     config: MemoryConfig,
     /// Amiga chip RAM buffer.
-    #[cfg_attr(feature = "std", serde(with = "serde_bytes"))]
     pub chip_ram: Vec<u8>,
     /// Optional slow RAM at $C00000.
-    #[cfg_attr(feature = "std", serde(with = "serde_bytes"))]
     pub slow_ram: Vec<u8>,
-    #[cfg_attr(feature = "std", serde(with = "serde_bytes"))]
     fast_ram: Vec<u8>,
-    #[cfg_attr(feature = "std", serde(with = "serde_bytes"))]
     rom: Vec<u8>,
     /// Legacy diagnostic for ROM mutation; ROM loading must leave Kickstart bytes intact.
     pub rom_drive_step_patch_applied: bool,
     /// When true, ROM is overlaid at address 0 (after reset, before first write to CIA).
     pub overlay: bool,
     /// Shadow copy of custom chip registers (256 words at offsets $000–$1FE).
-    #[cfg_attr(feature = "std", serde(with = "crate::state::fixed"))]
     pub custom_regs: [u16; CUSTOM_REG_COUNT],
     /// Log of register writes this scanline: (offset, value) pairs.
     reg_write_log: Vec<(u16, u16)>,
@@ -203,8 +196,93 @@ pub struct AmigaMemory {
     pub a2065: RefCell<A2065>,
 }
 
+/// Contents of the bus and attached devices, detached from their runtime cells.
+#[derive(Clone, Debug)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct MemoryState {
+    pub config: MemoryConfig,
+    pub chip_ram: Vec<u8>,
+    pub slow_ram: Vec<u8>,
+    pub fast_ram: Vec<u8>,
+    pub rom: Vec<u8>,
+    pub rom_drive_step_patch_applied: bool,
+    pub overlay: bool,
+    pub custom_regs: [u16; CUSTOM_REG_COUNT],
+    pub reg_write_log: Vec<(u16, u16)>,
+    pub cia_a_pra: u8,
+    pub cia_b_prb_dirty: bool,
+    pub disk_status: u8,
+    pub mouse_left: bool,
+    pub cia: CiaPair,
+    pub dskbytr: u16,
+    pub gayle_irq: u8,
+    pub gayle_intena: u8,
+    pub gayle_config: u8,
+    pub gayle_status: u8,
+    pub gayle_id_cnt: u8,
+    pub ide: AtaController,
+    pub a2065: crate::a2065::A2065State,
+}
+
 impl AmigaMemory {
-    #[cfg(feature = "std")]
+    pub(crate) fn into_state(self) -> MemoryState {
+        MemoryState {
+            config: self.config,
+            chip_ram: self.chip_ram,
+            slow_ram: self.slow_ram,
+            fast_ram: self.fast_ram,
+            rom: self.rom,
+            rom_drive_step_patch_applied: self.rom_drive_step_patch_applied,
+            overlay: self.overlay,
+            custom_regs: self.custom_regs,
+            reg_write_log: self.reg_write_log,
+            cia_a_pra: self.cia_a_pra,
+            cia_b_prb_dirty: self.cia_b_prb_dirty,
+            disk_status: self.disk_status,
+            mouse_left: self.mouse_left,
+            cia: self.cia.into_inner(),
+            dskbytr: self.dskbytr.into_inner(),
+            gayle_irq: self.gayle_irq,
+            gayle_intena: self.gayle_intena,
+            gayle_config: self.gayle_config,
+            gayle_status: self.gayle_status,
+            gayle_id_cnt: self.gayle_id_cnt.into_inner(),
+            ide: self.ide.into_inner(),
+            a2065: self.a2065.into_inner().into_state(),
+        }
+    }
+}
+
+impl MemoryState {
+    pub(crate) fn into_memory(self) -> AmigaMemory {
+        AmigaMemory {
+            config: self.config,
+            chip_ram: self.chip_ram,
+            slow_ram: self.slow_ram,
+            fast_ram: self.fast_ram,
+            rom: self.rom,
+            rom_drive_step_patch_applied: self.rom_drive_step_patch_applied,
+            overlay: self.overlay,
+            custom_regs: self.custom_regs,
+            reg_write_log: self.reg_write_log,
+            cia_a_pra: self.cia_a_pra,
+            cia_b_prb_dirty: self.cia_b_prb_dirty,
+            disk_status: self.disk_status,
+            mouse_left: self.mouse_left,
+            cia: self.cia.into(),
+            dskbytr: self.dskbytr.into(),
+            gayle_irq: self.gayle_irq,
+            gayle_intena: self.gayle_intena,
+            gayle_config: self.gayle_config,
+            gayle_status: self.gayle_status,
+            gayle_id_cnt: self.gayle_id_cnt.into(),
+            ide: self.ide.into(),
+            a2065: self.a2065.into_device().into(),
+        }
+    }
+}
+
+impl MemoryState {
     pub(crate) fn matches_configuration(
         &self,
         cpu: m68k::CpuType,
@@ -220,7 +298,9 @@ impl AmigaMemory {
             && config.cpu_type == cpu
             && config.video_standard == standard
     }
+}
 
+impl AmigaMemory {
     /// Create a new memory subsystem with the given configuration.
     ///
     /// ROM data must be loaded separately via [`Self::load_rom`].

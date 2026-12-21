@@ -4,10 +4,8 @@
 //! Compare restoration to the same uninterrupted machine, including state
 //! outside the deterministic regression digests.
 
-#![cfg(feature = "std")]
-
 use m68k::AddressBus;
-use rumiga_core::emulator::{Emulator, StateError, SuspendedMachine};
+use rumiga_core::emulator::{Emulator, StateError};
 use rumiga_core::events::EventType;
 use rumiga_core::memory::MemoryConfig;
 use rumiga_core::network::MacAddress;
@@ -32,13 +30,49 @@ fn running_machine() -> Emulator {
 
 fn restore(machine: Emulator) -> (Emulator, Emulator) {
     let stopped = machine.suspend();
-    let image = stopped.to_bytes().unwrap();
-    let restored = SuspendedMachine::from_bytes(&image).unwrap();
-    assert!(
-        image == restored.to_bytes().unwrap(),
-        "non-canonical round trip"
-    );
-    (stopped.resume(), restored.resume())
+    let restored = Emulator::restore(stopped.snapshot()).unwrap();
+    (stopped.resume(), restored)
+}
+
+fn assert_same_observations(first: &Emulator, second: &Emulator) {
+    assert_eq!(first.state_digest(), second.state_digest());
+    assert_eq!(first.media_digest(), second.media_digest());
+    assert_eq!(first.framebuffer(), second.framebuffer());
+}
+
+#[test]
+fn owning_a_snapshot_transfers_memory_and_copying_it_is_independent() {
+    let machine = running_machine();
+    let ptr = machine.memory.chip_ram.as_ptr();
+    let paused = machine.suspend();
+    assert_eq!(paused.state().memory.chip_ram.as_ptr(), ptr);
+    let mut copy = paused.snapshot();
+    copy.memory.chip_ram[7] = 42;
+    assert_eq!(paused.state().memory.chip_ram[7], 0);
+    let restored = Emulator::restore(paused.into_state()).unwrap();
+    assert_eq!(restored.memory.chip_ram.as_ptr(), ptr);
+    assert_eq!(Emulator::restore(copy).unwrap().memory.chip_ram[7], 42);
+}
+
+#[test]
+fn invalid_device_state_is_rejected_before_execution() {
+    let paused = running_machine().suspend();
+    let mut state = paused.snapshot();
+    state.memory.chip_ram.pop();
+    assert!(matches!(
+        Emulator::restore(state),
+        Err(StateError("memory configuration"))
+    ));
+    let mut state = paused.snapshot();
+    state.floppy.drives[2].id_shift_count = 32;
+    assert!(matches!(
+        Emulator::restore(state),
+        Err(StateError("disk controller"))
+    ));
+    let mut state = paused.snapshot();
+    state.memory.a2065.ram.clear();
+    assert!(matches!(Emulator::restore(state), Err(StateError("A2065"))));
+    assert_eq!(paused.resume().cpu.pc, 0x1000);
 }
 
 #[test]
@@ -78,7 +112,7 @@ fn instruction_boundary_preserves_pending_writes_and_device_state() {
         m.run_scanline();
         assert_eq!(m.chipset.color[0], 0x0abc);
     }
-    assert!(original.suspend().to_bytes().unwrap() == copy.suspend().to_bytes().unwrap());
+    assert_same_observations(&original, &copy);
 }
 
 #[test]
@@ -111,7 +145,7 @@ fn input_replay_and_recording_continue_with_queue_history() {
         original.finish_input_recording(),
         copy.finish_input_recording()
     );
-    assert!(original.suspend().to_bytes().unwrap() == copy.suspend().to_bytes().unwrap());
+    assert_same_observations(&original, &copy);
 }
 
 #[test]
@@ -155,36 +189,5 @@ fn partial_ide_sector_and_floppy_dma_resume_without_original_files() {
     let (_, committed) = restore(copy);
     assert!(committed.hdf_dirty());
     assert_eq!(committed.extract_hdf(), original.extract_hdf());
-    assert!(original.suspend().to_bytes().unwrap() == committed.suspend().to_bytes().unwrap());
-}
-
-#[test]
-fn corrupted_or_incompatible_images_leave_the_original_resumable() {
-    let stopped = running_machine().suspend();
-    let mut image = stopped.to_bytes().unwrap();
-    for size in [0, 7, 8, 9, 10, 13, 14, 17, image.len() - 1] {
-        assert!(SuspendedMachine::from_bytes(&image[..size]).is_err());
-    }
-    image.push(0);
-    assert!(matches!(
-        SuspendedMachine::from_bytes(&image),
-        Err(StateError::Damaged)
-    ));
-    image.pop();
-    image[99] ^= 0x80;
-    assert!(matches!(
-        SuspendedMachine::from_bytes(&image),
-        Err(StateError::Damaged)
-    ));
-    image[8] = 2;
-    assert!(matches!(
-        SuspendedMachine::from_bytes(&image),
-        Err(StateError::UnsupportedVersion(2))
-    ));
-    image[0] = 0;
-    assert!(matches!(
-        SuspendedMachine::from_bytes(&image),
-        Err(StateError::InvalidHeader)
-    ));
-    assert_eq!(stopped.resume().cpu.pc, 0x1000);
+    assert_same_observations(&original, &committed);
 }

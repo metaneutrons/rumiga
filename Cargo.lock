@@ -1383,10 +1383,6 @@ dependencies = [
 [[package]]
 name = "m68k"
 version = "0.1.5"
-dependencies = [
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "matchit"
@@ -1853,13 +1849,9 @@ dependencies = [
 name = "rumiga-core"
 version = "0.1.0"
 dependencies = [
- "crc32fast",
  "m68000",
  "m68k",
- "rmp-serde",
  "rumiga-platform",
- "serde",
- "serde_bytes",
  "stats_alloc",
 ]
 
@@ -1868,18 +1860,21 @@ name = "rumiga-desktop"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "crc32fast",
  "fs2",
  "libslirp",
  "m68k",
  "minifb",
  "mio",
  "png",
+ "rmp-serde",
  "rumiga-api",
  "rumiga-core",
  "rumiga-platform",
  "rumiga-platform-desktop",
  "rust-embed",
  "serde",
+ "serde_bytes",
  "serde_json",
  "sha2",
  "tempfile",

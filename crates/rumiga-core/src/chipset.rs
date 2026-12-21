@@ -15,24 +15,26 @@ const PALETTE_SIZE: usize = 32;
 /// Maximum horizontal position (color clocks per line, 0-indexed).
 pub(crate) const HPOS_MAX: u16 = crate::events::LINE_CLOCKS - 1;
 
-/// Custom chip register state.
-#[derive(Clone, Debug)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-pub struct CustomChipState {
-    /// DMA control register (active value, without set/clear bit).
-    pub dmacon: u16,
-    /// Interrupt enable register (active value, without set/clear bit).
-    pub intena: u16,
-    /// Interrupt request register (active value, without set/clear bit).
-    pub intreq: u16,
-    /// Vertical beam position (0–311 PAL, 0–261 NTSC).
-    pub vpos: u16,
-    /// Horizontal beam position (0–226 color clocks).
-    pub hpos: u16,
-    /// Color palette registers.
-    pub color: [u16; PALETTE_SIZE],
-    /// Video standard that fixes the beam geometry.
-    video_standard: VideoStandard,
+crate::state::device_state! {
+    ChipsetState;
+    /// Custom chip register state.
+    #[derive(Clone, Debug)]
+    pub struct CustomChipState {
+        /// DMA control register (active value, without set/clear bit).
+        pub dmacon: u16,
+        /// Interrupt enable register (active value, without set/clear bit).
+        pub intena: u16,
+        /// Interrupt request register (active value, without set/clear bit).
+        pub intreq: u16,
+        /// Vertical beam position (0–311 PAL, 0–261 NTSC).
+        pub vpos: u16,
+        /// Horizontal beam position (0–226 color clocks).
+        pub hpos: u16,
+        /// Color palette registers.
+        pub color: [u16; PALETTE_SIZE],
+        /// Video standard that fixes the beam geometry.
+        video_standard: VideoStandard,
+    }
 }
 
 impl Default for CustomChipState {

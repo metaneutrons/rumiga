@@ -42,17 +42,6 @@ default = ["std", "fpu"]
 std = []
 no_std = []
 fpu = []
-state = ["dep:serde"]
-
-[dependencies]
-serde = { workspace = true, optional = true }
-
-[dev-dependencies.serde]
-workspace = true
-features = ["derive"]
-
-[dev-dependencies.serde_json]
-workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"

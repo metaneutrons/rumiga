@@ -36,7 +36,6 @@ use crate::playfield;
 /// code observes it through `VPOSR` and `BEAMCON0` and adapts its display
 /// window, which is why both registers must report the selected standard.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub enum VideoStandard {
     /// 312 lines at 3 546 895 Hz, 50.08 frames per second.
     #[default]

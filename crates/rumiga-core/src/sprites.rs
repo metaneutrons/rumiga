@@ -21,7 +21,6 @@ pub const SPRITE_WIDTH: u32 = 16;
 
 /// State of a single hardware sprite.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct SpriteState {
     /// Sprite data pointer (`SPRxPT`).
     pub pt: u32,
@@ -67,7 +66,6 @@ impl Default for SpriteState {
 
 /// Sprite rendering engine managing all 8 hardware sprites.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct SpriteEngine {
     /// Per-sprite state.
     pub sprites: [SpriteState; NUM_SPRITES],

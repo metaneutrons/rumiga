@@ -205,12 +205,8 @@ fn suspend_flushes_without_stepping_and_resume_keeps_the_sink() {
     machine.step_instruction();
     let paused = machine.suspend();
     assert_eq!(sink.flushes(), 1);
-    #[cfg(feature = "std")]
     {
-        let image = paused.to_bytes().unwrap();
-        let mut copy = rumiga_core::emulator::SuspendedMachine::from_bytes(&image)
-            .unwrap()
-            .resume();
+        let mut copy = Emulator::restore(paused.snapshot()).unwrap();
         copy.step_instruction();
         assert_eq!(copy.trace_count(), 1);
         assert_eq!(sink.records().len(), 1);

@@ -24,54 +24,56 @@ const USE_D: u16 = 1 << 8;
 /// Maximum width value (width field of 0 means 64 words).
 const MAX_WIDTH: u16 = 64;
 
-/// Blitter state holding all registers and status flags.
-#[derive(Clone, Debug)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-pub struct BlitterState {
-    /// Control register 0: ASH\[15:12\], use flags\[11:8\], minterm\[7:0\].
-    pub bltcon0: u16,
-    /// Control register 1: BSH\[15:12\], EFE/IFE/FCI/DESC/LINE.
-    pub bltcon1: u16,
-    /// First word mask for channel A.
-    pub bltafwm: u16,
-    /// Last word mask for channel A.
-    pub bltalwm: u16,
-    /// Channel A pointer.
-    pub bltapt: u32,
-    /// Channel B pointer.
-    pub bltbpt: u32,
-    /// Channel C pointer.
-    pub bltcpt: u32,
-    /// Channel D pointer.
-    pub bltdpt: u32,
-    /// Channel A modulo.
-    pub bltamod: i16,
-    /// Channel B modulo.
-    pub bltbmod: i16,
-    /// Channel C modulo.
-    pub bltcmod: i16,
-    /// Channel D modulo.
-    pub bltdmod: i16,
-    /// Size register (height\[15:6\], width\[5:0\] in words). Writing starts blit.
-    pub bltsize: u16,
-    /// Active blit height in rows after legacy or ECS/AGA size decoding.
-    pub vblitsize: u32,
-    /// Active blit width in words after legacy or ECS/AGA size decoding.
-    pub hblitsize: u32,
-    /// Channel A data register.
-    pub bltadat: u16,
-    /// Channel B data register.
-    pub bltbdat: u16,
-    /// Channel C data register.
-    pub bltcdat: u16,
-    /// Previous raw B word for the blitter shift pipeline.
-    bltbold: u16,
-    /// Held/shifted B value used when channel B DMA is disabled.
-    bltbhold: u16,
-    /// Blitter busy flag.
-    pub busy: bool,
-    /// Blit complete flag (for interrupt generation).
-    pub done: bool,
+crate::state::device_state! {
+    BlitterSnapshot;
+    /// Blitter state holding all registers and status flags.
+    #[derive(Clone, Debug)]
+    pub struct BlitterState {
+        /// Control register 0: ASH\[15:12\], use flags\[11:8\], minterm\[7:0\].
+        pub bltcon0: u16,
+        /// Control register 1: BSH\[15:12\], EFE/IFE/FCI/DESC/LINE.
+        pub bltcon1: u16,
+        /// First word mask for channel A.
+        pub bltafwm: u16,
+        /// Last word mask for channel A.
+        pub bltalwm: u16,
+        /// Channel A pointer.
+        pub bltapt: u32,
+        /// Channel B pointer.
+        pub bltbpt: u32,
+        /// Channel C pointer.
+        pub bltcpt: u32,
+        /// Channel D pointer.
+        pub bltdpt: u32,
+        /// Channel A modulo.
+        pub bltamod: i16,
+        /// Channel B modulo.
+        pub bltbmod: i16,
+        /// Channel C modulo.
+        pub bltcmod: i16,
+        /// Channel D modulo.
+        pub bltdmod: i16,
+        /// Size register (height\[15:6\], width\[5:0\] in words). Writing starts blit.
+        pub bltsize: u16,
+        /// Active blit height in rows after legacy or ECS/AGA size decoding.
+        pub vblitsize: u32,
+        /// Active blit width in words after legacy or ECS/AGA size decoding.
+        pub hblitsize: u32,
+        /// Channel A data register.
+        pub bltadat: u16,
+        /// Channel B data register.
+        pub bltbdat: u16,
+        /// Channel C data register.
+        pub bltcdat: u16,
+        /// Previous raw B word for the blitter shift pipeline.
+        bltbold: u16,
+        /// Held/shifted B value used when channel B DMA is disabled.
+        bltbhold: u16,
+        /// Blitter busy flag.
+        pub busy: bool,
+        /// Blit complete flag (for interrupt generation).
+        pub done: bool,
+    }
 }
 
 impl Default for BlitterState {

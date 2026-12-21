@@ -24,7 +24,6 @@ pub const OUTPUT_SAMPLE_RATE: u32 = 44_100;
 
 /// Per-channel stereo mix configuration.
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct ChannelMix {
     /// Left channel percentage (0–100).
     pub left_pct: u8,
@@ -34,7 +33,6 @@ pub struct ChannelMix {
 
 /// State of a single Paula audio channel.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct AudioChannel {
     /// Sample pointer (`AUDxLC`).
     pub ptr: u32,
@@ -81,24 +79,26 @@ impl Default for AudioChannel {
     }
 }
 
-/// Paula audio state for all four channels.
-#[derive(Clone, Debug)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-pub struct AudioState {
-    /// The four audio channels.
-    pub channels: [AudioChannel; NUM_CHANNELS],
-    /// Per-channel stereo mix configuration.
-    pub channel_mix: [ChannelMix; NUM_CHANNELS],
-    /// Fractional accumulator for sample generation (clock ticks carried over).
-    frac_accum: u32,
-    /// Left filter state for digital low-pass filtering.
-    pub filter_state_l: f32,
-    /// Right filter state for digital low-pass filtering.
-    pub filter_state_r: f32,
-    /// Whether the low-pass audio filter (LED filter) is active.
-    pub filter_active: bool,
-    /// Whether the IIR filter state has been initialized with the first sample.
-    pub filter_initialized: bool,
+crate::state::device_state! {
+    AudioSnapshot;
+    /// Paula audio state for all four channels.
+    #[derive(Clone, Debug)]
+    pub struct AudioState {
+        /// The four audio channels.
+        pub channels: [AudioChannel; NUM_CHANNELS],
+        /// Per-channel stereo mix configuration.
+        pub channel_mix: [ChannelMix; NUM_CHANNELS],
+        /// Fractional accumulator for sample generation (clock ticks carried over).
+        frac_accum: u32,
+        /// Left filter state for digital low-pass filtering.
+        pub filter_state_l: f32,
+        /// Right filter state for digital low-pass filtering.
+        pub filter_state_r: f32,
+        /// Whether the low-pass audio filter (LED filter) is active.
+        pub filter_active: bool,
+        /// Whether the IIR filter state has been initialized with the first sample.
+        pub filter_initialized: bool,
+    }
 }
 
 impl AudioState {

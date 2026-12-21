@@ -1,165 +1,161 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Fabian Schmieder
 
-//! Rumiga state v1. Field order, enum variants and array dimensions are wire
-//! format. Bump VERSION for incompatible changes. No host paths or handles.
+//! Owned machine data shared by both runtime profiles. No host handles,
+//! scratch space or assumptions about how a host keeps the data.
 
-use crate::emulator::Emulator;
 use alloc::vec::Vec;
 use core::fmt;
+use m68k::CpuCore;
+use rumiga_platform::BoundedQueue;
 
-const MAGIC: &[u8; 8] = b"RUMIGAST";
-const VERSION: u16 = 1;
-const LENGTH_OFFSET: usize = MAGIC.len() + size_of::<u16>();
-const HEADER: usize = LENGTH_OFFSET + size_of::<u32>();
-const CRC_SIZE: usize = size_of::<u32>();
+use crate::{
+    audio::AudioSnapshot,
+    blitter::BlitterSnapshot,
+    chipset::ChipsetState,
+    copper::CopperState,
+    emulator::{self, VideoScanlineSnapshot},
+    events::SchedulerState,
+    floppy::FloppyState,
+    memory::MemoryState,
+    playfield::PlayfieldState,
+    replay::{InputRecording, RecorderState, RecordingState},
+    sprites::SpriteEngine,
+};
 
-/// Largest possible v1 file, including the header and checksum.
-pub const MAX_STATE_BYTES: u64 = u32::MAX as u64 + (HEADER + CRC_SIZE) as u64;
+// Private device latches must be accessible on detached data only. Declare
+// the fields once so a new latch participates in both directions automatically.
+macro_rules! device_state {
+    ($snapshot:ident; $(#[$attr:meta])* pub struct $device:ident {
+        $($(#[$doc:meta])* $vis:vis $field:ident: $ty:ty,)*
+    }) => {
+        $(#[$attr])*
+        pub struct $device {
+            $($(#[$doc])* $vis $field: $ty,)*
+        }
 
-/// Failure to save or load a complete machine.
-#[derive(Debug, PartialEq, Eq)]
-pub enum StateError {
-    /// The file does not start with the Rumiga state signature.
-    InvalidHeader,
-    /// This build cannot read the supplied version.
-    UnsupportedVersion(u16),
-    /// The image is truncated, overlong or has a bad checksum.
-    Damaged,
-    /// The binary payload could not be encoded or decoded.
-    InvalidPayload,
-    /// The named subsystem has inconsistent state.
-    InvalidState(&'static str),
-    /// The payload exceeds the 32-bit length field.
-    TooLarge,
+        #[doc = concat!("Detached state of [`", stringify!($device), "`].")]
+        #[derive(Clone, Debug)]
+        #[allow(clippy::struct_excessive_bools)]
+        pub struct $snapshot {
+            $($(#[$doc])* pub $field: $ty,)*
+        }
+
+        impl $device {
+            pub(crate) fn into_state(self) -> $snapshot {
+                $snapshot { $($field: self.$field,)* }
+            }
+        }
+
+        impl $snapshot {
+            pub(crate) fn into_device(self) -> $device {
+                $device { $($field: self.$field,)* }
+            }
+        }
+    };
 }
+
+pub(crate) use device_state;
+
+/// Complete emulated state at an execution boundary. Fields are editable on
+/// this detached copy. [`emulator::Emulator::restore`] checks it before use.
+#[derive(Clone, Debug)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct MachineState {
+    pub cpu: CpuCore,
+    pub memory: MemoryState,
+    pub chipset: ChipsetState,
+    pub events: SchedulerState,
+    pub copper: CopperState,
+    pub playfield: PlayfieldState,
+    pub blitter: BlitterSnapshot,
+    pub floppy: FloppyState,
+    pub audio: AudioSnapshot,
+    pub sprites: SpriteEngine,
+    pub framebuffer: Vec<u16>,
+    pub frames_run: u64,
+    pub input_recorder: Option<RecorderState>,
+    pub replay: Option<(RecordingState, usize)>,
+    pub trace_limit: Option<u64>,
+    pub trace_count: u64,
+    pub frame_ready: bool,
+    pub total_cycles: u64,
+    pub first_video_scanline: Option<VideoScanlineSnapshot>,
+    pub early_video_scanlines: Vec<VideoScanlineSnapshot>,
+    pub last_video_scanline: Option<VideoScanlineSnapshot>,
+    pub key_events: BoundedQueue<(u8, bool)>,
+    pub mouse_dx: i16,
+    pub mouse_dy: i16,
+    pub mouse_left: bool,
+    pub mouse_right: bool,
+    pub mouse_x_counter: u8,
+    pub mouse_y_counter: u8,
+    pub keyboard_delay: u8,
+}
+
+/// A subsystem rejected its proposed state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StateError(pub &'static str);
 
 impl fmt::Display for StateError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidHeader => out.write_str("missing Rumiga state signature"),
-            Self::UnsupportedVersion(version) => write!(out, "unsupported state version {version}"),
-            Self::Damaged => out.write_str("state length or checksum mismatch"),
-            Self::InvalidPayload => out.write_str("invalid machine state payload"),
-            Self::InvalidState(device) => write!(out, "inconsistent {device} state"),
-            Self::TooLarge => out.write_str("machine state exceeds the v1 length limit"),
-        }
+        write!(out, "inconsistent {} state", self.0)
     }
 }
 
 impl core::error::Error for StateError {}
 
-pub fn encode(machine: &Emulator) -> Result<Vec<u8>, StateError> {
-    let mut image = Vec::new();
-    image.extend_from_slice(MAGIC);
-    image.extend_from_slice(&VERSION.to_le_bytes());
-    image.resize(HEADER, 0);
-    Emulator::serialize(machine, &mut rmp_serde::Serializer::new(&mut image))
-        .map_err(|_| StateError::InvalidPayload)?;
-    let len = u32::try_from(image.len() - HEADER).map_err(|_| StateError::TooLarge)?;
-    image[LENGTH_OFFSET..HEADER].copy_from_slice(&len.to_le_bytes());
-    image.extend_from_slice(&crc32fast::hash(&image).to_le_bytes());
-    Ok(image)
-}
-
-pub fn decode(bytes: &[u8]) -> Result<Emulator, StateError> {
-    let body = bytes.strip_prefix(MAGIC).ok_or(StateError::InvalidHeader)?;
-    let (version, rest) = body.split_first_chunk::<2>().ok_or(StateError::Damaged)?;
-    let version = u16::from_le_bytes(*version);
-    if version != VERSION {
-        return Err(StateError::UnsupportedVersion(version));
-    }
-    let (len, rest) = rest.split_first_chunk::<4>().ok_or(StateError::Damaged)?;
-    let (mut payload, crc) = rest
-        .split_last_chunk::<CRC_SIZE>()
-        .ok_or(StateError::Damaged)?;
-    if payload.len() != u32::from_le_bytes(*len) as usize
-        || crc32fast::hash(&bytes[..bytes.len() - CRC_SIZE]) != u32::from_le_bytes(*crc)
-    {
-        return Err(StateError::Damaged);
-    }
-    let machine = Emulator::deserialize(&mut rmp_serde::Deserializer::new(&mut payload))
-        .map_err(|_| StateError::InvalidPayload)?;
-    if !payload.is_empty() {
-        return Err(StateError::InvalidPayload);
-    }
-    Ok(machine)
-}
-
-// Serde's built-in array implementations stop at length 32.
-pub mod fixed {
-    use alloc::vec::Vec;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
-
-    pub fn serialize<S: Serializer, T: Serialize, const N: usize>(
-        items: &[T; N],
-        out: S,
-    ) -> Result<S::Ok, S::Error> {
-        items.as_slice().serialize(out)
+impl MachineState {
+    /// Check device invariants without running the CPU or changing memory.
+    ///
+    /// # Errors
+    /// Returns the first inconsistent subsystem.
+    pub fn validate(&self) -> Result<(), StateError> {
+        self.validate_video()?;
+        self.validate_input()?;
+        if !self
+            .memory
+            .matches_configuration(self.cpu.cpu_type, self.chipset.video_standard)
+        {
+            return Err(StateError("memory configuration"));
+        }
+        if !self.floppy.valid_state() || !self.memory.ide.valid_state() {
+            return Err(StateError("disk controller"));
+        }
+        if !self.memory.a2065.valid_state() {
+            return Err(StateError("A2065"));
+        }
+        Ok(())
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>, const N: usize>(
-        input: D,
-    ) -> Result<[T; N], D::Error> {
-        Vec::<T>::deserialize(input)?
-            .try_into()
-            .map_err(|_| D::Error::custom("wrong array length"))
-    }
-}
-
-pub mod planes {
-    use crate::{emulator::VIDEO_SCANLINE_WORD_DUMP, playfield::MAX_PLANES};
-    use serde::{Deserializer, Serialize, Serializer};
-
-    type Words = [[u16; VIDEO_SCANLINE_WORD_DUMP]; MAX_PLANES];
-
-    pub fn serialize<S: Serializer>(words: &Words, out: S) -> Result<S::Ok, S::Error> {
-        words.as_flattened().serialize(out)
+    fn validate_video(&self) -> Result<(), StateError> {
+        if self.framebuffer.len() != emulator::FRAMEBUFFER_SIZE
+            || self.chipset.hpos > crate::chipset::HPOS_MAX
+            || self.chipset.vpos > self.chipset.video_standard.last_line()
+            || self.early_video_scanlines.len() > emulator::EARLY_VIDEO_SCANLINE_DUMP
+        {
+            return Err(StateError("video"));
+        }
+        Ok(())
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Words, D::Error> {
-        let flat: [u16; VIDEO_SCANLINE_WORD_DUMP * MAX_PLANES] = super::fixed::deserialize(input)?;
-        let mut words = [[0; VIDEO_SCANLINE_WORD_DUMP]; MAX_PLANES];
-        words.as_flattened_mut().copy_from_slice(&flat);
-        Ok(words)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{emulator::SuspendedMachine, memory::MemoryConfig};
-
-    #[test]
-    fn v1_stock_image_has_a_stable_wire_layout() {
-        let image = Emulator::new(MemoryConfig::a500())
-            .suspend()
-            .to_bytes()
-            .unwrap();
-        let (body, crc) = image.split_last_chunk::<4>().unwrap();
-        assert_eq!(&body[..10], b"RUMIGAST\x01\x00");
-        assert_eq!(u32::from_le_bytes(*crc), 3_056_012_059);
-    }
-
-    #[test]
-    fn a_valid_checksum_does_not_replace_device_validation() {
-        let mut machine = Emulator::new(MemoryConfig::a500());
-        machine.memory.chip_ram.pop();
-        let malformed = encode(&machine).unwrap();
-        assert!(matches!(
-            SuspendedMachine::from_bytes(&malformed),
-            Err(StateError::InvalidState("memory configuration"))
-        ));
-    }
-
-    #[test]
-    fn the_payload_must_contain_exactly_one_machine() {
-        let mut image = encode(&Emulator::new(MemoryConfig::a500())).unwrap();
-        image.truncate(image.len() - CRC_SIZE);
-        image.push(0xc0);
-        let len = u32::try_from(image.len() - HEADER).unwrap();
-        image[LENGTH_OFFSET..HEADER].copy_from_slice(&len.to_le_bytes());
-        image.extend_from_slice(&crc32fast::hash(&image).to_le_bytes());
-        assert_eq!(decode(&image).err(), Some(StateError::InvalidPayload));
+    fn validate_input(&self) -> Result<(), StateError> {
+        if self.key_events.capacity() != emulator::MAX_KEY_EVENTS
+            || self.key_events.policy() != emulator::KEY_EVENT_OVERFLOW
+        {
+            return Err(StateError("keyboard queue"));
+        }
+        if let Some((recording, cursor)) = &self.replay {
+            if *cursor > recording.events.len()
+                || InputRecording::validate_order(&recording.events).is_err()
+            {
+                return Err(StateError("input replay"));
+            }
+        }
+        if let Some(recorder) = &self.input_recorder {
+            InputRecording::validate_order(&recorder.events)
+                .map_err(|_| StateError("input recorder"))?;
+        }
+        Ok(())
     }
 }
