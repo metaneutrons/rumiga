@@ -1,0 +1,21 @@
+[package]
+name = "build-time"
+version = "0.1.3+rumiga.1"
+description = "Host-side UTC timestamps for the ESP-IDF application descriptor"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version = "1.88.0"
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish = false
+
+[lib]
+proc-macro = true
+
+[dependencies]
+time = { workspace = true, features = ["formatting", "macros"] }
+
+[lints]
+workspace = true

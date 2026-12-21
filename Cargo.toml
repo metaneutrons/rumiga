@@ -3,6 +3,7 @@ resolver = "3"
 # The desktop, web integration and ESP firmware remain available explicitly.
 default-members = ["crates/rumiga-core", "crates/m68k", "crates/m68000", "crates/rumiga-platform"]
 members = [
+    "crates/esp-build-time",
     "crates/rumiga-core",
     "crates/rumiga-platform",
     "crates/rumiga-platform-desktop",
@@ -56,4 +57,9 @@ rumiga-platform-esp = { path = "crates/rumiga-platform-esp" }
 serde = { version = "=1.0.230", default-features = false, features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = "=0.11.3"
+time = "=0.3.55"
 toml = "=1.2.3"
+
+[patch.crates-io]
+# esp-idf-sys 0.39 uses only the UTC date and time macros. See TOOLCHAIN.md.
+build-time = { path = "crates/esp-build-time" }

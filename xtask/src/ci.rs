@@ -452,6 +452,12 @@ fn run_host_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
         &["fmt", "--all", "--", "--check"],
         "Rust formatting",
     )?;
+    run_cargo(
+        root,
+        manifest,
+        &["test", "--locked", "-p", "build-time"],
+        "ESP descriptor timestamp macro tests",
+    )?;
     verify_m68k_feature_model(root, manifest)?;
     verify_core_feature_model(root, manifest)?;
     run_cargo(
