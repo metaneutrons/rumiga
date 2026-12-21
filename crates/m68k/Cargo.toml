@@ -51,3 +51,6 @@ features = ["derive"]
 
 [dev-dependencies.serde_json]
 workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"

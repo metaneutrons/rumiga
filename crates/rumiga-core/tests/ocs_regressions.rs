@@ -149,3 +149,29 @@ fn vblank_leaves_guest_ram_and_copper_pointer_alone() {
     assert_eq!(emu.memory.chip_ram(), original_chip);
     assert_eq!(emu.memory.slow_ram_bytes(), original_slow);
 }
+
+#[test]
+fn scanline_modulos_alternate_only_across_enabled_planes() {
+    let pointers = |odd, even| {
+        let mut emu = machine(
+            &[
+                (custom::DIWSTRT, 0x2c81),
+                (custom::DIWSTOP, 0x2cc1),
+                (custom::BPLCON0, 0x3200),
+                (custom::BPL1MOD, odd),
+                (custom::BPL2MOD, even),
+                (custom::DMACON, 0x8300),
+            ],
+            &[],
+        );
+        for _ in 0..44 {
+            emu.run_scanline();
+        }
+        emu.playfield.bplpt
+    };
+    let mut expected = pointers(0, 0);
+    expected[0] = expected[0].wrapping_add(2);
+    expected[1] = expected[1].wrapping_sub(4);
+    expected[2] = expected[2].wrapping_add(2);
+    assert_eq!(pointers(2, 0xfffc), expected);
+}

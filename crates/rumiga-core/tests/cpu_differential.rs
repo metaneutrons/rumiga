@@ -262,3 +262,21 @@ fn arithmetic_bit_operations_and_flags_match_reference() {
     assert_eq!(machine.cpu.dar[0], 5);
     assert_eq!(machine.cpu.get_sr() & 0x0f, 0);
 }
+
+#[test]
+fn movem_preserves_sparse_register_order_and_sign_extends_words() {
+    let machine = compare_ram_program(&[
+        0x70ff, // MOVEQ #-1,D0
+        0x7e42, // MOVEQ #$42,D7
+        0x307c, 0x0200, // MOVEA.W #$200,A0
+        0x4890, 0x0081, // MOVEM.W D0/D7,(A0)
+        0x4c98, 0x0042, // MOVEM.W (A0)+,D1/D6
+    ]);
+    assert_eq!(
+        &machine.memory.chip_ram()[0x200..0x204],
+        &[0xff, 0xff, 0, 0x42]
+    );
+    assert_eq!(machine.cpu.dar[1], u32::MAX);
+    assert_eq!(machine.cpu.dar[6], 0x42);
+    assert_eq!(machine.cpu.dar[8], 0x204);
+}

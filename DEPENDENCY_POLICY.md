@@ -13,7 +13,7 @@ M0-009 makes the policy executable and produces checksummed review evidence.
 | Web application | `web/package.json` | `web/pnpm-lock.yaml` | `pnpm install --frozen-lockfile` |
 | Host/embedded toolchains | `rust-toolchain.toml`, `firmware/rust-toolchain.toml`, `.node-version`, `.cargo/config.toml` | `toolchain/manifest.toml` | Exact channels, versions, and immutable Git commits |
 | GitHub Actions | `.github/workflows/*.yml` | Immutable action commit SHAs in each workflow | Reviewed release annotations plus weekly Dependabot updates |
-| Supply-chain policy | `supply-chain-policy.toml`, `deny.toml` | Exact reviewed exceptions and the two application lockfiles | `cargo +1.98.1 xtask supply-chain-evidence` |
+| Supply-chain policy | `supply-chain-policy.toml`, `deny.toml` | Exact reviewed exceptions and the two application lockfiles | `cargo xtask supply-chain-evidence` |
 
 The root `Cargo.lock` is committed because Rumiga ships applications and
 firmware, not only reusable libraries. Member-local Cargo lockfiles are ignored
@@ -55,7 +55,7 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo nextest run --locked
 cargo llvm-cov --locked --fail-under-lines 45
-cargo +1.98.1 xtask supply-chain-evidence
+cargo xtask supply-chain-evidence
 (cd target/m0-009-supply-chain-evidence && shasum -a 256 -c SHA256SUMS)
 
 cd web

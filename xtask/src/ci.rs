@@ -431,6 +431,19 @@ fn run_lockfile_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null());
     run_checked(&mut metadata, "locked Cargo metadata")?;
+    run_cargo(
+        root,
+        manifest,
+        &[
+            "test",
+            "--locked",
+            "-p",
+            "rumiga-firmware",
+            "--test",
+            "toolchain_manifest",
+        ],
+        "toolchain pins across Cargo, rustup and CI",
+    )?;
     run_pnpm(
         root,
         &["install", "--frozen-lockfile", "--ignore-scripts"],

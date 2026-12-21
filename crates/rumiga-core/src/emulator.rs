@@ -876,7 +876,7 @@ impl Emulator {
                 }
             }
             // Add modulo to bitplane pointers at end of line
-            #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+            #[allow(clippy::cast_possible_wrap)]
             if bitplane_dma
                 && vpos >= vstart
                 && vpos < vstop
@@ -885,14 +885,9 @@ impl Emulator {
                 let bpl1mod = self.memory.custom_regs[(0x108 / 2) as usize] as i16;
                 let bpl2mod = self.memory.custom_regs[(0x10A / 2) as usize] as i16;
                 let num_planes = self.playfield.num_planes().min(6);
-                for i in 0..num_planes {
-                    let m = if i % 2 == 0 { bpl1mod } else { bpl2mod };
-                    if m >= 0 {
-                        self.playfield.bplpt[i] = self.playfield.bplpt[i].wrapping_add(m as u32);
-                    } else {
-                        self.playfield.bplpt[i] =
-                            self.playfield.bplpt[i].wrapping_sub(m.unsigned_abs().into());
-                    }
+                for (i, pointer) in self.playfield.bplpt[..num_planes].iter_mut().enumerate() {
+                    let modulo = if i % 2 == 0 { bpl1mod } else { bpl2mod };
+                    *pointer = pointer.wrapping_add_signed(i32::from(modulo));
                 }
             }
             let offset = usize::from(framebuffer_line) * DISPLAY_WIDTH;

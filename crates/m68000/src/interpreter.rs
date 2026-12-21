@@ -1701,22 +1701,18 @@ impl<CPU: CpuDetails> M68000<CPU> {
             }
             .even()?;
 
-            for reg in 0..8 {
+            for data in &mut self.regs.d {
                 if list & 1 != 0 {
                     if dir == Direction::MemoryToRegister {
-                        self.regs.d[reg].0 = if size.is_word() {
+                        data.0 = if size.is_word() {
                             memory.get_word(addr).ok_or(ACCESS_ERROR)? as i16 as u32
                         } else {
                             memory.get_long(addr).ok_or(ACCESS_ERROR)?
                         };
                     } else if size.is_word() {
-                        memory
-                            .set_word(addr, self.regs.d[reg].0 as u16)
-                            .ok_or(ACCESS_ERROR)?;
+                        memory.set_word(addr, data.0 as u16).ok_or(ACCESS_ERROR)?;
                     } else {
-                        memory
-                            .set_long(addr, self.regs.d[reg].0)
-                            .ok_or(ACCESS_ERROR)?;
+                        memory.set_long(addr, data.0).ok_or(ACCESS_ERROR)?;
                     }
 
                     addr = addr.wrapping_add(gap);

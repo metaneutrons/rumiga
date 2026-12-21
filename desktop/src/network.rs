@@ -67,7 +67,6 @@ impl DesktopNetworkBackend {
             rumiga_api::NetworkBackend::Disabled => {
                 self.slirp = None;
                 emulator.disable_a2065();
-                Ok(())
             }
             rumiga_api::NetworkBackend::Slirp => {
                 if config.device != rumiga_api::NetworkDevice::A2065 {
@@ -80,9 +79,9 @@ impl DesktopNetworkBackend {
                 }
                 emulator.enable_a2065(mac_address);
                 self.apply_link_state(emulator);
-                Ok(())
             }
         }
+        Ok(())
     }
 
     /// Apply host-link state to the emulated A2065 card.
@@ -510,7 +509,7 @@ mod tests {
         let backend = SlirpBackend::new();
 
         backend.dispatch().expect("empty dispatch should succeed");
-        assert!(backend.drain_guest_frames().is_empty());
+        assert_eq!(backend.drain_guest_frames(), Vec::<Vec<u8>>::new());
     }
 
     #[test]

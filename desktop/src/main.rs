@@ -21,9 +21,7 @@ use minifb::Key;
 use network::DesktopNetworkBackend;
 use rumiga_core::cia::CiaState;
 use rumiga_core::custom;
-use rumiga_core::emulator::{
-    EARLY_VIDEO_SCANLINE_DUMP, Emulator, VIDEO_SCANLINE_WORD_DUMP, VideoScanlineSnapshot,
-};
+use rumiga_core::emulator::{EARLY_VIDEO_SCANLINE_DUMP, Emulator, VideoScanlineSnapshot};
 use rumiga_core::floppy::{
     FLOPPY_SPEED_COMPATIBLE_PERCENT, FLOPPY_SPEED_TURBO_PERCENT, is_supported_floppy_speed_percent,
 };
@@ -3003,9 +3001,9 @@ fn write_capture_manifest(path: &Path, context: &CaptureManifestContext<'_>) -> 
     );
     json.push_str("  \"media\": {\n");
     push_file_evidence_json(&mut json, "rom", context.rom, "    ", true);
-    for drive in 0..4 {
+    for (drive, floppy) in context.floppies.iter().enumerate() {
         let key = format!("df{drive}");
-        if let Some(ref evidence) = context.floppies[drive] {
+        if let Some(evidence) = floppy {
             push_file_evidence_json(&mut json, &key, evidence, "    ", true);
         } else {
             let _ = writeln!(json, "    {key:?}: null,");
@@ -3480,11 +3478,11 @@ fn push_scanline_bplpt_json_with_indent(
 ) {
     let planes = scanline.num_planes.min(scanline.bplpt.len());
     let _ = write!(json, "{indent}\"bplpt\": [");
-    for plane in 0..planes {
+    for (plane, pointer) in scanline.bplpt[..planes].iter().enumerate() {
         if plane > 0 {
             json.push_str(", ");
         }
-        json.push_str(&json_string(&format!("0x{:06X}", scanline.bplpt[plane])));
+        json.push_str(&json_string(&format!("0x{pointer:06X}")));
     }
     json.push_str("],\n");
 }
@@ -3500,16 +3498,13 @@ fn push_scanline_bitplane_words_json_with_indent(
 ) {
     let planes = scanline.num_planes.min(scanline.bitplane_words.len());
     let _ = writeln!(json, "{indent}\"bitplane_words\": [");
-    for plane in 0..planes {
+    for (plane, words) in scanline.bitplane_words[..planes].iter().enumerate() {
         let _ = write!(json, "{indent}  [");
-        for word_index in 0..VIDEO_SCANLINE_WORD_DUMP {
+        for (word_index, word) in words.iter().enumerate() {
             if word_index > 0 {
                 json.push_str(", ");
             }
-            json.push_str(&json_string(&format!(
-                "0x{:04X}",
-                scanline.bitplane_words[plane][word_index]
-            )));
+            json.push_str(&json_string(&format!("0x{word:04X}")));
         }
         if plane + 1 == planes {
             json.push_str("]\n");

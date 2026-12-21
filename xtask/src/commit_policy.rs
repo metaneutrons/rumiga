@@ -123,9 +123,9 @@ fn parse_range(range: &str) -> Result<(String, String)> {
 fn print_help() {
     println!(
         "Rumiga commit policy\n\n\
-         Usage:\n  cargo +1.98.1 xtask commit-policy\n  \
-         cargo +1.98.1 xtask commit-policy --message-file <path>\n  \
-         cargo +1.98.1 xtask commit-policy --range <base>..<head>\n\n\
+         Usage:\n  cargo xtask commit-policy\n  \
+         cargo xtask commit-policy --message-file <path>\n  \
+         cargo xtask commit-policy --range <base>..<head>\n\n\
          With no options, the repository range is selected from the CI environment\n\
          or from the local origin/main merge base."
     );
