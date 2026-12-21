@@ -66,7 +66,7 @@ class FilteredManifest:
     reason: str
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Generate a Rumiga compatibility report from rumiga.json manifests.",
     )
@@ -100,7 +100,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Only include manifests produced by the current Rumiga HEAD.",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def load_json(path: Path) -> tuple[dict[str, Any] | None, str | None]:
@@ -271,8 +271,13 @@ def require(condition: bool, message: str) -> None:
         raise ValueError(message)
 
 
+def integer(value: Any) -> bool:
+    # JSON booleans are distinct from numbers even though bool subclasses int.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def positive(value: Any) -> bool:
-    return type(value) is int and value > 0
+    return integer(value) and value > 0
 
 
 def validate_measurement(path: Path, scenario: str, data: dict[str, Any],
@@ -281,7 +286,7 @@ def validate_measurement(path: Path, scenario: str, data: dict[str, Any],
     require(all(isinstance(data[key], str) and data[key].strip()
                 for key in ("model", "cpu", "video_standard")), "missing machine profile")
     require(data["schema"] == {"id": EXPECTED_SCHEMA_ID, "version": EXPECTED_SCHEMA_VERSION}
-            and type(data["schema"]["version"]) is int, "invalid manifest schema")
+            and integer(data["schema"]["version"]), "invalid manifest schema")
     producer = data["producer"]
     require(isinstance(producer, dict) and isinstance(producer.get("git_dirty"), bool)
             and re.fullmatch(r"[a-f0-9]{12,40}", producer["git_sha"]), "invalid source revision")
@@ -314,6 +319,11 @@ def validate_measurement(path: Path, scenario: str, data: dict[str, Any],
     require(positive(data["replay"]["frames_run"]) and data["replay"]["frames_run"] == run["frames"], "frame count mismatch")
     for field in ("state", "frame", "media"):
         require(re.fullmatch(r"0x[0-9a-f]{16}", data["digests"][field]), f"invalid {field} digest")
+    validate_media(scenario, data)
+    validate_framebuffer(path, data)
+
+
+def validate_media(scenario: str, data: dict[str, Any]) -> None:
     media = data["media"]
     required = {"rom"}
     if scenario.endswith("-adf"):
@@ -340,20 +350,23 @@ def validate_measurement(path: Path, scenario: str, data: dict[str, Any],
     boot = data["boot_workarounds"]
     require(isinstance(boot["forced_cia_timer_start"], bool)
             and isinstance(boot["rom_drive_step_patch"], bool)
-            and type(boot["forced_cia_timer_start_count"]) is int
+            and integer(boot["forced_cia_timer_start_count"])
             and boot["forced_cia_timer_start_count"] >= 0, "invalid boot diagnostics")
+
+
+def validate_framebuffer(path: Path, data: dict[str, Any]) -> None:
     edge = data["edge_integrity"]
     require(positive(edge["sampled_lines"]), "no sampled scanlines")
     for field in ("mirrored_non_background_pixels", "right_edge_wrapped_to_left_pixels",
                   "left_edge_wrapped_to_right_pixels", "left_non_background_pixels",
                   "right_non_background_pixels"):
-        require(type(edge[field]) is int and edge[field] >= 0, f"invalid edge metric {field}")
+        require(integer(edge[field]) and edge[field] >= 0, f"invalid edge metric {field}")
 
     width, height = (data["viewport"]["output_" + dim] for dim in ("width", "height"))
     require(positive(width) and positive(height), "invalid output dimensions")
     pixels = data["framebuffer"]
     require(positive(pixels["distinct_colors"]) and pixels["distinct_colors"] <= width * height
-            and type(pixels["non_zero_rgb565_pixels"]) is int
+            and integer(pixels["non_zero_rgb565_pixels"])
             and 0 <= pixels["non_zero_rgb565_pixels"] <= width * height,
             "invalid framebuffer measurements")
     # Read only the sibling capture, never an arbitrary path supplied in JSON.
@@ -761,8 +774,8 @@ def render_report(
     return "\n".join(lines)
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     root = Path(args.evidence_root)
     output = Path(args.output)
     catalog_path = Path(args.scenario_catalog)

@@ -1,18 +1,19 @@
 """CLI tests for local measurements. All fixtures are synthetic."""
 
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
+from io import StringIO
 import json
 from pathlib import Path
+import runpy
 import struct
-import subprocess
-import sys
 import tempfile
 import unittest
 import zlib
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts/generate-compatibility-report.py"
+REPORT = runpy.run_path(str(ROOT / "scripts/generate-compatibility-report.py"))["main"]
 SCENARIO = "a500-kick13-insert-screen"
 
 
@@ -57,14 +58,20 @@ class ReportTest(unittest.TestCase):
             "network": {"enabled": False}, "gayle_ide": {"disk_inserted": False},
         }
 
-    def check_report(self, status, code, *options):
+    def run_report(self, *options):
         output = self.root / "report.md"
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), "--strict", "--evidence-root", str(self.root),
-             "--output", str(output), *options], cwd=ROOT, capture_output=True, text=True,
-        )
-        self.assertEqual(result.returncode, code, result.stderr + result.stdout)
-        self.assertIn(f"| {SCENARIO} | {status} |", output.read_text())
+        diagnostics = StringIO()
+        with redirect_stdout(diagnostics), redirect_stderr(diagnostics):
+            code = REPORT([
+                "--scenario-catalog", str(ROOT / "evidence/scenarios.json"),
+                "--evidence-root", str(self.root), "--output", str(output), *options,
+            ])
+        return code, diagnostics.getvalue(), output.read_text()
+
+    def check_report(self, status, code, *options):
+        actual, diagnostics, report = self.run_report("--strict", *options)
+        self.assertEqual(actual, code, diagnostics)
+        self.assertIn(f"| {SCENARIO} | {status} |", report)
 
     def test_measurement_is_not_a_compatibility_verdict(self):
         self.manifest.write_text(json.dumps(self.data))
@@ -78,6 +85,9 @@ class ReportTest(unittest.TestCase):
 
     def test_missing_and_invalid_measurements_fail(self):
         for field, value in (("run.frames", 0), ("run.total_cycles", True),
+                             ("schema.version", True), ("framebuffer.non_zero_rgb565_pixels", False),
+                             ("edge_integrity.left_non_background_pixels", False),
+                             ("boot_workarounds.forced_cia_timer_start_count", False),
                              ("media.rom", None), ("digests.state", ""),
                              ("edge_integrity.sampled_lines", 0),
                              ("edge_integrity.left_edge_wrapped_to_right_pixels", 2),
@@ -97,12 +107,9 @@ class ReportTest(unittest.TestCase):
         self.check_report("fail", 4)
 
     def test_default_command_also_rejects_empty_reports(self):
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), "--evidence-root", str(self.root),
-             "--output", str(self.root / "report.md")], cwd=ROOT, capture_output=True, text=True,
-        )
-        self.assertEqual(result.returncode, 3)
-        self.assertIn("no validated emulator capture", result.stderr)
+        code, diagnostics, _ = self.run_report()
+        self.assertEqual(code, 3)
+        self.assertIn("no validated emulator capture", diagnostics)
 
     def test_no_measurements_never_pass_strict_mode(self):
         self.check_report("skipped-missing-assets", 3)
