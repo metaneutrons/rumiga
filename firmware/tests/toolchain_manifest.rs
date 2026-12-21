@@ -159,7 +159,7 @@ fn assert_target_baseline(manifest: &toml::Value) {
     );
     assert_eq!(foundation["release"].as_bool(), Some(false));
     assert_eq!(foundation["default_features"].as_bool(), Some(true));
-    assert!(string_array(&foundation["features"]).is_empty());
+    assert_eq!(string_array(&foundation["features"]), Vec::<&str>::new());
 
     let stock_core = portable_profiles
         .iter()

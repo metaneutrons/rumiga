@@ -821,11 +821,11 @@ mod winuae_playfield_rendering_golden_vectors {
 
         // All planes = 0xFFFF for first word → all pixels = index 15
         let mut chip_ram = vec![0u8; 1024];
-        for plane in 0..4usize {
+        for (plane, pointer) in pf.bplpt[..4].iter_mut().enumerate() {
             let base = plane * 64;
             chip_ram[base] = 0xFF;
             chip_ram[base + 1] = 0xFF;
-            pf.bplpt[plane] = u32::try_from(base).unwrap();
+            *pointer = u32::try_from(base).unwrap();
         }
 
         let mut line_buffer = [0u16; DISPLAY_WIDTH as usize];

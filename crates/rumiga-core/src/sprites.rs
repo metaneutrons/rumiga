@@ -223,12 +223,12 @@ impl SpriteEngine {
             sprite.data_a = [0; 4];
             sprite.data_b = [0; 4];
 
-            for i in 0..num_words {
-                sprite.data_a[i] = Self::read_word(chip_ram, addr);
+            for word in &mut sprite.data_a[..num_words] {
+                *word = Self::read_word(chip_ram, addr);
                 addr = addr.wrapping_add(2);
             }
-            for i in 0..num_words {
-                sprite.data_b[i] = Self::read_word(chip_ram, addr);
+            for word in &mut sprite.data_b[..num_words] {
+                *word = Self::read_word(chip_ram, addr);
                 addr = addr.wrapping_add(2);
             }
             sprite.pt = addr as u32;
@@ -268,6 +268,24 @@ mod tests {
             pos,
             ctl,
             ..SpriteState::new()
+        }
+    }
+
+    #[test]
+    fn fetch_reads_all_a_words_before_b_and_clears_unused_slots() {
+        let mut engine = SpriteEngine::new();
+        engine.sprites[0].active = true;
+        let ram = [0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8];
+        for (fmode, a, b, next) in [
+            (12, [1, 2, 3, 4], [5, 6, 7, 8], 16),
+            (8, [1, 2, 0, 0], [3, 4, 0, 0], 8),
+            (4, [1, 2, 0, 0], [3, 4, 0, 0], 8),
+            (0, [1, 0, 0, 0], [2, 0, 0, 0], 4),
+        ] {
+            engine.sprites[0].pt = 0;
+            engine.fetch_data(0, &ram, fmode);
+            let sprite = engine.sprites[0];
+            assert_eq!((sprite.data_a, sprite.data_b, sprite.pt), (a, b, next));
         }
     }
 
