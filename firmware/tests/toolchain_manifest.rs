@@ -199,7 +199,6 @@ fn pins_match_their_consuming_manifests() {
     let firmware_toolchain = parse_toml(&root.join("firmware/rust-toolchain.toml"));
     let cargo = parse_toml(&root.join("Cargo.toml"));
     let firmware_cargo = parse_toml(&root.join("firmware/Cargo.toml"));
-    let cargo_lock = parse_toml(&root.join("Cargo.lock"));
     let cargo_config = parse_toml(&root.join(".cargo/config.toml"));
     let package: serde_json::Value = serde_json::from_str(&read(&root.join("web/package.json")))
         .expect("web/package.json must be valid JSON");
@@ -278,23 +277,16 @@ fn pins_match_their_consuming_manifests() {
         cargo_config["env"]["ESP_IDF_SYS_ROOT_CRATE"]["value"].as_str(),
         manifest["target"]["cargo_package"].as_str()
     );
+    assert_eq!(
+        string_array(&cargo_config["target"]["riscv32imafc-esp-espidf"]["rustflags"]),
+        ["--cfg", "espidf_time64", "--cfg", "espidf_picolibc"]
+    );
     assert_target_baseline(&manifest);
     assert_ci_tool_pins(&root, &manifest);
     assert_eq!(
         string_array(&cargo_config["unstable"]["build-std"]),
         string_array(&manifest["embedded_rust"]["build_std"])
     );
-    for (manifest_key, package_name) in [
-        ("esp_idf_svc", "esp-idf-svc"),
-        ("esp_idf_hal", "esp-idf-hal"),
-        ("esp_idf_sys", "esp-idf-sys"),
-        ("embuild", "embuild"),
-    ] {
-        assert_eq!(
-            locked_version(&cargo_lock, package_name),
-            manifest_string(&manifest, "esp_rust_crates", manifest_key)
-        );
-    }
 }
 
 #[test]
@@ -302,7 +294,6 @@ fn source_revisions_and_upgrade_state_are_explicit() {
     let root = workspace_root();
     let manifest = parse_toml(&root.join("toolchain/manifest.toml"));
     let cargo = parse_toml(&root.join("Cargo.toml"));
-    let cargo_lock = parse_toml(&root.join("Cargo.lock"));
     let idf_commit = manifest_string(&manifest, "esp_idf", "commit");
     let candidate_commit = manifest_string(&manifest, "esp_idf_patch_candidate", "commit");
     let bsp_commit = manifest_string(&manifest, "seeed_bsp", "commit");
@@ -329,7 +320,7 @@ fn source_revisions_and_upgrade_state_are_explicit() {
     );
     assert_eq!(
         manifest["esp_idf_patch_candidate"]["status"].as_str(),
-        Some("awaiting-upstream-rust-compatibility")
+        Some("unverified-with-current-crates")
     );
     assert_eq!(
         manifest_string(&manifest, "esp_idf_patch_candidate", "git_reference"),
@@ -356,24 +347,32 @@ fn source_revisions_and_upgrade_state_are_explicit() {
         manifest["build"]["idf_reference_policy"].as_str(),
         Some("tag-with-verified-commit")
     );
+}
 
-    for (manifest_prefix, package_name) in [
+#[test]
+fn firmware_crates_use_locked_registry_releases() {
+    let root = workspace_root();
+    let manifest = parse_toml(&root.join("toolchain/manifest.toml"));
+    let cargo_lock = parse_toml(&root.join("Cargo.lock"));
+    for (manifest_key, package_name) in [
         ("esp_idf_svc", "esp-idf-svc"),
         ("esp_idf_hal", "esp-idf-hal"),
         ("esp_idf_sys", "esp-idf-sys"),
+        ("embuild", "embuild"),
+        ("libc", "libc"),
     ] {
-        let repository_key = format!("{manifest_prefix}_repository");
-        let commit_key = format!("{manifest_prefix}_commit");
-        let repository = manifest_string(&manifest, "esp_rust_patches", &repository_key);
-        let commit = manifest_string(&manifest, "esp_rust_patches", &commit_key);
-        let patch = &cargo["patch"]["crates-io"][package_name];
-        let source = locked_package(&cargo_lock, package_name)["source"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{package_name} must have a locked Git source"));
-
-        assert!(is_full_git_commit(commit));
-        assert_eq!(patch["git"].as_str(), Some(repository));
-        assert_eq!(patch["rev"].as_str(), Some(commit));
-        assert_eq!(source, format!("git+{repository}?rev={commit}#{commit}"));
+        assert_eq!(
+            locked_version(&cargo_lock, package_name),
+            manifest_string(&manifest, "esp_rust_crates", manifest_key)
+        );
+        let package = locked_package(&cargo_lock, package_name);
+        assert_eq!(
+            package["source"].as_str(),
+            Some("registry+https://github.com/rust-lang/crates.io-index"),
+            "{package_name} must use a crates.io release"
+        );
+        assert!(package["checksum"].as_str().is_some_and(|checksum| {
+            checksum.len() == 64 && checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
+        }));
     }
 }

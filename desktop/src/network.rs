@@ -20,8 +20,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use libslirp::{Context, Handler, PollEvents};
-use mio::unix::UnixReady;
-use mio::{Events, Poll, PollOpt, Ready, Token};
+use mio::unix::SourceFd;
+use mio::{Events, Interest, Poll, Token, event::Event};
 use rumiga_core::emulator::Emulator;
 use rumiga_core::network::MacAddress;
 
@@ -136,10 +136,10 @@ struct PcapWriter {
 
 impl PcapWriter {
     fn create(path: &Path) -> io::Result<Self> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
         }
         let mut file = File::create(path)?;
         file.write_all(&0xA1B2_C3D4u32.to_le_bytes())?;
@@ -243,17 +243,19 @@ impl SlirpBackend {
     }
 
     fn poll_host_fds(&self) -> Result<(), String> {
-        let poll = Poll::new().map_err(|e| format!("Failed to create SLIRP poller: {e}"))?;
-        let mut events = Events::with_capacity(64);
+        // SLIRP rebuilds the descriptor set on every dispatch. A fresh poller
+        // samples current readiness even for an undrained, edge-triggered fd.
+        let mut poll = Poll::new().map_err(|e| format!("Failed to create SLIRP poller: {e}"))?;
         let mut registrations: Vec<PollRegistration> = Vec::new();
         let mut registration_error: Option<io::Error> = None;
         let mut timeout_ms = 0;
 
         self.context.pollfds_fill(&mut timeout_ms, |fd, requested| {
             let token = Token(registrations.len());
-            let readiness = to_mio_ready(requested);
-            let evented = mio::unix::EventedFd(&fd);
-            match poll.register(&evented, token, readiness, PollOpt::level()) {
+            match poll
+                .registry()
+                .register(&mut SourceFd(&fd), token, poll_interest(requested))
+            {
                 Ok(()) => {
                     registrations.push(PollRegistration {
                         requested,
@@ -272,14 +274,8 @@ impl SlirpBackend {
             return Err(format!("Failed to register SLIRP poll fd: {error}"));
         }
 
-        poll.poll(&mut events, Some(Duration::from_millis(0)))
+        poll_registrations(&mut poll, &mut registrations)
             .map_err(|e| format!("Failed to poll SLIRP fds: {e}"))?;
-        for event in &events {
-            let idx = event.token().0;
-            if let Some(registration) = registrations.get_mut(idx) {
-                registration.ready = from_mio_ready(event.readiness()) & registration.requested;
-            }
-        }
 
         self.context.pollfds_poll(false, |idx| {
             usize::try_from(idx)
@@ -376,48 +372,89 @@ struct SlirpTimer {
     cancelled: bool,
 }
 
-fn to_mio_ready(events: PollEvents) -> Ready {
-    let mut ready = UnixReady::from(Ready::empty());
-
-    if events.has_in() {
-        ready.insert(Ready::readable());
+fn poll_registrations(poll: &mut Poll, registrations: &mut [PollRegistration]) -> io::Result<()> {
+    if registrations.is_empty() {
+        return Ok(());
     }
-    if events.has_out() {
-        ready.insert(Ready::writable());
+    // kqueue may return a read event and a write event for the same fd.
+    let mut events = Events::with_capacity(registrations.len() * 2);
+    poll.poll(&mut events, Some(Duration::ZERO))?;
+    for event in &events {
+        if let Some(registration) = registrations.get_mut(event.token().0) {
+            registration.ready |= from_mio_event(event) & registration.requested;
+        }
     }
-    if events.has_hup() {
-        ready.insert(UnixReady::hup());
-    }
-    if events.has_err() {
-        ready.insert(UnixReady::error());
-    }
-
-    Ready::from(ready)
+    Ok(())
 }
 
-fn from_mio_ready(ready: Ready) -> PollEvents {
-    let mut events = PollEvents::empty();
-    let ready = UnixReady::from(ready);
+fn poll_interest(events: PollEvents) -> Interest {
+    // Errors and hangups are implicit. Use read interest as a fallback for
+    // descriptors that only request these conditions, then filter the result.
+    let interest = match (events.has_in(), events.has_out()) {
+        (true, true) => Interest::READABLE | Interest::WRITABLE,
+        (false, true) => Interest::WRITABLE,
+        _ => Interest::READABLE,
+    };
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if events.has_pri() {
+        return interest | Interest::PRIORITY;
+    }
+    interest
+}
 
-    if ready.is_readable() {
+fn from_mio_event(event: &Event) -> PollEvents {
+    let mut events = PollEvents::empty();
+    if event.is_readable() {
         events |= PollEvents::poll_in();
     }
-    if ready.is_writable() {
+    if event.is_writable() {
         events |= PollEvents::poll_out();
     }
-    if ready.is_hup() {
+    if event.is_read_closed() || event.is_write_closed() {
         events |= PollEvents::poll_hup();
     }
-    if ready.is_error() {
+    if event.is_error() {
         events |= PollEvents::poll_err();
     }
-
+    if event.is_priority() {
+        events |= PollEvents::poll_pri();
+    }
     events
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slirp_poll_preserves_readiness_across_dispatches() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::net::UnixStream;
+
+        let (reader, mut writer) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let fd = reader.as_raw_fd();
+        let requested = PollEvents::poll_in() | PollEvents::poll_out();
+        let sample = || {
+            let mut poll = Poll::new().unwrap();
+            poll.registry()
+                .register(&mut SourceFd(&fd), Token(0), poll_interest(requested))
+                .unwrap();
+            let mut entries = [PollRegistration {
+                requested,
+                ready: PollEvents::empty(),
+            }];
+            poll_registrations(&mut poll, &mut entries).unwrap();
+            entries[0].ready
+        };
+        assert!(sample().has_out());
+        assert!(!sample().has_in());
+        writer.write_all(b"x").unwrap();
+        for _ in 0..2 {
+            let ready = sample();
+            assert!(ready.has_in() && ready.has_out());
+        }
+    }
 
     #[test]
     fn backend_is_absent_when_disabled() {

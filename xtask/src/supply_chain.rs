@@ -9,10 +9,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use spdx::Expression;
+use time::{
+    Date, Duration, OffsetDateTime, format_description::well_known::Rfc3339,
+    macros::format_description,
+};
 use yaml_rust2::{Yaml, YamlLoader};
 
 use super::{
@@ -309,7 +312,7 @@ pub fn build_evidence() -> Result<()> {
         source_revision,
         source_date_epoch,
         source_dirty,
-        generated_at: Utc::now().to_rfc3339(),
+        generated_at: OffsetDateTime::now_utc().format(&Rfc3339)?,
         inputs: static_evidence.input,
         tools,
         rust: RustEvidence {
@@ -355,7 +358,7 @@ fn verify_static_policy(root: &Path) -> Result<StaticEvidence> {
     let policy: SupplyChainPolicy = read_toml(&root.join("supply-chain-policy.toml"))?;
     let deny: DenyConfiguration = read_toml(&root.join("deny.toml"))?;
     let toolchain = read_toolchain_manifest(root)?;
-    let today = Utc::now().date_naive();
+    let today = OffsetDateTime::now_utc().date();
     let active_exception_ids = validate_policy(&policy, &deny, today)?;
     let cargo = verify_cargo_policy(root, &policy, &toolchain.host.rust)?;
     let npm = verify_npm_policy(root, &policy, &toolchain)?;
@@ -380,7 +383,7 @@ fn verify_static_policy(root: &Path) -> Result<StaticEvidence> {
 fn validate_policy(
     policy: &SupplyChainPolicy,
     deny: &DenyConfiguration,
-    today: NaiveDate,
+    today: Date,
 ) -> Result<Vec<String>> {
     ensure!(
         policy.schema == POLICY_SCHEMA,
@@ -389,7 +392,7 @@ fn validate_policy(
     let reviewed_on = parse_date(&policy.reviewed_on, "policy review date")?;
     ensure!(reviewed_on <= today, "policy review date is in the future");
     ensure!(
-        today.signed_duration_since(reviewed_on) <= Duration::days(365),
+        today - reviewed_on <= Duration::days(365),
         "supply-chain policy review is older than 365 days"
     );
     ensure!(
@@ -465,8 +468,8 @@ fn validate_exception(
     reason: &str,
     compensating_control: &str,
     expires_on: &str,
-    reviewed_on: NaiveDate,
-    today: NaiveDate,
+    reviewed_on: Date,
+    today: Date,
     ids: &mut BTreeSet<String>,
 ) -> Result<()> {
     ensure!(
@@ -1307,10 +1310,9 @@ fn verify_cargo_audit(report: &Value, max_database_age_days: u32) -> Result<Advi
         "cargo-audit reported a yanked package"
     );
     let updated_at = json_string(report, "/database/last-updated")?;
-    let updated = DateTime::parse_from_rfc3339(updated_at)
-        .context("cargo-audit database timestamp is invalid")?
-        .with_timezone(&Utc);
-    let database_age = Utc::now().signed_duration_since(updated);
+    let updated = OffsetDateTime::parse(updated_at, &Rfc3339)
+        .context("cargo-audit database timestamp is invalid")?;
+    let database_age = OffsetDateTime::now_utc() - updated;
     ensure!(
         database_age >= Duration::days(-1),
         "cargo-audit database timestamp is in the future"
@@ -1381,8 +1383,8 @@ fn parse_json(bytes: &[u8], description: &str) -> Result<Value> {
     serde_json::from_slice(bytes).with_context(|| format!("{description} did not emit valid JSON"))
 }
 
-fn parse_date(value: &str, description: &str) -> Result<NaiveDate> {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d")
+fn parse_date(value: &str, description: &str) -> Result<Date> {
+    Date::parse(value, format_description!("[year]-[month]-[day]"))
         .with_context(|| format!("{description} has an invalid date"))
 }
 
@@ -1433,6 +1435,32 @@ mod tests {
     fn repository_static_supply_chain_policy_is_valid() {
         verify_static_policy(&workspace_root().expect("workspace root"))
             .expect("repository policy must pass");
+    }
+
+    #[test]
+    fn audit_database_timestamp_must_be_recent_and_include_an_offset() {
+        let now = time::OffsetDateTime::now_utc();
+        let mut report = serde_json::json!({
+            "vulnerabilities": {"count": 0, "found": false},
+            "warnings": {},
+            "database": {"last-commit": "test", "advisory-count": 1}
+        });
+        for (days, valid) in [(0, true), (-8, false), (2, false)] {
+            let when = (now + time::Duration::days(days))
+                .to_offset(time::macros::offset!(+01:00))
+                .format(&super::Rfc3339)
+                .unwrap();
+            report["database"]["last-updated"] = when.into();
+            assert_eq!(super::verify_cargo_audit(&report, 7).is_ok(), valid);
+        }
+        report["database"]["last-updated"] = "2026-12-21T12:00:00".into();
+        assert!(
+            super::verify_cargo_audit(&report, 7)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("timestamp is invalid")
+        );
     }
 
     #[test]
