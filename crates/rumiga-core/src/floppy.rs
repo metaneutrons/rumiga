@@ -301,31 +301,17 @@ impl FloppyController {
         self.dsklen = value;
 
         if (value & 0x8000 != 0) && (prev & 0x8000 != 0) {
-            // Double-write with bit 15: start DMA
-            let has_disk = (0..4u8).any(|dr| {
-                self.selected & (1 << dr) == 0 && self.drives[dr as usize].data.is_some()
-            });
-            if has_disk {
-                if value & 0x4000 != 0 {
-                    // Start write DMA
-                    self.dma_state = DskDmaState::Write;
-                    self.dsk_length = value & 0x3FFF;
-                    self.write_buffer.clear();
-                } else {
-                    // Start read DMA
-                    self.dma_state = DskDmaState::Read;
-                    // If WORDSYNC (bit 10 of ADKCON) is disabled, enable DMA immediately
-                    self.dma_enable = (adkcon & 0x0400) == 0;
-                    self.dsk_length = value & 0x3FFF;
-                    self.word = 0;
-                    self.bit_offset = 0;
-                }
+            // DSKLEN arms the controller even if no media is present.
+            // A word-synchronized read must wait for an actual match.
+            self.dsk_length = value & 0x3FFF;
+            if value & 0x4000 != 0 {
+                self.dma_state = DskDmaState::Write;
+                self.write_buffer.clear();
             } else {
-                // No disk: fire DSKSYNC and DSKBLK immediately so trackdisk
-                // sees sync "found" and DMA "complete" with invalid data.
-                self.dma_state = DskDmaState::Off;
-                self.pending_sync_irq = true;
-                self.pending_blk_irq = true;
+                self.dma_state = DskDmaState::Read;
+                self.dma_enable = (adkcon & 0x0400) == 0;
+                self.word = 0;
+                self.bit_offset = 0;
             }
         } else if value & 0x8000 == 0 {
             // Bit 15 clear: abort DMA
@@ -339,6 +325,11 @@ impl FloppyController {
         self.dsksync = value;
     }
 
+    fn selected_drive_with_disk(&self) -> Option<usize> {
+        (0..self.drives.len())
+            .find(|&index| self.selected & (1 << index) == 0 && self.drives[index].data.is_some())
+    }
+
     /// Execute one disk DMA word cycle. Called every 2 µs (once per word time).
     /// Returns true if chip RAM was accessed (for DMA slot accounting).
     ///
@@ -347,16 +338,6 @@ impl FloppyController {
     #[allow(clippy::cast_possible_truncation, clippy::same_item_push)]
     pub fn disk_dma_cycle(&mut self, chip_ram: &mut [u8]) -> bool {
         if self.dma_state == DskDmaState::Write {
-            // Find the first selected drive with a disk
-            let drv_idx = (0..4u8).find(|&dr| {
-                self.selected & (1 << dr) == 0 && self.drives[dr as usize].data.is_some()
-            });
-            let Some(drv_idx) = drv_idx else {
-                self.dma_state = DskDmaState::Off;
-                self.pending_blk_irq = true;
-                return false;
-            };
-
             if self.dsk_length > 0 {
                 let addr = self.dskpt as usize;
                 let mut mfm_word = 0u16;
@@ -381,7 +362,9 @@ impl FloppyController {
                     // DMA complete — fire DSKBLK interrupt
                     self.pending_blk_irq = true;
                     self.dma_state = DskDmaState::Off;
-                    self.write_decoded_track(drv_idx as usize);
+                    if let Some(index) = self.selected_drive_with_disk() {
+                        self.write_decoded_track(index);
+                    }
                 }
                 return true;
             }
@@ -392,17 +375,10 @@ impl FloppyController {
             return false;
         }
 
-        // Find the first selected drive with a disk
-        let drv_idx = (0..4u8)
-            .find(|&dr| self.selected & (1 << dr) == 0 && self.drives[dr as usize].data.is_some());
-
-        let Some(drv_idx) = drv_idx else {
-            // No disk in any selected drive — no data streams, sync never found.
-            // Advance bit_offset to simulate time passing (for timeout).
+        let Some(index) = self.selected_drive_with_disk() else {
             return false;
         };
-
-        let drv = &mut self.drives[drv_idx as usize];
+        let drv = &mut self.drives[index];
 
         // Ensure MFM track is built
         if drv.mfm_track.is_empty() {
@@ -789,21 +765,49 @@ mod tests {
         );
     }
 
+    // WinUAE ab97b12f, disk.cpp DSKLEN_2 and DISK_start, normal speed.
+    // Arming a multiword transfer is independent of finding a sync word.
     #[test]
-    fn no_disk_no_sync_no_dma() {
+    fn empty_drive_waits_for_sync_until_read_is_aborted() {
         let mut ctrl = FloppyController::new();
-        ctrl.selected = 0x0E; // DF0 selected
-        ctrl.write_dsklen(0x8000 | 0x64, 0x0400);
-        ctrl.write_dsklen(0x8000 | 0x64, 0x0400);
+        ctrl.selected = 0x0E;
+        ctrl.drives[0].motor = true;
+        ctrl.write_dsklen(0x8064, 0x0400);
+        ctrl.write_dsklen(0x8064, 0x0400);
+        assert!(!ctrl.pending_sync_irq && !ctrl.pending_blk_irq);
+        assert_eq!(ctrl.dma_state, DskDmaState::Read);
 
-        let mut ram = vec![0u8; 65536];
-        // Run many cycles — no sync should be found
-        for _ in 0..20000 {
-            ctrl.disk_dma_cycle(&mut ram);
+        let mut ram = [0x55; 256];
+        for _ in 0..20_000 {
+            assert!(!ctrl.disk_dma_cycle(&mut ram));
         }
+        assert_eq!(ram, [0x55; 256]);
+        assert_eq!(ctrl.dskpt, 0);
+        assert_eq!(ctrl.dsk_length, 100);
         assert!(!ctrl.dma_enable);
-        assert!(ctrl.pending_blk_irq); // DSKBLK fires immediately with no disk
-        assert!(ctrl.pending_sync_irq); // DSKSYNC fires immediately with no disk
+        assert!(!ctrl.pending_sync_irq && !ctrl.pending_blk_irq);
+        ctrl.write_dsklen(0, 0);
+        assert_eq!(ctrl.dma_state, DskDmaState::Off);
+        assert!(!ctrl.pending_sync_irq && !ctrl.pending_blk_irq);
+    }
+
+    #[test]
+    fn empty_drive_write_completes_only_after_fetching_the_block() {
+        let mut ctrl = FloppyController::new();
+        ctrl.selected = 0x0E;
+        ctrl.drives[0].motor = true;
+        ctrl.write_dsklen(0xc003, 0);
+        ctrl.write_dsklen(0xc003, 0);
+        let mut ram = [0x55; 6];
+        for _ in 0..3 {
+            assert!(!ctrl.pending_blk_irq);
+            assert!(ctrl.disk_dma_cycle(&mut ram));
+        }
+        assert_eq!(ctrl.dskpt, 6);
+        assert!(ctrl.pending_blk_irq);
+        assert!(!ctrl.pending_sync_irq);
+        assert!(!ctrl.drives[0].dirty);
+        assert_eq!(ctrl.dma_state, DskDmaState::Off);
     }
 
     #[test]

@@ -932,17 +932,12 @@ impl Emulator {
         self.floppy.tick_scanline();
         self.update_disk_status();
 
-        // Disk index pulse: only fires when a disk is present and spinning.
-        // Without a disk, no index hole exists so no pulse is generated.
-        // This is critical: without index pulses, trackdisk.device times out
-        // and the boot code shows the "insert disk" hand.
-        // Disk index pulse: fires once per revolution when motor is spinning.
+        // Approximate the index pulse once per frame for a spinning disk.
         if self.floppy.any_drive_selected()
             && self.floppy.motor_on()
             && self.floppy.has_disk()
             && self.chipset.vpos == 0
         {
-            // Fire index pulse once per revolution (~300ms real, once per frame here)
             let mut cia = self.memory.cia.borrow_mut();
             if cia.cia_b.set_flag() {
                 self.chipset.intreq |= custom::INT_EXTER;
