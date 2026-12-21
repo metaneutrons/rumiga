@@ -2,7 +2,11 @@
 // Copyright (C) 2026 Fabian Schmieder
 
 use super::*;
-use crate::tests::{default_shared_state, default_test_args};
+use crate::{
+    MediaStore,
+    slots::Slot,
+    tests::{default_shared_state, default_test_args},
+};
 use rumiga_api::MachineLifecycle;
 
 fn with_session(test: impl FnOnce(&mut DesktopSession<'_>)) {
@@ -92,7 +96,7 @@ fn paused_desktop_defers_mutations_until_resume_in_command_order() {
             ],
         );
         assert!(s.deferred.is_empty());
-        let paths = s.shared.lock().unwrap().floppy.clone();
+        let paths = s.shared.lock().unwrap().floppy_names();
         assert_eq!(paths[0].as_deref(), Some("3.adf"));
         assert_eq!(paths[1].as_deref(), Some("4.adf"));
         let frozen = s.controller.suspended().unwrap().state();
@@ -241,7 +245,10 @@ fn failed_writeback_preserves_media_and_failed_start_stays_stopped() {
             frozen.floppy.drives[0].data.as_deref(),
             Some([7; 16].as_slice())
         );
-        assert_eq!(s.shared.lock().unwrap().floppy[0].as_deref(), path.to_str());
+        assert_eq!(
+            s.shared.lock().unwrap().floppy_names()[0].as_deref(),
+            path.to_str()
+        );
         fs::create_dir(path.parent().unwrap()).unwrap();
         batch(s, [(ApiCommand::Stop, StatusCode::OK)]);
         fs::remove_file(path).unwrap();
@@ -253,6 +260,176 @@ fn failed_writeback_preserves_media_and_failed_start_stays_stopped() {
                 (ApiCommand::EjectFloppy { drive_idx: 0 }, StatusCode::OK),
                 (ApiCommand::Start, StatusCode::OK),
             ],
+        );
+    });
+}
+
+fn save(store: &MediaStore, name: &str, overwrite: bool) -> ApiCommand {
+    ApiCommand::SaveState {
+        slot: Slot::new(store, name).unwrap(),
+        overwrite,
+    }
+}
+
+fn load(store: &MediaStore, name: &str) -> ApiCommand {
+    ApiCommand::LoadState(Slot::new(store, name).unwrap())
+}
+
+#[test]
+fn save_preserves_lifecycle_and_restore_republishes_exact_frame_without_execution() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MediaStore::new(dir.path(), 1024).unwrap();
+    let path = dir.path().join("first.rumiga-state");
+    with_session(|s| {
+        let machine = s.controller.running_mut().unwrap();
+        machine.run_frame();
+        machine.memory.chip_ram[7] = 77;
+        machine.framebuffer[15] = 0xffff;
+        machine.set_floppy_speed_percent(400);
+        machine.audio.apply_separation(60);
+        let cycles = machine.total_cycles;
+        batch(s, [(save(&store, "first", false), StatusCode::OK)]);
+        assert_eq!(s.controller.running_mut().unwrap().total_cycles, cycles);
+        let original = fs::read(&path).unwrap();
+        s.controller.running_mut().unwrap().memory.chip_ram[7] = 88;
+        batch(
+            s,
+            [
+                (save(&store, "first", false), StatusCode::CONFLICT),
+                (ApiCommand::Pause, StatusCode::OK),
+                (ApiCommand::Reset, StatusCode::ACCEPTED),
+                (save(&store, "later", false), StatusCode::OK),
+            ],
+        );
+        assert_eq!(s.controller.status(), MachineStatus::Suspended);
+        assert_eq!(s.deferred.len(), 1);
+        assert!(fs::read(&path).unwrap() == original);
+        assert!(batch(s, [(load(&store, "first"), StatusCode::OK)]));
+        assert!(s.deferred.is_empty());
+        assert!(s.restored_frame.is_some());
+        let frozen = s.controller.suspended().unwrap().state();
+        assert_eq!(frozen.memory.chip_ram[7], 77);
+        assert_eq!(frozen.total_cycles, cycles);
+        assert_eq!(frozen.frames_run, 1);
+        {
+            let shared = s.shared.lock().unwrap();
+            assert_eq!(shared.native_screenshot[15], 0xffff_ffff);
+            assert_eq!(shared.floppy_speed_percent, 400);
+            assert_eq!(shared.stereo_separation, 60);
+        }
+        batch(s, [(save(&store, "later", true), StatusCode::OK)]);
+        assert!(original == fs::read(dir.path().join("later.rumiga-state")).unwrap());
+        batch(
+            s,
+            [
+                (ApiCommand::Stop, StatusCode::OK),
+                (save(&store, "empty", false), StatusCode::CONFLICT),
+                (load(&store, "later"), StatusCode::OK),
+            ],
+        );
+        assert_eq!(s.controller.status(), MachineStatus::Suspended);
+        batch(s, [(ApiCommand::Resume, StatusCode::OK)]);
+        assert_eq!(s.controller.running_mut().unwrap().total_cycles, cycles);
+    });
+}
+
+#[test]
+fn load_errors_preserve_the_old_session_and_pending_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MediaStore::new(dir.path(), 1024).unwrap();
+    fs::write(dir.path().join("bad.rumiga-state"), b"broken").unwrap();
+    rumiga_desktop::save_state(
+        &dir.path().join("other.rumiga-state"),
+        &Emulator::new(MemoryConfig::a1200()).suspend(),
+    )
+    .unwrap();
+    with_session(|s| {
+        let machine = s.controller.running_mut().unwrap();
+        machine.memory.chip_ram[7] = 77;
+        let ram = machine.memory.chip_ram.as_ptr();
+        batch(
+            s,
+            [
+                (load(&store, "missing"), StatusCode::NOT_FOUND),
+                (load(&store, "bad"), StatusCode::UNPROCESSABLE_ENTITY),
+                (load(&store, "other"), StatusCode::CONFLICT),
+            ],
+        );
+        assert_eq!(
+            s.controller.running_mut().unwrap().memory.chip_ram.as_ptr(),
+            ram
+        );
+        let disk = dir.path().join("missing/drive.adf");
+        batch(
+            s,
+            [
+                (save(&store, "good", false), StatusCode::OK),
+                (insert(0, disk.to_str().unwrap(), 1), StatusCode::OK),
+            ],
+        );
+        s.controller.running_mut().unwrap().floppy.drives[0].dirty = true;
+        assert!(!batch(
+            s,
+            [(load(&store, "good"), StatusCode::INTERNAL_SERVER_ERROR)]
+        ));
+        assert_eq!(s.controller.status(), MachineStatus::Running);
+        assert!(!batch(
+            s,
+            [
+                (ApiCommand::Pause, StatusCode::OK),
+                (ApiCommand::Reset, StatusCode::ACCEPTED),
+                (load(&store, "good"), StatusCode::INTERNAL_SERVER_ERROR),
+            ]
+        ));
+        assert_eq!(s.deferred.len(), 1);
+        let frozen = s.controller.suspended().unwrap().state();
+        assert_eq!(frozen.memory.chip_ram[7], 77);
+        assert_eq!(frozen.memory.chip_ram.as_ptr(), ram);
+        assert!(frozen.floppy.drives[0].dirty);
+    });
+}
+
+#[test]
+fn restored_dirty_images_never_write_back_to_original_or_unrelated_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MediaStore::new(dir.path(), 1024).unwrap();
+    let a = dir.path().join("a.adf");
+    let b = dir.path().join("b.adf");
+    fs::write(&b, [3; 16]).unwrap();
+    with_session(|s| {
+        batch(s, [(insert(0, a.to_str().unwrap(), 1), StatusCode::OK)]);
+        let machine = s.controller.running_mut().unwrap();
+        machine.floppy.drives[0].dirty = true;
+        machine.insert_hdf(vec![4; 512]);
+        machine.memory.ide.borrow_mut().hdf_dirty = true;
+        batch(
+            s,
+            [
+                (save(&store, "disk", false), StatusCode::OK),
+                (insert(0, b.to_str().unwrap(), 3), StatusCode::OK),
+                (load(&store, "disk"), StatusCode::OK),
+                (load(&store, "disk"), StatusCode::OK),
+                (ApiCommand::Resume, StatusCode::OK),
+            ],
+        );
+        let machine = s.controller.running_mut().unwrap();
+        assert_eq!(machine.extract_floppy(0), Some(vec![1; 16]));
+        assert!(machine.floppy_dirty(0));
+        assert!(machine.hdf_dirty());
+        machine.floppy.drives[0].data.as_mut().unwrap()[7] = 22;
+        batch(
+            s,
+            [
+                (ApiCommand::EjectFloppy { drive_idx: 0 }, StatusCode::OK),
+                (ApiCommand::Stop, StatusCode::OK),
+                (ApiCommand::Start, StatusCode::OK),
+            ],
+        );
+        assert_eq!(fs::read(a).unwrap(), [1; 16]);
+        assert_eq!(fs::read(b).unwrap(), [3; 16]);
+        assert_eq!(
+            s.controller.running_mut().unwrap().extract_floppy(0),
+            Some(vec![3; 16])
         );
     });
 }

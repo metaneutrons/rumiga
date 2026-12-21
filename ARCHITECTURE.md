@@ -96,6 +96,36 @@ copying media. Only the original paused session keeps its trace sink and
 scratch buffers. Restoring detached state starts with fresh scratch buffers
 and no host resources.
 
+## Saving and loading through the desktop
+
+The dashboard and Machine page share a **Machine states** panel. A name
+selects a private `<name>.rumiga-state` file directly under `--storage-root`
+(default `./rumiga-media`). Keep the directory trusted. State files cannot
+be uploaded or deleted through the generic media endpoints. Names start
+with an ASCII letter or digit and contain up to 64 ASCII letters, digits,
+underscores or hyphens. The API accepts no host paths or raw images.
+
+| Request | JSON body | Result |
+| --- | --- | --- |
+| `GET /api/machine/states` | None | Entries with `name`, byte `size` and `modified_unix_ms`, newest first |
+| `POST /api/machine/state/save` | `{"name":"intro","overwrite":false}` | Save at a frame boundary and preserve Running or Suspended |
+| `POST /api/machine/state/load` | `{"name":"intro"}` | Replace the session and show the saved frame in Suspended |
+
+A save blocks guest execution during encoding and atomic file replacement.
+Saving from Stopped or reusing a name without explicit `overwrite: true`
+returns HTTP 409. Loading works from any lifecycle. A missing file returns
+404, an invalid image 422 and an incompatible desktop profile 409. Use the
+same CPU, memory, chipset decoding, video standard, ROM and network settings
+as the original session. Host network connections cannot be restored.
+
+The desktop validates the replacement and prepares its display before
+finalizing the outgoing session. A failure keeps the old machine and its
+pending commands. A successful load clears those commands and host input
+history. Resume explicitly to continue. Embedded floppy and hardfile images
+have no writeback paths. Save another state to preserve changes before eject,
+stop or another load. Newly inserted host images retain normal writeback.
+A subsequent cold boot uses the host media selection from before the load.
+
 ## Desktop state files
 
 The [desktop adapter](desktop/src/lib.rs) owns encoding, versioning, checksums

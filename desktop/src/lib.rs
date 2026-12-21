@@ -33,6 +33,15 @@ pub fn save_state(path: &Path, machine: &SuspendedMachine) -> io::Result<()> {
     atomic_write_file(path, &image)
 }
 
+/// Save without replacing an existing host file, even if another writer races.
+///
+/// # Errors
+/// Returns an encoding or I/O error, including `AlreadyExists` for a taken name.
+pub fn save_new_state(path: &Path, machine: &SuspendedMachine) -> io::Result<()> {
+    let image = encode_state(machine.state()).map_err(io::Error::other)?;
+    persist_file(path, &image, false)
+}
+
 /// Load a trusted local image without modifying a running emulator.
 ///
 /// # Errors
@@ -57,6 +66,10 @@ pub fn load_state(path: &Path) -> io::Result<SuspendedMachine> {
 /// Returns any create, write, sync or replacement error. A directory sync
 /// failure on Unix can occur after the new file has become visible.
 pub fn atomic_write_file(path: &Path, data: &[u8]) -> io::Result<()> {
+    persist_file(path, data, true)
+}
+
+fn persist_file(path: &Path, data: &[u8], overwrite: bool) -> io::Result<()> {
     let parent = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -64,7 +77,12 @@ pub fn atomic_write_file(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     staged.write_all(data)?;
     staged.as_file().sync_all()?;
-    staged.persist(path).map_err(|error| error.error)?;
+    if overwrite {
+        staged.persist(path)
+    } else {
+        staged.persist_noclobber(path)
+    }
+    .map_err(|error| error.error)?;
     #[cfg(unix)]
     File::open(parent)?.sync_all()?;
     Ok(())
@@ -82,7 +100,12 @@ mod tests {
         let mut machine = Emulator::new(MemoryConfig::a500());
         machine.memory.chip_ram[7] = 42;
         let mut controller = MachineController::from(machine);
-        save_state(&path, controller.suspend().unwrap()).unwrap();
+        let frozen = controller.suspend().unwrap();
+        save_new_state(&path, frozen).unwrap();
+        assert_eq!(
+            save_new_state(&path, frozen).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
         let mut loaded = MachineController::from(load_state(&path).unwrap());
         assert_eq!(loaded.status(), MachineStatus::Suspended);
         let restored = loaded.resume().unwrap();

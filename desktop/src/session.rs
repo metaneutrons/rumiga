@@ -5,11 +5,11 @@
 //! a readout for the host. Only the controller can grant execution access.
 
 use super::{
-    ApiCommand, ApiJsonResponse, DesktopNetworkBackend, Emulator, FileTraceSink, InputRecording,
-    Key, LaunchArgs, MachineController, MachineStatus, MemoryConfig, SharedState, StatusCode,
-    api_error_response, api_model_from_name, api_ok_response, flush_dirty_media, flush_drive,
-    map_key_to_amiga, network_status_from_emulator, report_keyboard, save_recording,
-    write_hdf_snapshot_if_requested,
+    ApiCommand, ApiJsonResponse, CaptureFrame, DesktopNetworkBackend, Emulator, FileTraceSink,
+    InputRecording, Key, LaunchArgs, MachineController, MachineStatus, MemoryConfig, MountedDisk,
+    SharedState, StatusCode, api_error_response, api_model_from_name, api_ok_response,
+    flush_dirty_media, flush_drive, map_key_to_amiga, network_status_from_emulator,
+    report_keyboard, save_recording, write_hdf_snapshot_if_requested,
 };
 use std::{collections::VecDeque, fs, path::Path, sync::Mutex};
 use tokio::sync::{mpsc, oneshot};
@@ -28,6 +28,8 @@ pub struct DesktopSession<'a> {
     launch: &'a LaunchArgs,
     outputs: LaunchArgs,
     deferred: VecDeque<ApiCommand>,
+    cold_floppies: Option<[Option<MountedDisk>; 4]>,
+    pub restored_frame: Option<CaptureFrame>,
 }
 
 /// Keep only the latest request per setting or drive during a long pause.
@@ -48,7 +50,7 @@ impl SharedState {
     // must come from the launcher or a validated media request.
     fn accepts_config(&self, config: &rumiga_api::MachineConfig) -> bool {
         config.rom_file == self.rom_file
-            && config.floppy == self.floppy
+            && config.floppy == self.floppy_names()
             && config.hdf_path == self.hdf_path
             && config.hdf_write_policy == self.hdf_write_policy
             && config.model == api_model_from_name(&self.model)
@@ -76,26 +78,30 @@ impl<'a> DesktopSession<'a> {
             launch,
             outputs: launch.clone(),
             deferred: VecDeque::new(),
+            cold_floppies: None,
+            restored_frame: None,
         }
     }
 
     /// Return whether the window must discard the previous session's input
     /// and presentation history, even if a start followed in the same batch.
     pub fn process_commands(&mut self, requests: &mut mpsc::Receiver<Request>) -> bool {
-        let mut stopped = false;
+        let mut replaced = false;
         // Leave arrivals during a batch for the next frame.
         for _ in 0..requests.len() {
             let Ok(Request { command, reply }) = requests.try_recv() else {
                 break;
             };
             let previous = self.controller.status();
+            let loading = matches!(command, ApiCommand::LoadState(_));
             let response = self.dispatch(command);
             let current = self.controller.status();
-            stopped |= previous != MachineStatus::Stopped && current == MachineStatus::Stopped;
+            replaced |= (previous != MachineStatus::Stopped && current == MachineStatus::Stopped)
+                || (loading && response.0.is_success());
             self.shared.lock().unwrap().lifecycle = current;
             let _ = reply.send(response);
         }
-        stopped
+        replaced
     }
 
     fn dispatch(&mut self, command: ApiCommand) -> ApiJsonResponse {
@@ -110,6 +116,8 @@ impl<'a> DesktopSession<'a> {
             );
         }
         let result = match (command, self.controller.status()) {
+            (ApiCommand::SaveState { slot, overwrite }, _) => return self.save(&slot, overwrite),
+            (ApiCommand::LoadState(slot), _) => return self.load(&slot),
             (ApiCommand::Start, Stopped) => self.start(),
             (ApiCommand::Stop, Running | Suspended) => self.stop(),
             (ApiCommand::Start | ApiCommand::Stop, _)
@@ -189,7 +197,7 @@ impl<'a> DesktopSession<'a> {
     fn swap(&mut self, index: usize, replacement: Option<(String, Vec<u8>)>) -> Result<(), String> {
         let old = self.shared.lock().unwrap().floppy[index].clone();
         let path = if let Some(machine) = self.controller.running_mut() {
-            if let (Some(previous), Some((path, _))) = (&old, &replacement)
+            if let (Some(MountedDisk::File(previous)), Some((path, _))) = (&old, &replacement)
                 && machine.floppy_dirty(index)
                 && (previous == path
                     || super::existing_paths_match(Path::new(previous), Path::new(path)))
@@ -197,7 +205,7 @@ impl<'a> DesktopSession<'a> {
                 // The bytes read by the API predate the dirty in-memory image.
                 return Ok(());
             }
-            flush_drive(&machine.floppy.drives[index], old.as_deref())?;
+            flush_drive(&machine.floppy.drives[index], old.as_ref())?;
             if let Some((path, data)) = replacement {
                 machine.insert_floppy(index, data);
                 Some(path)
@@ -208,7 +216,7 @@ impl<'a> DesktopSession<'a> {
         } else {
             replacement.map(|(path, _)| path)
         };
-        self.shared.lock().unwrap().floppy[index] = path;
+        self.shared.lock().unwrap().floppy[index] = path.map(MountedDisk::File);
         Ok(())
     }
 
@@ -253,7 +261,7 @@ impl<'a> DesktopSession<'a> {
         machine.set_floppy_speed_percent(speed);
         machine.audio.apply_separation(separation);
         for (drive, path) in paths.iter().enumerate() {
-            if let Some(path) = path {
+            if let Some(MountedDisk::File(path)) = path {
                 machine.insert_floppy(
                     drive,
                     fs::read(path).map_err(|e| format!("DF{drive}: {e}"))?,
@@ -277,7 +285,7 @@ impl<'a> DesktopSession<'a> {
     }
 
     /// Retain the complete session until all requested host writes succeed.
-    pub fn stop(&mut self) -> Result<(), String> {
+    fn finish_current(&mut self) -> Result<(), String> {
         let running = self.controller.status() == MachineStatus::Running;
         let frozen = self.controller.suspend().ok_or("Already stopped")?.state();
         let paths = self.shared.lock().unwrap().floppy.clone();
@@ -291,7 +299,18 @@ impl<'a> DesktopSession<'a> {
         drop(self.controller.stop());
         self.deferred.clear();
         self.network.disconnect();
+        self.restored_frame = None;
+        Ok(())
+    }
+
+    pub fn stop(&mut self) -> Result<(), String> {
+        self.finish_current()?;
         let mut state = self.shared.lock().unwrap();
+        if let Some(mounts) = self.cold_floppies.take() {
+            state.floppy = mounts;
+            state.hdf_path.clone_from(&self.launch.hdf_path);
+            state.hdf_write_policy = self.launch.hdf_write_policy;
+        }
         state.lifecycle = self.controller.status();
         state.network_status = rumiga_api::NetworkStatus::from_config(&state.network);
         state.fps = 0.0;
@@ -335,7 +354,7 @@ pub fn attach_diagnostics(machine: &mut Emulator, args: &LaunchArgs) -> Result<(
 fn finalize(
     state: &rumiga_core::MachineState,
     args: &LaunchArgs,
-    paths: &[Option<String>; 4],
+    paths: &[Option<MountedDisk>; 4],
 ) -> Result<(), String> {
     if let (Some(path), Some(recorder)) = (&args.record_input, &state.input_recorder) {
         let recording =
@@ -385,6 +404,8 @@ pub fn sync_keys(machine: &mut Emulator, previous: &mut Vec<Key>, current: Vec<K
     }
     *previous = current;
 }
+
+mod images;
 
 #[cfg(test)]
 mod tests;

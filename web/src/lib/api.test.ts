@@ -12,6 +12,9 @@ import {
   getSupportBundle,
   getWifiStatus,
   insertFloppy,
+  listMachineStates,
+  loadMachineState,
+  saveMachineState,
   machineScreenshotUrl,
   pauseMachine,
   resetMachine,
@@ -71,6 +74,24 @@ describe('API contract', () => {
     expect(request?.body).toBe(JSON.stringify({ separation: 50 }));
 
     await expect(getMachineStatus()).rejects.toThrow('Unavailable (E_TEST)');
+  });
+
+  it('sends only slot names and explicit overwrite intent for machine states', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(new Response('{}', { status: 200 })),
+    );
+    await listMachineStates();
+    await saveMachineState({ name: 'Intro', overwrite: false });
+    await loadMachineState({ name: 'Intro' });
+    expect(fetchMock.mock.calls).toEqual([
+      ['/api/machine/states', { cache: 'no-store' }],
+      ['/api/machine/state/save', expect.objectContaining({
+        method: 'POST', body: JSON.stringify({ name: 'Intro', overwrite: false }),
+      })],
+      ['/api/machine/state/load', expect.objectContaining({
+        method: 'POST', body: JSON.stringify({ name: 'Intro' }),
+      })],
+    ]);
   });
 
   it('covers the remaining client endpoints', async () => {

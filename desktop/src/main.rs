@@ -5,6 +5,7 @@
 
 mod network;
 mod session;
+mod slots;
 mod storage;
 
 use std::fmt::Write as _;
@@ -50,6 +51,11 @@ struct Asset;
 enum ApiCommand {
     Start,
     Stop,
+    SaveState {
+        slot: slots::Slot,
+        overwrite: bool,
+    },
+    LoadState(slots::Slot),
     Reset,
     Pause,
     Resume,
@@ -67,6 +73,21 @@ enum ApiCommand {
     Configure(Box<rumiga_api::MachineConfig>),
 }
 
+#[derive(Clone, Debug)]
+enum MountedDisk {
+    File(String),
+    Embedded,
+}
+
+impl MountedDisk {
+    fn label(&self) -> &str {
+        match self {
+            Self::File(path) => path,
+            Self::Embedded => "Embedded disk",
+        }
+    }
+}
+
 struct SharedState {
     pub lifecycle: MachineStatus,
     pub fps: f32,
@@ -75,7 +96,7 @@ struct SharedState {
     pub slow_ram_kb: u32,
     pub fast_ram_kb: u32,
     pub rom_file: String,
-    pub floppy: [Option<String>; 4],
+    pub floppy: [Option<MountedDisk>; 4],
     pub floppy_speed_percent: u16,
     pub hdf_path: Option<String>,
     pub hdf_write_policy: rumiga_api::HdfWritePolicy,
@@ -215,6 +236,21 @@ async fn static_handler(
 }
 
 impl SharedState {
+    fn floppy_names(&self) -> [Option<String>; 4] {
+        self.floppy
+            .each_ref()
+            .map(|mount| mount.as_ref().map(|disk| disk.label().to_owned()))
+    }
+
+    fn publish_frame(&mut self, frame: &CaptureFrame, framebuffer: &[u16], active_height: usize) {
+        self.screenshot_width = u32::try_from(frame.width).unwrap_or(u32::MAX);
+        self.screenshot_height = u32::try_from(frame.height).unwrap_or(u32::MAX);
+        copy_rgb565_to_argb(&frame.pixels, &mut self.screenshot);
+        self.native_screenshot_width = u32::try_from(WIDTH).unwrap_or(u32::MAX);
+        self.native_screenshot_height = u32::try_from(active_height).unwrap_or(u32::MAX);
+        copy_rgb565_to_argb(framebuffer, &mut self.native_screenshot);
+    }
+
     fn status(&self) -> rumiga_api::MachineStatus {
         let running = self.lifecycle == MachineStatus::Running;
         rumiga_api::MachineStatus {
@@ -246,7 +282,7 @@ async fn get_config(State(state): State<MachineHandle>) -> axum::response::Json<
             slow_ram_kb: s.slow_ram_kb,
             fast_ram_kb: s.fast_ram_kb,
             rom_file: s.rom_file.clone(),
-            floppy: s.floppy.clone(),
+            floppy: s.floppy_names(),
             floppy_speed_percent: s.floppy_speed_percent,
             hdf_path: s.hdf_path.clone(),
             hdf_write_policy: s.hdf_write_policy,
@@ -319,7 +355,9 @@ fn support_bundle_from_state(s: &SharedState) -> rumiga_api::SupportBundle {
             rom_name: support_file_name(&s.rom_file),
             hdf_name: s.hdf_path.as_deref().and_then(support_file_name),
             floppies: std::array::from_fn(|index| {
-                s.floppy[index].as_deref().and_then(support_file_name)
+                s.floppy[index]
+                    .as_ref()
+                    .and_then(|disk| support_file_name(disk.label()))
             }),
         },
         screenshot: rumiga_api::SupportScreenshotSummary {
@@ -920,6 +958,21 @@ const DESKTOP_API_ENDPOINTS: &[rumiga_api::ApiEndpoint] = &[
         rumiga_api::ApiResponseFormat::Json,
     ),
     rumiga_api::ApiEndpoint::new(
+        "GET",
+        rumiga_api::MACHINE_STATES_PATH,
+        rumiga_api::ApiResponseFormat::Json,
+    ),
+    rumiga_api::ApiEndpoint::new(
+        "POST",
+        rumiga_api::MACHINE_STATE_SAVE_PATH,
+        rumiga_api::ApiResponseFormat::Json,
+    ),
+    rumiga_api::ApiEndpoint::new(
+        "POST",
+        rumiga_api::MACHINE_STATE_LOAD_PATH,
+        rumiga_api::ApiResponseFormat::Json,
+    ),
+    rumiga_api::ApiEndpoint::new(
         "POST",
         rumiga_api::MACHINE_FLOPPY_INSERT_PATH,
         rumiga_api::ApiResponseFormat::Json,
@@ -1462,7 +1515,7 @@ fn main() {
         slow_ram_kb: config_summary.slow_ram_size / 1024,
         fast_ram_kb: config_summary.fast_ram_size / 1024,
         rom_file: launch_args.rom_path.clone(),
-        floppy: floppy_paths,
+        floppy: floppy_paths.map(|path| path.map(MountedDisk::File)),
         floppy_speed_percent: launch_args.floppy_speed_percent,
         hdf_path: launch_args.hdf_path.clone(),
         hdf_write_policy: launch_args.hdf_write_policy,
@@ -1513,6 +1566,9 @@ fn main() {
                 .route(rumiga_api::MACHINE_RESUME_PATH, post(post_resume))
                 .route(rumiga_api::MACHINE_START_PATH, post(post_start))
                 .route(rumiga_api::MACHINE_STOP_PATH, post(post_stop))
+                .route(rumiga_api::MACHINE_STATES_PATH, get(slots::list))
+                .route(rumiga_api::MACHINE_STATE_SAVE_PATH, post(slots::save))
+                .route(rumiga_api::MACHINE_STATE_LOAD_PATH, post(slots::load))
                 .route(
                     rumiga_api::MACHINE_FLOPPY_INSERT_PATH,
                     post(post_floppy_insert),
@@ -1592,6 +1648,19 @@ fn main() {
             frames_since_sample = 0;
             sample_started = clock.now();
             video.clear();
+            if let Some(frame) = session.restored_frame.take() {
+                last_y_start = frame.source_y_start;
+                last_y_end = frame.source_y_end;
+                last_presented_height = frame.height;
+                if let Err(error) = video.present_frame(
+                    &frame.pixels,
+                    u32::try_from(frame.width).unwrap_or(u32::MAX),
+                    u32::try_from(frame.height).unwrap_or(u32::MAX),
+                ) {
+                    eprintln!("Failed to present restored frame: {error}");
+                    break;
+                }
+            }
         }
 
         if let Some(emulator) = session.controller.running_mut() {
@@ -1683,12 +1752,7 @@ fn main() {
 
             {
                 let mut s = shared_state.lock().unwrap();
-                s.screenshot_width = u32::try_from(frame.width).unwrap_or(u32::MAX);
-                s.screenshot_height = u32::try_from(frame.height).unwrap_or(u32::MAX);
-                copy_rgb565_to_argb(&frame.pixels, &mut s.screenshot);
-                s.native_screenshot_width = u32::try_from(WIDTH).unwrap_or(u32::MAX);
-                s.native_screenshot_height = u32::try_from(active_height).unwrap_or(u32::MAX);
-                copy_rgb565_to_argb(framebuffer, &mut s.native_screenshot);
+                s.publish_frame(&frame, framebuffer, active_height);
                 s.network_status = network_status;
             }
             emulator.clear_frame_ready();
@@ -1749,9 +1813,15 @@ fn report_keyboard(keys: &rumiga_platform::BoundedQueue<(u8, bool)>) {
     }
 }
 
-fn flush_drive(drive: &rumiga_core::floppy::DriveState, path: Option<&str>) -> Result<(), String> {
+fn flush_drive(
+    drive: &rumiga_core::floppy::DriveState,
+    mount: Option<&MountedDisk>,
+) -> Result<(), String> {
     if drive.dirty {
-        let path = path.ok_or("Dirty floppy has no backing path")?;
+        let MountedDisk::File(path) = mount.ok_or("Dirty floppy has no backing path")? else {
+            // Embedded media are persisted only by an explicit machine save.
+            return Ok(());
+        };
         let data = drive
             .data
             .as_deref()
@@ -1764,10 +1834,10 @@ fn flush_drive(drive: &rumiga_core::floppy::DriveState, path: Option<&str>) -> R
 fn flush_dirty_media(
     state: &rumiga_core::MachineState,
     launch_args: &LaunchArgs,
-    floppy_paths: &[Option<String>; 4],
+    floppy_paths: &[Option<MountedDisk>; 4],
 ) -> Result<(), String> {
     for (drive, path) in state.floppy.drives.iter().zip(floppy_paths) {
-        flush_drive(drive, path.as_deref())?;
+        flush_drive(drive, path.as_ref())?;
     }
     let ide = &state.memory.ide;
     if ide.hdf_dirty && launch_args.hdf_write_policy == rumiga_api::HdfWritePolicy::Writeback {
@@ -4293,7 +4363,9 @@ mod tests {
         let mut state = default_shared_state();
         state.rom_file = "/Users/fabian/roms/kick.a1200.rom".to_owned();
         state.hdf_path = Some("/Users/fabian/disks/workbench.hdf".to_owned());
-        state.floppy[0] = Some("/Users/fabian/disks/install.adf".to_owned());
+        state.floppy[0] = Some(MountedDisk::File(
+            "/Users/fabian/disks/install.adf".to_owned(),
+        ));
         state.network_status = rumiga_api::NetworkStatus::from_config(&rumiga_api::NetworkConfig {
             backend: rumiga_api::NetworkBackend::Slirp,
             ..rumiga_api::NetworkConfig::default()

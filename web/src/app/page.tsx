@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element -- live emulator screenshots are served by the local REST endpoint. */
 'use client';
 
+import MachineStates from './MachineStates';
 import { useEffect, useState, useRef } from 'react';
 import {
   getMachineStatus,
@@ -254,7 +255,7 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          <div className="relative rounded-2xl overflow-hidden border border-zinc-800/80 bg-zinc-950 shadow-2xl flex-1 flex items-center justify-center min-h-[360px] group">
+          <div className="relative rounded-2xl overflow-hidden border border-zinc-800/80 bg-zinc-950 shadow-2xl flex items-center justify-center min-h-[360px] group">
             {status?.lifecycle === 'Stopped' ? (
               <span className="text-zinc-400">Machine stopped</span>
             ) : <img
@@ -267,6 +268,10 @@ export default function DashboardPage() {
               }}
             />}
           </div>
+          <MachineStates lifecycle={status?.lifecycle} onLoaded={() => {
+            loadData();
+            setScreenshotUrl(machineScreenshotUrl(Date.now(), screenshotKind));
+          }} />
         </div>
 
         {/* Right Column: Controls & System Config (5 cols) */}

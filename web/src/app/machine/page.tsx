@@ -1,10 +1,12 @@
 'use client';
 
+import MachineStates from '../MachineStates';
 import { useEffect, useState } from 'react';
 import {
   getMachineConfig,
   updateMachineConfig,
   startMachine,
+  resumeMachine,
   stopMachine,
   getMachineStatus,
   getSupportBundle,
@@ -151,10 +153,10 @@ export default function MachinePage() {
     }
   }
 
-  async function handleStart() {
+  async function handleStartOrResume() {
     setError(null);
     try {
-      const r = await startMachine();
+      const r = await (status?.lifecycle === 'Suspended' ? resumeMachine() : startMachine());
       if (!r.success) setError(r.error ?? 'Start failed');
       else await refreshConfigAndStatus();
     } catch (err: unknown) {
@@ -242,21 +244,22 @@ export default function MachinePage() {
             {supportBusy ? 'Bundling' : 'Support JSON'}
           </button>
           {status && <span className="self-center text-sm text-zinc-400">{status.lifecycle}</span>}
-          {status && (status.lifecycle !== 'Stopped' ? (
+          {status && status.lifecycle !== 'Stopped' && (
             <button
               onClick={handleStop}
               className="rounded bg-red-700 px-3 py-1.5 text-sm font-medium hover:bg-red-600"
             >
               Stop
             </button>
-          ) : (
+          )}
+          {status && status.lifecycle !== 'Running' && (
             <button
-              onClick={handleStart}
+              onClick={handleStartOrResume}
               className="rounded bg-green-700 px-3 py-1.5 text-sm font-medium hover:bg-green-600"
             >
-              Start
+              {status.lifecycle === 'Suspended' ? 'Resume' : 'Start'}
             </button>
-          ))}
+          )}
         </div>
       </div>
 
@@ -266,6 +269,8 @@ export default function MachinePage() {
           Changes take effect on resume. Stop ends the session and discards pending changes.
         </p>
       )}
+
+      <MachineStates lifecycle={status?.lifecycle} onLoaded={refreshConfigAndStatus} />
 
       <form onSubmit={handleSave} className="space-y-4 max-w-lg">
         <fieldset disabled className="space-y-3">

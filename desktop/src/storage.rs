@@ -126,7 +126,7 @@ impl MediaStore {
                     size: 0,
                     is_directory: true,
                 });
-            } else if file_type.is_file() {
+            } else if file_type.is_file() && !name.ends_with(crate::slots::SUFFIX) {
                 files.push(rumiga_api::FileEntry {
                     name,
                     size: entry.metadata().map_err(StorageError::Io)?.len(),

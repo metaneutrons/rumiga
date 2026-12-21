@@ -25,10 +25,13 @@ const IGNORE_POLICY_PATH: &str = "evidence/ignored-tests.json";
 const RUST_API_PATH: &str = "crates/rumiga-api/src/lib.rs";
 const TYPESCRIPT_API_PATH: &str = "web/src/lib/api.ts";
 
-const DTO_STRUCTS: [&str; 25] = [
+const DTO_STRUCTS: [&str; 28] = [
     "FileEntry",
     "FileListResponse",
     "FormatRequest",
+    "SaveStateRequest",
+    "LoadStateRequest",
+    "SavedState",
     "FloppyInsertRequest",
     "FloppyEjectRequest",
     "AudioSeparationRequest",
@@ -1707,9 +1710,9 @@ export const API_ENDPOINTS = [
         let evidence =
             build_control_plane_evidence(&root, &source).expect("control-plane evidence");
         assert!(evidence.failures.is_empty(), "{:?}", evidence.failures);
-        assert_eq!(evidence.summary.structs, 25);
+        assert_eq!(evidence.summary.structs, 28);
         assert_eq!(evidence.summary.enums, 11);
-        assert_eq!(evidence.summary.endpoints, 20);
+        assert_eq!(evidence.summary.endpoints, 23);
         let catalog = read_json(&root.join(CATALOG_PATH)).expect("scenario catalog");
         let report = super::build_compatibility_report(&catalog, &evidence, &source);
         assert_eq!(report.summary.pass, 0);
