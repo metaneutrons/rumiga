@@ -42,8 +42,10 @@ default = ["std", "fpu"]
 std = []
 no_std = []
 fpu = []
+state = ["dep:serde"]
 
 [dependencies]
+serde = { workspace = true, optional = true }
 
 [dev-dependencies.serde]
 workspace = true

@@ -71,6 +71,8 @@ pub mod network;
 pub mod playfield;
 pub mod replay;
 pub mod sprites;
+#[cfg(feature = "std")]
+mod state;
 pub mod video;
 
 /// Diagnostic record transport contract implemented by platform adapters.

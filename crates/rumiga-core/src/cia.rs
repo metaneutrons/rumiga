@@ -55,6 +55,7 @@ const ICR_SET: u8 = 1 << 7;
 
 /// Observable timer-control statistics for boot and scheduler evidence.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct CiaTimerStats {
     /// Number of control writes that transitioned the timer from stopped to running.
     pub start_writes: u64,
@@ -82,6 +83,7 @@ impl CiaTimerStats {
 
 /// State of a single CIA 8520 chip.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct CiaState {
     /// Peripheral Data Register A.
     pub pra: u8,
@@ -422,6 +424,7 @@ impl Default for CiaState {
 
 /// A pair of CIA chips (CIA-A and CIA-B) as found in the Amiga.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct CiaPair {
     /// CIA-A (directly drives keyboard, gameports, disk, LED).
     pub cia_a: CiaState,

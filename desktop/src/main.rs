@@ -1913,24 +1913,8 @@ fn flush_dirty_media(
 }
 
 fn atomic_write_file(path: &Path, data: &[u8]) -> Result<(), String> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| format!("Invalid output path '{}'", path.display()))?;
-    let tmp_path = parent.join(format!(".{file_name}.rumiga-tmp-{}", process::id()));
-
-    fs::write(&tmp_path, data).map_err(|e| {
-        format!(
-            "Failed to write temporary file '{}': {e}",
-            tmp_path.display()
-        )
-    })?;
-    if let Err(e) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("Failed to replace file '{}': {e}", path.display()));
-    }
-    Ok(())
+    rumiga_desktop::atomic_write_file(path, data)
+        .map_err(|error| format!("Failed to write '{}': {error}", path.display()))
 }
 
 fn write_hdf_snapshot_if_requested(

@@ -17,6 +17,7 @@ pub(crate) const HPOS_MAX: u16 = crate::events::LINE_CLOCKS - 1;
 
 /// Custom chip register state.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct CustomChipState {
     /// DMA control register (active value, without set/clear bit).
     pub dmacon: u16,

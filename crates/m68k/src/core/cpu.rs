@@ -24,6 +24,7 @@ pub const FC_SUPERVISOR_PROGRAM: u32 = 6;
 ///
 /// Matches Musashi's `m68ki_cpu_core` layout for compatibility.
 #[derive(Debug)]
+#[cfg_attr(feature = "state", derive(serde::Serialize, serde::Deserialize))]
 pub struct CpuCore {
     // ========== Registers ==========
     /// Data and Address registers (D0-D7, A0-A7)

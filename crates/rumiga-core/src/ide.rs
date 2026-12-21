@@ -26,6 +26,7 @@ pub const IDE_STATUS_ERR: u8 = 0x01;
 
 /// ATA registers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub enum DataDirection {
     None,
     Read,
@@ -34,6 +35,7 @@ pub enum DataDirection {
 
 /// Source of the currently active HDF CHS translation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub enum HdfGeometrySource {
     None,
     IdeFallback,
@@ -53,6 +55,7 @@ impl HdfGeometrySource {
 
 /// Parsed Amiga Rigid Disk Block geometry evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct RdbGeometry {
     pub detected: bool,
     pub usable: bool,
@@ -88,6 +91,7 @@ impl RdbGeometry {
 
 /// Simplified ATA-2 controller state machine.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct AtaController {
     pub status: u8,
     pub error: u8,
@@ -101,11 +105,13 @@ pub struct AtaController {
     pub command_log: Vec<u8>,
 
     /// 512-byte sector data buffer for active transfers.
+    #[cfg_attr(feature = "std", serde(with = "serde_bytes"))]
     pub data_buffer: Vec<u8>,
     pub data_index: usize,
     pub data_direction: DataDirection,
 
     /// Backing hardfile image contents.
+    #[cfg_attr(feature = "std", serde(with = "serde_bytes"))]
     pub disk_data: Option<Vec<u8>>,
     pub hdf_dirty: bool,
 
@@ -127,6 +133,14 @@ impl Default for AtaController {
 }
 
 impl AtaController {
+    #[cfg(feature = "std")]
+    pub(crate) fn valid_state(&self) -> bool {
+        self.data_direction == DataDirection::None
+            || (self.data_index < self.data_buffer.len()
+                && self.data_buffer.len() % 512 == 0
+                && self.data_buffer.len() <= 256 * 512)
+    }
+
     /// Create a new ATA controller in default signature state.
     #[must_use]
     pub const fn new() -> Self {

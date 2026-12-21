@@ -51,6 +51,7 @@ pub enum EventType {
 
 /// A single event slot.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 struct EventSlot {
     /// Whether this event is pending.
     active: bool,
@@ -60,6 +61,7 @@ struct EventSlot {
 
 /// Fixed-size cycle-accurate event scheduler.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct EventScheduler {
     /// Current cycle counter.
     current_cycle: u64,

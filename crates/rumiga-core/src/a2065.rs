@@ -100,6 +100,7 @@ pub struct A2065Status {
 /// A2065-compatible device with Zorro II autoconfig, board RAM, and LANCE CSR shell.
 #[derive(Clone, Debug)]
 #[allow(clippy::struct_excessive_bools)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct A2065 {
     enabled: bool,
     configured: bool,
@@ -108,7 +109,9 @@ pub struct A2065 {
     map_hi: u8,
     map_lo: u8,
     mac_address: MacAddress,
+    #[cfg_attr(feature = "std", serde(with = "serde_bytes"))]
     ram: Vec<u8>,
+    #[cfg_attr(feature = "std", serde(with = "crate::state::fixed"))]
     csr: [u16; RAP_SIZE],
     rap: u16,
     initialized: bool,
@@ -134,6 +137,18 @@ impl Default for A2065 {
 }
 
 impl A2065 {
+    #[cfg(feature = "std")]
+    pub(crate) fn valid_state(&self) -> bool {
+        let valid_ring = |len: usize, offset: usize| {
+            (len == 0 && offset == 0) || (len.is_power_of_two() && len <= 128 && offset < len)
+        };
+        self.ram.len() == RAM_SIZE
+            && self.rap <= RAP_MASK
+            && MacAddress::from_unicast_octets(self.mac_address.octets()).is_ok()
+            && valid_ring(self.receive_ring_len, self.receive_ring_offset)
+            && valid_ring(self.transmit_ring_len, self.transmit_ring_offset)
+    }
+
     /// Create an absent A2065 device.
     #[must_use]
     pub fn new_disabled() -> Self {

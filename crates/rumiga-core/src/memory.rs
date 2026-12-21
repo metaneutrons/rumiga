@@ -69,6 +69,7 @@ const IDE_DRVADDR_REG: usize = 0x0407;
 
 /// Memory configuration for a specific Amiga model.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct MemoryConfig {
     /// Chip RAM size in bytes (512KB, 1MB, or 2MB).
     pub chip_ram_size: u32,
@@ -152,19 +153,25 @@ const CUSTOM_REG_COUNT: usize = 256;
 
 /// The Amiga memory subsystem implementing m68k's `AddressBus` trait.
 #[allow(clippy::struct_excessive_bools)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct AmigaMemory {
     config: MemoryConfig,
     /// Amiga chip RAM buffer.
+    #[cfg_attr(feature = "std", serde(with = "serde_bytes"))]
     pub chip_ram: Vec<u8>,
     /// Optional slow RAM at $C00000.
+    #[cfg_attr(feature = "std", serde(with = "serde_bytes"))]
     pub slow_ram: Vec<u8>,
+    #[cfg_attr(feature = "std", serde(with = "serde_bytes"))]
     fast_ram: Vec<u8>,
+    #[cfg_attr(feature = "std", serde(with = "serde_bytes"))]
     rom: Vec<u8>,
     /// Legacy diagnostic for ROM mutation; ROM loading must leave Kickstart bytes intact.
     pub rom_drive_step_patch_applied: bool,
     /// When true, ROM is overlaid at address 0 (after reset, before first write to CIA).
     pub overlay: bool,
     /// Shadow copy of custom chip registers (256 words at offsets $000–$1FE).
+    #[cfg_attr(feature = "std", serde(with = "crate::state::fixed"))]
     pub custom_regs: [u16; CUSTOM_REG_COUNT],
     /// Log of register writes this scanline: (offset, value) pairs.
     reg_write_log: Vec<(u16, u16)>,
@@ -197,6 +204,23 @@ pub struct AmigaMemory {
 }
 
 impl AmigaMemory {
+    #[cfg(feature = "std")]
+    pub(crate) fn matches_configuration(
+        &self,
+        cpu: m68k::CpuType,
+        standard: VideoStandard,
+    ) -> bool {
+        let config = &self.config;
+        self.chip_ram.len() == config.chip_ram_size as usize
+            && self.slow_ram.len() == config.slow_ram_size as usize
+            && self.fast_ram.len() == config.fast_ram_size as usize
+            && self.rom.len() == config.rom_size as usize
+            && !self.chip_ram.is_empty()
+            && !self.rom.is_empty()
+            && config.cpu_type == cpu
+            && config.video_standard == standard
+    }
+
     /// Create a new memory subsystem with the given configuration.
     ///
     /// ROM data must be loaded separately via [`Self::load_rom`].

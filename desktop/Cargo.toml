@@ -12,6 +12,7 @@ categories.workspace = true
 publish = false
 
 [dependencies]
+tempfile = { workspace = true }
 minifb = { workspace = true }
 m68k = { workspace = true, features = ["std", "fpu"] }
 png = "0.18"

@@ -38,6 +38,11 @@ use rumiga_platform::{BoundedQueue, OverflowPolicy, QueueAdmission};
 use crate::replay::{InputEvent, InputRecorder, InputRecording, ReplayError};
 
 mod scanline;
+mod suspend;
+
+pub use suspend::SuspendedMachine;
+#[cfg(feature = "std")]
+pub use suspend::{MAX_STATE_BYTES, StateError};
 
 /// Display width in pixels.
 const DISPLAY_WIDTH: usize = playfield::DISPLAY_WIDTH as usize;
@@ -68,6 +73,7 @@ pub const EARLY_VIDEO_SCANLINE_DUMP: usize = 24;
 
 /// Video register snapshot from the most recent rendered bitplane scanline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct VideoScanlineSnapshot {
     /// Beam vertical position.
     pub vpos: u16,
@@ -96,6 +102,7 @@ pub struct VideoScanlineSnapshot {
     /// Bitplane pointers at the start of this scanline.
     pub bplpt: [u32; playfield::MAX_PLANES],
     /// Chip RAM words sampled from each bitplane pointer at the start of this scanline.
+    #[cfg_attr(feature = "std", serde(with = "crate::state::planes"))]
     pub bitplane_words: [[u16; VIDEO_SCANLINE_WORD_DUMP]; playfield::MAX_PLANES],
     /// Active plane count.
     pub num_planes: usize,
@@ -135,6 +142,8 @@ const fn translate_amiga_keycode(keycode: u8) -> u8 {
 }
 
 /// Main emulator state combining CPU and all chipset subsystems.
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "std", serde(remote = "Self"))]
 pub struct Emulator {
     /// m68k CPU core.
     pub cpu: CpuCore,
@@ -176,10 +185,13 @@ pub struct Emulator {
     /// booting guest writes custom registers on nearly every scanline, so the previous
     /// `collect()` allocated roughly once per scanline, which a one-minute measurement
     /// showed as 978,521 allocations.
+    #[cfg_attr(feature = "std", serde(skip))]
     guest_reg_writes: Vec<(u16, u16)>,
     /// Palette writes retained until the beam reaches their horizontal position.
+    #[cfg_attr(feature = "std", serde(skip))]
     copper_writes: Vec<playfield::PaletteWrite>,
     /// Optional injected sink for instruction tracing.
+    #[cfg_attr(feature = "std", serde(skip))]
     trace_sink: Option<Box<dyn TraceSink + Send>>,
     /// Optional trace limit (number of instructions).
     trace_limit: Option<u64>,
@@ -196,6 +208,7 @@ pub struct Emulator {
     /// Most recent scanline that rendered active bitplanes.
     pub last_video_scanline: Option<VideoScanlineSnapshot>,
     /// Pending keyboard events (keycode, pressed).
+    #[cfg_attr(feature = "std", serde(with = "suspend::keyboard"))]
     key_events: BoundedQueue<(u8, bool)>,
     /// Mouse delta X accumulator.
     mouse_dx: i16,

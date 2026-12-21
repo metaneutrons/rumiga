@@ -285,3 +285,40 @@ fn a1200_rom_and_hdf_issue_a_read_sector_command() {
         ide.command_log
     );
 }
+
+#[cfg(feature = "std")]
+#[test]
+#[ignore = "requires a local Kickstart 1.3 ROM"]
+fn kickstart_mid_frame_restore_tracks_uninterrupted_execution() {
+    use rumiga_core::emulator::SuspendedMachine;
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.load_rom(&read_media(
+        "RUMIGA_A500_KICK13_ROM",
+        "kick.a500.34.005.rom",
+    ));
+    for _ in 0..100 {
+        machine.run_frame();
+    }
+    for _ in 0..137 {
+        machine.run_scanline();
+    }
+    let stopped = machine.suspend();
+    let bytes = stopped.to_bytes().unwrap();
+    let mut restored = SuspendedMachine::from_bytes(&bytes).unwrap().resume();
+    let mut original = stopped.resume();
+    assert_eq!(restored.chipset.vpos, 137);
+    for line in 0..625 {
+        original.run_scanline();
+        restored.run_scanline();
+        assert_eq!(original.cpu.pc, restored.cpu.pc, "PC at line {line}");
+        assert_eq!(
+            original.total_cycles, restored.total_cycles,
+            "cycles at line {line}"
+        );
+        assert_eq!(
+            original.chipset.intreq, restored.chipset.intreq,
+            "IRQ at line {line}"
+        );
+    }
+    assert!(original.suspend().to_bytes().unwrap() == restored.suspend().to_bytes().unwrap());
+}

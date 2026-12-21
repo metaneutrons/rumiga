@@ -49,6 +49,7 @@ pub const RECORDING_HEADER: &str = "rumiga.input-recording.v1";
 
 /// One input action delivered to the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub enum InputEvent {
     /// A key press or release, using Amiga raw keycodes.
     Key {
@@ -79,6 +80,7 @@ pub enum InputEvent {
 
 /// One event and the emulated frame it belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct RecordedInput {
     /// Emulated frame index, counted by the machine rather than by a shell.
     pub frame: u64,
@@ -127,6 +129,7 @@ impl core::error::Error for ReplayError {}
 
 /// An ordered sequence of input events with their frames.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct InputRecording {
     events: Vec<RecordedInput>,
 }
@@ -328,6 +331,7 @@ fn parse_flag(field: Option<&str>, line: u32) -> Result<bool, ReplayError> {
 /// Button state is stored only when it changes, because it is state rather than an
 /// event and is delivered every frame by at least one shell.
 #[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct InputRecorder {
     events: Vec<RecordedInput>,
     last_buttons: Option<(bool, bool)>,

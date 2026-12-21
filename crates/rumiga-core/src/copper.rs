@@ -16,6 +16,7 @@ const SAFE_REG_MIN: u16 = 0x40;
 
 /// Execution state of the Copper coprocessor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub enum CopperExecState {
     /// Copper is idle (DMA disabled or waiting forever).
     #[default]
@@ -42,6 +43,7 @@ pub enum CopperAction {
 
 /// Copper coprocessor state.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct CopperState {
     /// Copper list 1 pointer.
     pub cop1lc: u32,

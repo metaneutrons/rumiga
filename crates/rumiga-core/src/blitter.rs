@@ -26,6 +26,7 @@ const MAX_WIDTH: u16 = 64;
 
 /// Blitter state holding all registers and status flags.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct BlitterState {
     /// Control register 0: ASH\[15:12\], use flags\[11:8\], minterm\[7:0\].
     pub bltcon0: u16,

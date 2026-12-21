@@ -24,6 +24,7 @@ pub const OUTPUT_SAMPLE_RATE: u32 = 44_100;
 
 /// Per-channel stereo mix configuration.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct ChannelMix {
     /// Left channel percentage (0–100).
     pub left_pct: u8,
@@ -33,6 +34,7 @@ pub struct ChannelMix {
 
 /// State of a single Paula audio channel.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct AudioChannel {
     /// Sample pointer (`AUDxLC`).
     pub ptr: u32,
@@ -81,6 +83,7 @@ impl Default for AudioChannel {
 
 /// Paula audio state for all four channels.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct AudioState {
     /// The four audio channels.
     pub channels: [AudioChannel; NUM_CHANNELS],

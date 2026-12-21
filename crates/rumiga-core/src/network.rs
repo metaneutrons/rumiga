@@ -9,6 +9,7 @@ use core::fmt;
 
 /// A validated Ethernet MAC address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct MacAddress {
     octets: [u8; 6],
 }
@@ -118,6 +119,7 @@ impl MacAddress {
 
 /// Packet counters exposed to diagnostics and evidence manifests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct NetworkCounters {
     /// Packets accepted from the guest transmit ring.
     pub tx_packets: u64,

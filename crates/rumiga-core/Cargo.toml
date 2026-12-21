@@ -13,10 +13,17 @@ publish = false
 
 [features]
 default = ["std"]
-std = ["m68k/std", "m68k/fpu"]
+std = [
+    "m68k/std", "m68k/fpu", "m68k/state",
+    "dep:crc32fast", "dep:rmp-serde", "dep:serde", "dep:serde_bytes",
+]
 no_std = ["m68k/no_std"]
 
 [dependencies]
+crc32fast = { workspace = true, optional = true }
+rmp-serde = { workspace = true, optional = true }
+serde = { workspace = true, optional = true, features = ["std"] }
+serde_bytes = { workspace = true, optional = true }
 m68k = { workspace = true }
 rumiga-platform = { workspace = true }
 

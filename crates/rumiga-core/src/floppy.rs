@@ -58,6 +58,7 @@ pub const fn is_supported_floppy_speed_percent(percent: u16) -> bool {
 
 /// DMA state machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub enum DskDmaState {
     /// DMA is off.
     Off,
@@ -69,8 +70,10 @@ pub enum DskDmaState {
 
 /// State of a single floppy drive.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct DriveState {
     /// ADF image data (`None` = no disk inserted).
+    #[cfg_attr(feature = "std", serde(with = "serde_bytes"))]
     pub data: Option<Vec<u8>>,
     /// MFM-encoded track buffer (built on demand).
     pub mfm_track: Vec<u16>,
@@ -115,6 +118,7 @@ impl Default for DriveState {
 /// Floppy disk controller managing up to four drives.
 #[derive(Clone, Debug)]
 #[allow(clippy::struct_excessive_bools)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct FloppyController {
     /// Drive states for DF0–DF3.
     pub drives: [DriveState; 4],
@@ -161,6 +165,16 @@ pub struct FloppyController {
 }
 
 impl FloppyController {
+    #[cfg(feature = "std")]
+    pub(crate) fn valid_state(&self) -> bool {
+        self.selected <= 0x0f
+            && self.side <= 1
+            && self.direction <= 1
+            && self.bit_offset < 16
+            && is_supported_floppy_speed_percent(self.speed_percent)
+            && self.drives.iter().all(|d| d.id_shift_count < 32)
+    }
+
     /// Create a new floppy controller with all drives empty.
     #[must_use]
     pub fn new() -> Self {

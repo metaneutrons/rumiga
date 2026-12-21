@@ -62,6 +62,7 @@ pub(crate) struct PaletteWrite {
 
 /// Playfield state holding all registers and data needed for bitplane rendering.
 #[derive(Debug, Clone)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 pub struct PlayfieldState {
     /// Bitplane control register 0 (plane count in bits 14-12).
     pub bplcon0: u16,
@@ -92,6 +93,7 @@ pub struct PlayfieldState {
     /// Color palette (32 entries, 12-bit Amiga RGB).
     pub color: [u16; 32],
     /// AGA Color palette (256 entries, 24-bit RGB).
+    #[cfg_attr(feature = "std", serde(with = "crate::state::fixed"))]
     pub color_aga: [u32; 256],
 }
 
