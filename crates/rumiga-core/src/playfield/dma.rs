@@ -186,8 +186,12 @@ impl PlayfieldState {
         }
     }
 
-    fn dma_slots(&self, chips: &crate::chipset::CustomChipState) -> BitplaneDma {
-        if self.num_planes() == 0 || !self.dma_line(chips) || !self.ocs_fetch_mode() {
+    pub(crate) fn dma_slots(&self, chips: &crate::chipset::CustomChipState) -> BitplaneDma {
+        if self.fetch_compare().is_none()
+            || self.num_planes() == 0
+            || !self.dma_line(chips)
+            || !self.ocs_fetch_mode()
+        {
             return BitplaneDma::default();
         }
         let hires = self.bplcon0 & 0x8000 != 0;

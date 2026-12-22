@@ -130,7 +130,8 @@ impl<'a> CpuBus<'a> {
         let dma = self.devices.blitter.busy && self.devices.chipset.dmaen(custom::DMA_BLITTER);
         loop {
             let time = begin + u64::from(wait);
-            let h = ((time - RESET_FETCH_CLOCKS) / 2) % u64::from(LINE_CLOCKS);
+            let line_clock = self.line_clock(time);
+            let h = (line_clock / 2) % u64::from(LINE_CLOCKS);
             let h = u16::try_from(h).expect("horizontal position");
             if dma
                 || self.devices.copper.enabled
@@ -138,18 +139,23 @@ impl<'a> CpuBus<'a> {
             {
                 self.advance_to(time);
             }
-            let display_slot = self.line.dma.plane(h).is_some();
+            let next_line = line_clock >= u64::from(LINE_CLOCKS) * 2;
+            let (display_slot, copper_slot) = if next_line {
+                self.devices.next_line_slots(h)
+            } else {
+                (
+                    self.line.dma.plane(h).is_some(),
+                    self.devices.copper.wants_bus(h),
+                )
+            };
             let reserved = h == crate::chipset::HPOS_MAX
                 || display_slot
                 || matches!(h, 1 | 3 | 5)
-                || self.devices.copper.wants_bus(h);
+                || copper_slot;
             // advance_dma handles display stalls for all bus users.
             if dma && !display_slot && self.devices.blitter.wants_bus() {
                 let yield_cpu = wait >= 6 && self.devices.chipset.dmacon & custom::DMA_BLITPRI == 0;
-                // Arbitration here only covers the current line. The line
-                // scheduler owns the next DMA configuration and Copper list.
-                let boundary = self.line_clock(time) >= u64::from(LINE_CLOCKS) * 2;
-                if reserved || yield_cpu || boundary {
+                if reserved || yield_cpu || next_line {
                     self.devices.blitter.defer_slot();
                     if !reserved {
                         break;

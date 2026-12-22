@@ -40,7 +40,10 @@ every 16 lines when ready. A falling CRA serial-direction bit acknowledges
 the transfer. Unacknowledged bytes repeat after 64 fields.
 
 The Copper fetches on alternate colour clocks. CPU transfers and STOP
-advance the same sequence of DMA slots. A Copper MOVE takes effect on its
+advance the same sequence of DMA slots. For a transfer crossing HSYNC,
+the CPU checks the following line's Copper and display slots on a copy
+of the device state. The scanline runner commits the register writes and
+fetches once. A Copper MOVE takes effect on its
 second fetch. VBlank arms the list restart. The active pointer changes on DMA
 service. WAIT and SKIP also test blitter completion when BFD is clear.
 An OCS MOVE below $80 stops the list until the next strobe. Setting

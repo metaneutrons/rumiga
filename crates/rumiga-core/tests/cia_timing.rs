@@ -462,19 +462,63 @@ fn write_copper_list(code: &mut Vec<u16>, list: &[(u16, u16)]) {
 }
 
 fn copper_program() -> Vec<u16> {
+    copper_rom(&[
+        (0x180, 0xf00),
+        (0x182, 0xf0),
+        (0x184, 0xf),
+        (0x9c, 0x8010),
+        (0xffff, 0xfffe),
+    ])
+}
+
+fn copper_rom(list: &[(u16, u16)]) -> Vec<u16> {
     let mut code = vec![0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001];
-    write_copper_list(
-        &mut code,
-        &[
-            (0x180, 0xf00),
-            (0x182, 0xf0),
-            (0x184, 0xf),
-            (0x9c, 0x8010),
-            (0xffff, 0xfffe),
-        ],
-    );
+    write_copper_list(&mut code, list);
     code.extend([0x33fc, 0x1000, 0xdf, 0xf082, 0x33fc, 0x8280, 0xdf, 0xf096]);
     code
+}
+
+// FS-UAE 3.2.35 PAL dispatch trace. MOVE.L starts at clock 448.
+// Its first data word waits for the strobe and uses slot 0 on line 1.
+// When WAIT releases at slot 0, Copper and refresh occupy slots 2..=6.
+#[test]
+fn copper_wait_across_hsync_arbitrates_the_second_word_of_a_long_read() {
+    let color = (custom::COLOR00, 0xabc);
+    let disable = (custom::DMACON, custom::DMA_COPPER);
+    for (wait, action, end, pc, irq) in [
+        (0x0101, color, 476, 0x100e, custom::INT_COPER),
+        (0x0101, disable, 474, 0x1008, 0),
+        (0x0105, color, 466, 0x1006, 0),
+        (0x0201, color, 466, 0x1004, 0),
+    ] {
+        let mut code = copper_rom(&[
+            (wait, 0xfffe),
+            action,
+            (custom::INTREQ, 0x8010),
+            (0xffff, 0xfffe),
+            (0xffff, 0xfffe),
+        ]);
+        code.extend([0x4e71; 53]);
+        code.extend([0x2038, 0x1000, 0x4e71]); // MOVE.L ($1000).W,D0
+        let mut samples = Vec::new();
+        machine(&code).run_frame_observed(|e, clock| {
+            if clock >= 448 && samples.len() < 2 {
+                samples.push((
+                    clock,
+                    e.copper.pc,
+                    e.chipset.intreq & custom::INT_COPER,
+                    e.cpu.dar[0],
+                ));
+            }
+        });
+        assert_eq!(
+            samples,
+            [
+                (448, 0x1004, 0, 0),
+                (end, pc, irq, u32::from(wait) << 16 | 0xfffe)
+            ]
+        );
+    }
 }
 
 #[test]

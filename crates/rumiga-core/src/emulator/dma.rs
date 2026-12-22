@@ -21,6 +21,37 @@ impl CustomBus<'_> {
         requests
     }
 
+    // A CPU transfer can cross HSYNC before the scanline runner commits
+    // the next line. Resolve bus ownership on a copy so that the runner
+    // still applies Copper writes and bitplane reads exactly once.
+    pub(crate) fn next_line_slots(&self, h: u16) -> (bool, bool) {
+        let mut chips = self.chipset.clone();
+        let restart = chips.advance_scanline();
+        let mut display = self.playfield.dma_slots(&chips);
+        let mut copper = self.copper.clone();
+        if restart {
+            copper.restart_vertical_blank();
+        }
+        for slot in (0..h).step_by(2) {
+            if !copper.enabled || copper.state == CopperExecState::Idle {
+                break;
+            }
+            if display.plane(slot).is_some() {
+                continue;
+            }
+            if let Some(CopperAction::WriteRegister {
+                offset: custom::DMACON,
+                value,
+            }) = copper.dma_slot(self.memory.chip_ram(), chips.vpos, slot, self.blitter.busy)
+            {
+                chips.write_register(custom::DMACON, value);
+                display.set_enabled(slot, chips.dmaen(custom::DMA_BITPLANE));
+                copper.enabled = chips.dmaen(custom::DMA_COPPER);
+            }
+        }
+        (display.plane(h).is_some(), copper.wants_bus(h))
+    }
+
     // The leading clocks of a spilled instruction have already advanced
     // the blitter. Only its new line's raster work is still outstanding.
     pub(super) fn advance_dma(

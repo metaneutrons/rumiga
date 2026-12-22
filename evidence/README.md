@@ -114,7 +114,10 @@ Agreement on control bits says nothing about current blitter status.
 - FS-UAE `src/custom.cpp` (`update_copper`, `COP_start_delay`,
   `COP_strobe_delay1/2`) fetches one word per four CPU clocks.
   The fourth MOVE of the synthetic list raises COPER at clock 268.
-  A contending CPU read takes 18 clocks. The first remaining Copper PC
+  A contending CPU read takes 18 clocks. In the PAL HSYNC probe the long
+  read at clock 448 ends at 476 when WAIT releases on slot 0 of line 1.
+  A Copper MOVE that disables its own DMA frees slot 6 (end at 474).
+  A later WAIT leaves slot 2 free (end at 466). The first remaining Copper PC
   difference in the boot trace is `$23B8` vs `$23BA` at dispatch 1,281,060.
 - FS-UAE `src/custom.cpp` (`test_copper_dangerous`) stops the list on a
   protected OCS MOVE. Continuing the list incorrectly enabled LACE and
