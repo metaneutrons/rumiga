@@ -510,13 +510,18 @@ fn untaken_branches_retain_the_previous_ipl_until_a_poll() {
     }
 }
 
-// FS-UAE 3.2.35 op_42a8_13 and op_2080_13 poll the last transfer.
+// FS-UAE 3.2.35 op_42a8_13, op_2080_13, op_5168_13 and op_20d8_13
+// poll the last transfer. D2 stays zero if that poll catches VERTB.
 // An expired DBF (op_51c8_13) keeps the old IPL through both refills.
 #[test]
 fn memory_and_loop_exit_polls_straddle_vertb() {
     for (padding, ops, expected) in [
         (35_366, &[0x42a8, 0x1000][..], (141_704, 0)), // CLR.L $1000(A0)
         (35_369, &[0x2081][..], (141_704, 0)),         // MOVE.L D1,(A0)
+        (35_367, &[0x5168, 0x1000][..], (141_704, 1)), // SUBQ.W #8,$1000(A0)
+        (35_368, &[0x5168, 0x1000][..], (141_704, 0)), // final write sees IPL
+        (35_366, &[0x22d8][..], (141_704, 1)),         // MOVE.L (A0)+,(A1)+
+        (35_367, &[0x22d8][..], (141_704, 0)),         // final prefetch sees IPL
         (35_369, &[0x7200, 0x51c9, 0xfffc][..], (141_712, 1)), // expired DBF
         (35_367, &[0x4aa8, 0x1000][..], (141_704, 1)), // TST.L, just before IPL
         (35_368, &[0x4aa8, 0x1000][..], (141_704, 0)), // final prefetch sees IPL

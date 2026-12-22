@@ -20,7 +20,7 @@ allowed_licenses = [
 ]
 
 git_sources = [
-    { package = "m68k", repository = "https://github.com/metaneutrons/m68k-rs.git", revision = "42088d056deed48f3041be6fee15c8d0231c72b2" },
+    { package = "m68k", repository = "https://github.com/metaneutrons/m68k-rs.git", revision = "7a888cf9a518cb31469f48e859752dc0ea930512" },
 ]
 advisory_exceptions = []
 

@@ -22,6 +22,9 @@ const TOPICS: Topics<'static> = &[
     ("feat/68000-branch-ipl", None),
     ("feat/68000-clr-long-ipl", None),
     ("feat/68000-move-long-ipl", None),
+    ("feat/68000-subq-ipl", None),
+    ("fix/68000-shift-tail", None),
+    ("fix/68000-nested-irq", None),
     ("fork/portable-interpreter", None),
     ("fork/state-access", Some("fork/portable-interpreter")),
 ];

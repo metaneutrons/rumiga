@@ -2,6 +2,7 @@
 """Exercise the private comparison protocol without a ROM or either emulator."""
 import argparse
 import io
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -40,23 +41,42 @@ class BootProfile(unittest.TestCase):
                     _, boot = record.profile(argparse.ArgumentParser())
                     self.assertEqual(boot, empty / "workbench13")
 
-    def test_changed_disk_stops_comparison_before_launch(self):
+    def test_interactive_boot_has_its_own_reference_and_input(self):
         with tempfile.TemporaryDirectory() as directory:
-            out = Path(directory)
-            disk = out / "boot.adf"
-            disk.write_bytes(bytes(901120))
-            (out / "adf.sha256").write_text(record.digest(disk))
-            trace(out / "fsuae-full.bin")
-            disk.write_bytes(b"X" + bytes(901119))
-            options = argparse.Namespace(workbench=True, check=False)
-            error = io.StringIO()
-            with (patch.object(compare, "ADF", disk),
-                  patch.object(compare, "profile", return_value=(options, out)),
-                  patch.object(compare.subprocess, "run") as run,
-                  redirect_stderr(error), self.assertRaises(SystemExit)):
-                compare.main()
-            self.assertIn("different disk images", error.getvalue())
-            run.assert_not_called()
+            disk = Path(directory) / "boot.adf"
+            disk.write_bytes(bytes(record.ADF_SIZE))
+            with patch.object(record, "ADF", disk), patch("sys.argv", ["record.py", "--interactive"]):
+                args, out = record.profile(argparse.ArgumentParser())
+            self.assertTrue(args.workbench)
+            self.assertEqual(out, record.OUT / "workbench13-mouse")
+        with patch.dict(os.environ, RUMIGA_MOUSE_INPUT="other", RUMIGA_FIELDS="9"):
+            self.assertNotIn("RUMIGA_MOUSE_INPUT", record.trace_env(False))
+            self.assertEqual(record.trace_env(False)["RUMIGA_FIELDS"], "1200")
+            env = record.trace_env(True)
+            self.assertEqual(env["RUMIGA_MOUSE_INPUT"], str(record.MOUSE_INPUT))
+            self.assertEqual(env["RUMIGA_FIELDS"], "4000")
+
+    def test_changed_inputs_stop_comparison_before_launch(self):
+        for mouse, message in [(False, "different disk images"), (True, "different mouse input")]:
+            with self.subTest(mouse=mouse), tempfile.TemporaryDirectory() as directory:
+                out = Path(directory)
+                disk = out / "boot.adf"
+                disk.write_bytes(bytes(record.ADF_SIZE))
+                (out / "adf.sha256").write_text(record.digest(disk))
+                trace(out / "fsuae-full.bin")
+                if mouse:
+                    (out / "input.sha256").write_text("different")
+                else:
+                    disk.write_bytes(b"X" + bytes(record.ADF_SIZE - 1))
+                options = argparse.Namespace(workbench=True, interactive=mouse, check=False)
+                error = io.StringIO()
+                with (patch.object(compare, "ADF", disk),
+                      patch.object(compare, "profile", return_value=(options, out)),
+                      patch.object(compare.subprocess, "run") as run,
+                      redirect_stderr(error), self.assertRaises(SystemExit)):
+                    compare.main()
+                self.assertIn(message, error.getvalue())
+                run.assert_not_called()
 
 
 class Comparison(unittest.TestCase):
@@ -69,8 +89,8 @@ class Comparison(unittest.TestCase):
         self.output = io.StringIO()
 
     def compare(self, *, check_fields=False):
-        with patch.object(compare, "FRAMES", 1), redirect_stdout(self.output):
-            return compare.compare(self.left, self.right, check_fields=check_fields)
+        with redirect_stdout(self.output):
+            return compare.compare(self.left, self.right, fields=1, check_fields=check_fields)
 
     def test_clock_origin_is_relative(self):
         trace(self.right, *((i, "clocks", i * 10 + 8) for i in range(5)))
@@ -130,6 +150,11 @@ class Comparison(unittest.TestCase):
         trace(self.right, (4, "dispatches", 42))
         with self.assertRaisesRegex(ValueError, "wrong dispatch count"):
             self.compare()
+
+    def test_matching_short_traces_fail_the_selected_profile(self):
+        trace(self.right)
+        with self.assertRaisesRegex(ValueError, "incomplete trace"):
+            compare.compare(self.left, self.right, fields=4000, check_fields=True)
 
     def test_incomplete_or_reordered_capture_fails(self):
         trace(self.right)

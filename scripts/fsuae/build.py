@@ -37,9 +37,8 @@ def build(archive):
     insert(cpu, "#ifndef CPUEMU_11\n\nstatic void m68k_run_1 (void)", '#include "rumiga.inc"\n')
     insert(cpu, "r->opcode = r->ir;\n\n#if DEBUG_CD32CDTVIO", "rumiga_dispatch();\n                ")
     insert(source / "src/fs-uae/main.c", "fs_uae_record_frame(g_fs_uae_frame);", """
-    extern void rumiga_sample(unsigned int);
-    rumiga_sample(g_fs_uae_frame);
-    if (g_fs_uae_frame == 1200) fs_emu_quit();
+    extern int rumiga_sample(unsigned int);
+    if (rumiga_sample(g_fs_uae_frame)) fs_emu_quit();
     """)
     env = os.environ.copy()
     make = ["make", "-j8"]

@@ -4,10 +4,12 @@ import argparse
 import subprocess
 from itertools import zip_longest
 
-from record import ADF, FRAMES, ROM, ROOT, ROW, digest, profile
+from record import (ADF, MOUSE_INPUT, ROM, ROOT, ROW, digest, field_count,
+                    profile, trace_env)
 
 REFERENCE_SHA256 = "f23001269799a9bf2d424e8e13c2d7d0b4fdc844c2fee2c930c19f2911e308fe"
 WORKBENCH_SHA256 = "7055bfa4599c571daeb4c268891f5396f32bf386c697bc2a1827b1d8aa2403f1"
+INTERACTIVE_SHA256 = "1855ed38de55ecb972a14d20848ad42390b586ea4dd92f536a5163f30b2d21e9"
 MISSING = 0xffffffff
 # FS-UAE caches BBUSY and BZERO on DMACONR reads. All other bits must agree.
 CACHED_BLITTER = 0x6000
@@ -16,7 +18,7 @@ FIELDS = ("frame", "dispatches", "PC", "opcode", "SR", "clocks", "VPOS",
           *(f"D{i}" for i in range(8)), *(f"A{i}" for i in range(8)))
 
 
-def dispatches(path, frames):
+def dispatches(path, frames, expected_fields):
     if path.stat().st_size % ROW.size:
         raise ValueError(f"{path}: incorrect trace size")
     count = 0
@@ -34,13 +36,13 @@ def dispatches(path, frames):
                         raise ValueError(f"{path}: nonconsecutive CPU trace")
                     count += 1
                     yield row
-    if not count or len(frames) != FRAMES or frames[-1][1] != count:
+    if not count or len(frames) != expected_fields or frames[-1][1] != count:
         raise ValueError(f"{path}: incomplete trace")
 
 
-def compare(reference, candidate, *, check_fields=False):
+def compare(reference, candidate, *, fields, check_fields=False):
     frames_a, frames_b = [], []
-    left, right = dispatches(reference, frames_a), dispatches(candidate, frames_b)
+    left, right = dispatches(reference, frames_a, fields), dispatches(candidate, frames_b, fields)
     first = {}
     matched = 0
     unknown = 0
@@ -76,7 +78,7 @@ def compare(reference, candidate, *, check_fields=False):
     durations = zip(periods(frames_a, origin_a), periods(frames_b, origin_b), strict=True)
     matches = sum(a == b for a, b in durations)
     drift = (frames_b[-1][5] - origin_b) - (frames_a[-1][5] - origin_a)
-    print(f"Matching field lengths: {matches}/{FRAMES}. Final Rumiga drift: {drift:+} CPU clocks.")
+    print(f"Matching field lengths: {matches}/{fields}. Final Rumiga drift: {drift:+} CPU clocks.")
     print("Frame samples: first difference, matching count, final FS-UAE / Rumiga")
     for k in (1, 5, 7, 8, 9, 10, 11, 12):
         offset_a, offset_b = (origin_a, origin_b) if k == 5 else (0, 0)
@@ -84,19 +86,19 @@ def compare(reference, candidate, *, check_fields=False):
                       if a[k] - offset_a != b[k] - offset_b]
         label = "relative clocks" if k == 5 else FIELDS[k]
         print(f"  {label:<16} {next(iter(mismatches), '-'):>4} "
-              f"{FRAMES - len(mismatches):>4}/{FRAMES}  "
+              f"{fields - len(mismatches):>4}/{fields}  "
               f"{frames_a[-1][k] - offset_a:08x} / {frames_b[-1][k] - offset_b:08x}")
         if check_fields and k not in (5, 9) and mismatches:
             metric = "dispatch count" if label == "dispatches" else label
             raise SystemExit(f"{metric} differs at field {mismatches[0]}")
-    if check_fields and (matches != FRAMES or drift):
-        raise SystemExit(f"field timing differs: {matches}/{FRAMES} matching lengths, drift {drift:+}")
+    if check_fields and (matches != fields or drift):
+        raise SystemExit(f"field timing differs: {matches}/{fields} matching lengths, drift {drift:+}")
     # FS-UAE custom.cpp DMACONR caches the last blitter status in dmacon.
     # Preserve the raw comparison above and isolate the writable bits here.
     dma = FIELDS.index("DMACON")
     controls = [a[0] for a, b in zip(frames_a, frames_b, strict=True)
                 if (a[dma] ^ b[dma]) & ~CACHED_BLITTER]
-    print(f"Matching DMA control bits: {FRAMES - len(controls)}/{FRAMES}. "
+    print(f"Matching DMA control bits: {fields - len(controls)}/{fields}. "
           f"First differing field: {next(iter(controls), '-')}.")
     if check_fields:
         if controls:
@@ -107,7 +109,7 @@ def compare(reference, candidate, *, check_fields=False):
         if failures:
             index, key = min(failures)
             raise SystemExit(f"{key} differs at dispatch {index}")
-        print(f"Execution matched at all {matched:,} dispatches across {FRAMES:,} fields.")
+        print(f"Execution matched at all {matched:,} dispatches across {fields:,} fields.")
     return first
 
 
@@ -118,10 +120,16 @@ def main():
     reference = output / "fsuae-full.bin"
     if not reference.is_file():
         flag = " --workbench" if args.workbench else ""
+        if args.interactive:
+            flag = " --interactive"
         parser.error(f"run scripts/fsuae/record.py{flag} first")
     if args.workbench and digest(ADF) != (output / "adf.sha256").read_text().strip():
         parser.error("different disk images, record a matching reference")
     expected = WORKBENCH_SHA256 if args.workbench else REFERENCE_SHA256
+    if args.interactive:
+        if digest(MOUSE_INPUT) != (output / "input.sha256").read_text().strip():
+            parser.error("different mouse input, record a matching reference")
+        expected = INTERACTIVE_SHA256
     if args.check and digest(reference) != expected:
         parser.error("reference differs from the pinned KS 1.3 run, omit --check for diagnosis")
     if digest(ROM) != (output / "rom.sha256").read_text().strip():
@@ -131,8 +139,9 @@ def main():
         subprocess.run(["cargo", "run", "--release", "--locked", "-p", "rumiga-desktop",
                         "--no-default-features", "--example", "uae_trace", "--", ROM,
                         *([ADF] if args.workbench else [])],
-                       cwd=ROOT, stdout=stream, check=True)
-    compare(reference, candidate, check_fields=args.check)
+                       cwd=ROOT, stdout=stream, check=True, env=trace_env(args.interactive))
+    compare(reference, candidate, check_fields=args.check,
+            fields=field_count(args.interactive))
 
 
 if __name__ == "__main__":

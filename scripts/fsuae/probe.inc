@@ -5,10 +5,47 @@
 static uint32_t dispatches;
 static bool complete;
 
-extern "C" void rumiga_sample(uint32_t frame)
+// Replay the mouse subset of rumiga.input-recording.v1 at field boundaries.
+// JOYSET takes absolute counter values. X and Y wrap independently.
+static void rumiga_input(uint32_t frame)
 {
-    if (complete) return;
-    complete = frame == 1200;
+    static const char *path = getenv("RUMIGA_MOUSE_INPUT");
+    if (!path) return;
+    static FILE *input = fopen(path, "r");
+    static unsigned next;
+    static char action[8];
+    static int x, y;
+    if (!input) abort();
+    if (frame == 1) {
+        char header[64];
+        if (!fgets(header, sizeof header, input)
+            || strcmp(header, "rumiga.input-recording.v1\n")) abort();
+    }
+    while (true) {
+        if (!next) {
+            int read = fscanf(input, "%u %7s %d %d", &next, action, &x, &y);
+            if (read == EOF && feof(input) && frame > 1) return;
+            if (read != 4 || next < frame) abort();
+        }
+        if (complete) abort();
+        if (next != frame) return;
+        if (!strcmp(action, "mouse")) {
+            uint16_t pos = JOYGET(0);
+            JOYSET(0, uint8_t(pos + x) | (uint8_t((pos >> 8) + y) << 8));
+        } else if (!strcmp(action, "buttons")) {
+            if (!inputdevice_uaelib("JOY1_FIRE_BUTTON", x, 1, false)
+                || !inputdevice_uaelib("JOY1_2ND_BUTTON", y, 1, false)) abort();
+        } else abort();
+        next = 0;
+    }
+}
+
+extern "C" int rumiga_sample(uint32_t frame)
+{
+    if (complete) return 1;
+    static const char *fields = getenv("RUMIGA_FIELDS");
+    static const unsigned limit = fields ? strtoul(fields, nullptr, 10) : 1200;
+    complete = frame == limit;
     static FILE *out = fopen(getenv("RUMIGA_TRACE"), "wb");
     static_assert(sizeof(unsigned long) == 8, "need a 64-bit cycle counter");
     if (!out || !currprefs.cpu_cycle_exact || currprefs.cpu_model != 68000)
@@ -35,6 +72,8 @@ extern "C" void rumiga_sample(uint32_t frame)
         row[13+i] = regs.regs[i];
     if (fwrite(row, sizeof(row), 1, out) != 1 || (frame && fflush(out)))
         abort();
+    if (frame) rumiga_input(frame);
+    return complete;
 }
 
 static void rumiga_dispatch()

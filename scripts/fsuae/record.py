@@ -16,6 +16,21 @@ ADF = Path(os.environ.get("RUMIGA_WORKBENCH13_ADF", ROOT / "assets/workbench13.a
 ADF_SIZE = 80 * 2 * 11 * 512
 ROW = struct.Struct("<29I")
 FRAMES = 1200
+INTERACTIVE_FRAMES = 4000
+MOUSE_INPUT = HERE / "workbench13.input"
+
+
+def field_count(interactive):
+    return INTERACTIVE_FRAMES if interactive else FRAMES
+
+
+def trace_env(interactive):
+    env = os.environ.copy()
+    env.pop("RUMIGA_MOUSE_INPUT", None)
+    if interactive:
+        env["RUMIGA_MOUSE_INPUT"] = str(MOUSE_INPUT)
+    env["RUMIGA_FIELDS"] = str(field_count(interactive))
+    return env
 
 
 def digest(path):
@@ -26,13 +41,19 @@ def digest(path):
 def profile(parser):
     parser.add_argument("--workbench", action="store_true",
                         help="boot DF0 with RUMIGA_WORKBENCH13_ADF at normal speed")
+    parser.add_argument("--interactive", action="store_true",
+                        help="boot Workbench 1.3D and double-click its disk icon")
     args = parser.parse_args()
+    args.workbench = args.workbench or args.interactive
     if args.workbench and (not ADF.is_file() or ADF.stat().st_size != ADF_SIZE):
         parser.error(f"Expected a private {ADF_SIZE}-byte Workbench 1.3 ADF at {ADF}")
+    if args.interactive:
+        return args, OUT / "workbench13-mouse"
     return args, OUT / "workbench13" if args.workbench else OUT
 
 
-def record(output, workbench):
+def record(output, workbench, interactive=False):
+    fields = field_count(interactive)
     if not ROM.is_file() or ROM.stat().st_size != 262144:
         raise ValueError(f"Expected a private 256 KiB Kickstart 1.3 ROM at {ROM}")
     executable = OUT / f"fs-uae-{VERSION}" / "fs-uae"
@@ -70,8 +91,8 @@ input_grab = 0
 joystick_port_1 = none
 """)
         trace = run / "reference.bin"
-        env = dict(os.environ, HOME=directory, RUMIGA_TRACE=str(trace))
-        subprocess.run([executable, config], cwd=run, env=env, check=True, timeout=120)
+        env = dict(trace_env(interactive), HOME=directory, RUMIGA_TRACE=str(trace))
+        subprocess.run([executable, config], cwd=run, env=env, check=True, timeout=300)
         settings = (run / "logs/debug.uae").read_text().splitlines()
         (output / "debug.uae").write_text("\n".join(settings) + "\n")
         mounted = next((s.removeprefix("floppy0=") for s in settings if s.startswith("floppy0=")), None)
@@ -89,11 +110,13 @@ joystick_port_1 = none
         with trace.open("rb") as stream:
             stream.seek(-ROW.size, os.SEEK_END)
             frame, count = ROW.unpack(stream.read(ROW.size))[:2]
-        if frame != FRAMES or not count or trace.stat().st_size != (count + FRAMES) * ROW.size:
+        if frame != fields or not count or trace.stat().st_size != (count + fields) * ROW.size:
             raise ValueError("Incomplete FS-UAE trace")
         reference = output / "fsuae-full.bin"
         if workbench:
             (output / "adf.sha256").write_text(identity + "\n")
+        if interactive:
+            (output / "input.sha256").write_text(digest(MOUSE_INPUT) + "\n")
         trace.replace(reference)
         (output / "rom.sha256").write_text(digest(ROM) + "\n")
         print(f"FS-UAE {VERSION} trace SHA-256 {digest(reference)}")
@@ -101,4 +124,4 @@ joystick_port_1 = none
 
 if __name__ == "__main__":
     options, destination = profile(argparse.ArgumentParser(description=__doc__))
-    record(destination, options.workbench)
+    record(destination, options.workbench, options.interactive)

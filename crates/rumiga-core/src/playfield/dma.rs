@@ -71,6 +71,22 @@ impl BitplaneDma {
         }
     }
 
+    /// Check the OCS comparator before the next possible register write.
+    pub(crate) fn prepare(
+        &mut self,
+        pf: &PlayfieldState,
+        chips: &crate::chipset::CustomChipState,
+        clocks: core::ops::Range<u32>,
+    ) {
+        if self.active() {
+            self.update_mode(pf);
+        } else if let Some(h) = pf.fetch_compare()
+            && clocks.contains(&(u32::from(h) * 2))
+        {
+            *self = pf.dma_slots(chips);
+        }
+    }
+
     fn update_mode(&mut self, playfield: &PlayfieldState) {
         self.planes = playfield.num_planes();
         self.hires = playfield.bplcon0 & 0x8000 != 0;
@@ -101,22 +117,6 @@ impl BitplaneLine {
             planes: 0,
             len: 0,
             seen: 0,
-        }
-    }
-
-    /// Check the OCS comparator before the next possible register write.
-    pub(crate) fn prepare(
-        &mut self,
-        pf: &PlayfieldState,
-        chips: &crate::chipset::CustomChipState,
-        clocks: core::ops::Range<u32>,
-    ) {
-        if self.dma.active() {
-            self.dma.update_mode(pf);
-        } else if let Some(h) = pf.fetch_compare()
-            && clocks.contains(&(u32::from(h) * 2))
-        {
-            self.dma = pf.dma_slots(chips);
         }
     }
 

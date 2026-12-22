@@ -124,8 +124,39 @@ or a modified disk, omit `--check` for diagnosis.
   position 225 follow `decide_line` and `copper_cant_read2` in
   FS-UAE 3.2.35 `src/custom.cpp`.
 
-These measurements cover normal-speed reads during boot. Write timing,
-accelerated drives and interactive Workbench use are outside this run.
+### Opening the Workbench disk
+
+Use the same German Workbench 1.3D image and rebuild the reference if
+it predates mouse replay. The two traces use about 2.7 GiB under
+`target/uae/workbench13-mouse/`.
+
+```sh
+python3 -B scripts/fsuae/record.py --interactive
+python3 -B scripts/fsuae/compare.py --interactive --check
+```
+
+Both emulators replay the [same input](../scripts/fsuae/workbench13.input)
+at field boundaries. Eight relative movements position the pointer on the
+disk icon. The left button goes down at boundaries 3,550 and 3,557 and
+up at 3,553 and 3,560. The window opens before the end of the run.
+The reference digest pins 12,435,708 dispatches and 4,000 PAL fields.
+The comparator also checks the input digest before starting Rumiga.
+
+- Before the timing fixes, the first execution difference was at dispatch
+  5,513,237 in field 1,471. Rumiga reached $FC0D14 two CPU clocks late
+  after `LSR.W #2,D1`. The first PC split was at dispatch 6,911,108 in
+  field 1,979. FS-UAE took level 3 before executing the first level 2
+  handler instruction. The [CPU notes](../docs/m68k.md) cover both cases
+  and the final SUBQ.W and MOVE.L bus polls.
+- In field 2,418 the CIA-A line was still asserted six CPU clocks after
+  the INTREQ clear strobe. The [interrupt regression](../crates/rumiga-core/src/emulator/scanline.rs)
+  checks both sides of the delay in FS-UAE 3.2.35 `send_intreq_do`.
+- In fields 3,753 and 3,788 a MOVEM crossed into line 44 while the
+  Copper selected a two-plane hires display. The [DMA regression](../crates/rumiga-core/src/emulator/dma.rs)
+  checks the prediction at slots 60–67 against the actual fetches.
+
+The comparisons cover these input sequences at normal drive speed.
+They do not measure write timing, accelerated drives or pixel equality.
 
 ### Reference choices
 

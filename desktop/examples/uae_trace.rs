@@ -3,7 +3,7 @@
 
 //! Private A500 PAL trace. See scripts/fsuae/probe.inc for the reference producer.
 
-use rumiga_core::{emulator::Emulator, memory::MemoryConfig};
+use rumiga_core::{emulator::Emulator, memory::MemoryConfig, replay::InputRecording};
 use std::io::{self, BufWriter, Write};
 
 fn record(
@@ -27,7 +27,7 @@ fn record(
         e.cpu.pc,
         opcode,
         e.cpu.get_sr().into(),
-        u32::try_from(clocks).expect("1200 PAL frames fit in u32"),
+        u32::try_from(clocks).expect("trace clocks fit in u32"),
         e.chipset.vpos.into(),
         e.chipset.intena.into(),
         e.chipset.intreq.into(),
@@ -58,9 +58,23 @@ fn main() -> io::Result<()> {
     if let Some(disk) = std::env::args_os().nth(2) {
         machine.mount_boot_floppy(0, std::fs::read(disk)?);
     }
+    let fields = std::env::var("RUMIGA_FIELDS")
+        .map_or(Ok(1200), |value| value.parse::<u32>())
+        .map_err(io::Error::other)?;
+    if let Some(input) = std::env::var_os("RUMIGA_MOUSE_INPUT") {
+        let replay = InputRecording::parse(&std::fs::read_to_string(input)?)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        if replay
+            .last_frame()
+            .is_none_or(|last| last >= u64::from(fields))
+        {
+            return Err(io::Error::other("expected input within the trace"));
+        }
+        machine.attach_input_replay(replay);
+    }
     let mut out = BufWriter::new(io::stdout().lock());
     let mut dispatches = 0;
-    for frame in 1..=1200 {
+    for frame in 1..=fields {
         let mut result = Ok(());
         let boundary = machine.run_frame_observed(|e, clocks| {
             if e.cpu.stopped == 0 {

@@ -61,7 +61,7 @@ pub(crate) struct PaletteWrite {
 }
 
 mod dma;
-pub(crate) use dma::BitplaneLine;
+pub(crate) use dma::{BitplaneDma, BitplaneLine};
 
 /// Playfield state holding all registers and data needed for bitplane rendering.
 #[derive(Debug, Clone)]
