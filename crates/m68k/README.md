@@ -22,6 +22,10 @@ subset of its API.
   is already active, waking it consumes just the entry cycles. A masked
   interrupt leaves STOP in place. HALT requires a reset. [Regression tests](tests/interrupt_entry.rs) compare the stack
   frame and timing with the cycle executor.
+- On the 68000, `JSR` fetches the first target word before the stack write
+  and the second afterwards. This local change to 0.19 matches FS-UAE
+  3.2.35 and WinUAE `ab97b12f` (cycle-exact `op_4eb9_13`). It affects chip
+  RAM contention even with unchanged nominal instruction timing.
 - `CpuCore` is cloneable at instruction boundaries. Its persistent latches,
   translation entries and timing state are available to the
   [desktop codec](../../desktop/src/state/v1/cpu.rs). File formats and

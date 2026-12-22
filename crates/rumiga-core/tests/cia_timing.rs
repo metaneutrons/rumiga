@@ -203,3 +203,26 @@ fn invalid_clock_phases_fail_before_restore() {
     invalid.memory.cia.cia_b.start_delay[0] = 4;
     assert!(Emulator::restore(invalid).is_err());
 }
+
+// FS-UAE 3.2.35 CPUEMU_13 JSR absolute long, WinUAE ab97b12f
+// op_4eb9_13_ff. At HPOS 3 the order of target fetch and stack write
+// determines whether the stack collides with the refresh at HPOS 5.
+#[test]
+fn jsr_fetches_the_first_target_word_before_accessing_the_chip_stack() {
+    let mut rom = vec![0; 256 * 1024];
+    rom[0x200..0x204].copy_from_slice(&[0x4e, 0x71, 0x60, 0xfe]);
+    let mut code = vec![0x4e71; 3];
+    code.extend([0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001]);
+    code.extend([0x4e71; 96]);
+    code.extend([0x4eb9, 0xfc, 0x0200]);
+    let mut samples = Vec::new();
+    boot(rom, &code).run_frame_observed(|e, clock| {
+        if samples.len() < 103 {
+            samples.push((clock, e.cpu.pc, e.cpu.dar[15]));
+        }
+    });
+    assert_eq!(
+        &samples[101..],
+        &[(460, 0xfc_00de, 0x40000), (480, 0xfc_0200, 0x3fffc)]
+    );
+}

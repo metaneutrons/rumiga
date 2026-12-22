@@ -58,8 +58,8 @@ Clocks are relative to the first dispatch. The tool reports the first
 difference per field and stops aligning instructions once the PCs diverge.
 
 `--check` pins the reference trace by SHA-256 and rejects shorter matching
-prefixes for PC (1,271,429), CPU registers and opcodes (1,268,863),
-relative clocks (1,269,785), VPOS (1,269,995) and INTREQ (1,268,794).
+prefixes for PC (1,272,499), CPU registers and opcodes (1,268,863),
+relative clocks (1,272,499), VPOS (1,272,499) and INTREQ (1,268,794).
 The CPU check covers PC, D0–D7, A0–A7, opcode
 and SR. At reset Rumiga has no queued opcode and its Z flag differs for two
 dispatches. Only these initial opcode and SR samples are excluded from the
@@ -95,10 +95,13 @@ drift but cannot establish cycle accuracy or identify an IRQ fault alone.
   `$FFFFF5` for FS-UAE's interrupt acknowledge cycle.
 - The first INTREQ difference follows a `BLTSIZE` write with blitter DMA
   disabled. Rumiga sets BLIT immediately. FS-UAE sets it two dispatches
-  later, after DMA is enabled. The first relative clock difference at
-  dispatch 1,269,785 is two clocks after a JSR. The next beam read differs
-  by one colour clock. Neither observation establishes the cause of the
-  remaining field drift.
+  later, after DMA is enabled. The 68000 `JSR` test puts the stack in chip
+  RAM. Moving the first target fetch ahead of the stack writes avoids a
+  false refresh stall. Both UAE sources agree on this order.
+- In the next divergent register read, the guest selects external sync
+  via `BPLCON0`. FS-UAE samples beam position at line 5, horizontal position
+  79 and holds it. Reading `VHPOSR` returns `$0553` while the live counter
+  returns `$1A7F` in Rumiga at dispatch 1,272,483.
 - At dispatch 1,268,863 the Z flag differs after a read-modify-write on
   CIA-B CRB (`$BFDF00`). The reference implementations disagree on reset.
   FS-UAE `CIA_reset` sets both timer control registers on each CIA to `$04`.
