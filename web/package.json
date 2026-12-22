@@ -2,7 +2,7 @@
   "name": "rumiga-web",
   "version": "0.1.0",
   "private": true,
-  "packageManager": "pnpm@12.3.4",
+  "packageManager": "pnpm@12.30.1",
   "engines": {
     "node": ">=24.20.0 <27"
   },
@@ -33,7 +33,7 @@
     "postcss": "8.5.28",
     "tailwindcss": "^4.3.3",
     "typescript": "~6.0.3",
-    "typescript-eslint": "~8.71.0",
+    "typescript-eslint": "~8.77.0",
     "vitest": "~5.0.3"
   },
   "overrides": {
