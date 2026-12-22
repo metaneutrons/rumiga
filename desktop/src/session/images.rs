@@ -76,7 +76,7 @@ impl DesktopSession<'_> {
             machine.framebuffer(),
             &display,
             Some(&machine.playfield),
-            height,
+            machine.video_standard(),
         ) else {
             return api_error_response(
                 StatusCode::UNPROCESSABLE_ENTITY,

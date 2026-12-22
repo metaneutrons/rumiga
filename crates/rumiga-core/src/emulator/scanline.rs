@@ -98,9 +98,13 @@ impl Emulator {
                     .get_mut()
                     .advance(clock, clock + u64::from(idle));
                 if self.blitter.active() {
-                    self.chipset.intreq |=
-                        self.memory
-                            .advance_blitter(&mut self.blitter, &self.chipset, idle);
+                    self.chipset.intreq |= self.memory.advance_blitter(
+                        &mut self.blitter,
+                        &self.chipset,
+                        self.playfield.dma_slots(&self.chipset),
+                        cycles_used,
+                        idle,
+                    );
                 }
                 self.run_copper(cycles_used, cycles_used + idle);
                 cycles_used += idle;
@@ -110,11 +114,13 @@ impl Emulator {
 
             observe(self, now);
             self.write_trace_line();
+            let display = self.playfield.dma_slots(&self.chipset);
             let mut bus = CpuBus::new(
                 &mut self.memory,
                 &mut self.chipset,
                 &mut self.blitter,
                 &self.copper,
+                display,
                 clock,
                 self.cpu.prefetch_count == 0,
             );
@@ -182,6 +188,9 @@ impl Emulator {
                     break;
                 }
                 let h = horizontal_position(clock);
+                if self.playfield.dma_slots(&self.chipset).occupies(h) {
+                    continue;
+                }
                 let Some(CopperAction::WriteRegister { offset, value }) =
                     self.copper
                         .dma_slot(self.memory.chip_ram(), vpos, h, self.blitter.busy)
@@ -222,15 +231,14 @@ impl Emulator {
 
     fn render_line(&mut self, vpos: u16) {
         // Render this scanline AFTER copper sets up registers for this line.
-        let (_, _, vstart, vstop) = self.playfield.display_window();
+        let bitplane_dma = self.playfield.dma_line(&self.chipset);
+        let num_planes = self.playfield.num_planes();
         let active_height = self.active_height();
         let framebuffer_line = vpos
-            .checked_sub(vstart)
+            .checked_sub(self.video_standard().first_visible_line())
             .filter(|line| *line < active_height);
         if let Some(framebuffer_line) = framebuffer_line {
-            let bitplane_dma = self.chipset.dmaen(custom::DMA_BITPLANE);
             let saved_bplcon0 = self.playfield.bplcon0;
-            let num_planes = self.playfield.num_planes();
             if bitplane_dma && num_planes > 0 {
                 self.capture_line(vpos, framebuffer_line, num_planes);
             }
@@ -250,15 +258,29 @@ impl Emulator {
             if self.chipset.dmaen(custom::DMA_SPRITE) {
                 self.render_sprites(vpos, &mut line_buffer);
             }
-            if bitplane_dma && vpos < vstop {
-                self.apply_modulos(num_planes.min(6));
-            }
             let offset = usize::from(framebuffer_line) * DISPLAY_WIDTH;
             self.framebuffer[offset..offset + DISPLAY_WIDTH].copy_from_slice(&line_buffer);
+            if self.chipset.last_field_line() {
+                // A fixed-size buffer can outlive a long field. Pad the
+                // unused rows with the final border instead of stale pixels.
+                let end = usize::from(active_height) * DISPLAY_WIDTH;
+                for row in self.framebuffer[offset + DISPLAY_WIDTH..end]
+                    .as_chunks_mut::<DISPLAY_WIDTH>()
+                    .0
+                {
+                    row.copy_from_slice(&line_buffer);
+                }
+            }
         } else {
+            if bitplane_dma {
+                self.playfield.finish_fetches(self.memory.chip_ram(), 0);
+            }
             for write in &self.copper_writes {
                 self.playfield.apply_palette_write(*write);
             }
+        }
+        if bitplane_dma {
+            self.apply_modulos(num_planes.min(6));
         }
     }
 

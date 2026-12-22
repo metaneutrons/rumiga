@@ -694,7 +694,7 @@ mod winuae_copper_execution_golden_vectors {
         assert_eq!(copper.pc, pc_before + 4, "SKIP should advance PC by 4");
     }
 
-    /// WinUAE copper.cpp: Danger bit protection blocks writes to $00-$3F.
+    /// FS-UAE 3.2.35 custom.cpp test_copper_dangerous, OCS.
     #[test]
     fn test_copper_danger_bit_blocks_writes_below_0x40() {
         // MOVE to COPCON ($02E) without danger bit
@@ -706,10 +706,10 @@ mod winuae_copper_execution_golden_vectors {
         assert_eq!(action, None, "write below $40 should be blocked");
     }
 
-    /// WinUAE copper.cpp: Danger bit allows writes to $00-$3F when set.
+    /// FS-UAE 3.2.35 custom.cpp test_copper_dangerous, OCS.
     #[test]
-    fn test_copper_danger_bit_allows_writes_below_0x40_when_set() {
-        let (mut copper, ram) = enabled_copper(&[(0x002E, 0x0002)]);
+    fn test_copper_danger_bit_permits_blitter_writes_when_set() {
+        let (mut copper, ram) = enabled_copper(&[(0x0040, 0x0002)]);
         copper.danger = true;
 
         copper.cycle(&ram, 0, 0);
@@ -718,7 +718,7 @@ mod winuae_copper_execution_golden_vectors {
         assert_eq!(
             action,
             Some(CopperAction::WriteRegister {
-                offset: 0x002E,
+                offset: 0x0040,
                 value: 0x0002,
             })
         );

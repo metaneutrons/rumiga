@@ -30,17 +30,25 @@ class Comparison(unittest.TestCase):
         trace(self.left)
         self.output = io.StringIO()
 
-    def compare(self):
+    def compare(self, *, check_fields=False):
         with patch.multiple(compare, DISPATCHES=4, FRAMES=1), redirect_stdout(self.output):
-            return compare.compare(self.left, self.right)
+            return compare.compare(self.left, self.right, check_fields=check_fields)
 
     def test_reset_and_clock_origin(self):
         trace(self.left, (0, "SR", 0x2700), (1, "SR", 0x2700))
         trace(self.right, (0, "opcode", compare.MISSING), (0, "SR", 0x2704), (1, "SR", 0x2704),
               *((i, "clocks", i * 10 + 8) for i in range(5)))
-        self.assertEqual(self.compare(), dict.fromkeys(compare.PREFIXES, 4))
+        self.assertEqual(self.compare(check_fields=True), dict.fromkeys(compare.PREFIXES, 4))
         self.assertIn("Matching field lengths: 1/1. Final Rumiga drift: +0", self.output.getvalue())
         self.assertRegex(self.output.getvalue(), r"relative clocks\s+-\s+1/1")
+
+    def test_checks_field_samples_independently_of_instruction_prefixes(self):
+        for field, failure in (("clocks", "field timing"), ("Copper PC", "Copper PC differs")):
+            with self.subTest(field=field):
+                trace(self.right, (4, field, 42))
+                self.assertEqual(self.compare(), dict.fromkeys(compare.PREFIXES, 4))
+                with self.assertRaisesRegex(SystemExit, failure):
+                    self.compare(check_fields=True)
 
     def test_unrelated_reset_flag_differences_count(self):
         trace(self.right, (1, "SR", 0x2000))

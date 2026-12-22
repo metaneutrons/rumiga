@@ -1501,7 +1501,7 @@ fn main() {
     );
 
     let active_height = usize::from(emulator.active_height());
-    let initial_rect = resolve_viewport_rect(&display_config, None, active_height);
+    let initial_rect = resolve_viewport_rect(&display_config, None, emulator.video_standard());
     let initial_height = presented_height(initial_rect, display_config.viewport.vertical_stretch);
     let initial_network_status = network_status_from_emulator(&launch_args.network, &emulator);
 
@@ -1726,7 +1726,7 @@ fn main() {
                 framebuffer,
                 &display_config,
                 Some(&emulator.playfield),
-                active_height,
+                emulator.video_standard(),
             ) {
                 Ok(frame) => frame,
                 Err(e) => {
@@ -2664,13 +2664,12 @@ fn capture_evidence(
 
     let hdf_snapshot =
         write_hdf_snapshot_if_requested(&emulator.memory.ide.borrow(), context.args)?;
-    let active_height = usize::from(emulator.active_height());
     let frame = prepare_capture_frame_for_kind(
         emulator.framebuffer(),
         context.display,
         Some(&emulator.playfield),
         &context.args.capture_kind,
-        active_height,
+        emulator.video_standard(),
     )?;
     let image_path = Path::new(context.capture_path);
     write_rgb565_png(image_path, &frame.pixels, frame.width, frame.height)?;
@@ -2711,9 +2710,9 @@ fn prepare_capture_frame(
     framebuffer: &[u16],
     display: &rumiga_api::DisplayConfig,
     playfield: Option<&PlayfieldState>,
-    active_height: usize,
+    standard: VideoStandard,
 ) -> Result<CaptureFrame, String> {
-    let rect = resolve_viewport_rect(display, playfield, active_height);
+    let rect = resolve_viewport_rect(display, playfield, standard);
     let output_height = presented_height(rect, display.viewport.vertical_stretch);
     let output_len = rect
         .width
@@ -2740,14 +2739,14 @@ fn prepare_capture_frame_for_kind(
     display: &rumiga_api::DisplayConfig,
     playfield: Option<&PlayfieldState>,
     kind: &rumiga_api::ScreenshotKind,
-    active_height: usize,
+    standard: VideoStandard,
 ) -> Result<CaptureFrame, String> {
     match kind {
         rumiga_api::ScreenshotKind::NativeFramebuffer => {
-            prepare_native_capture_frame(framebuffer, active_height)
+            prepare_native_capture_frame(framebuffer, usize::from(standard.active_height()))
         }
         rumiga_api::ScreenshotKind::ViewportPresentation => {
-            prepare_capture_frame(framebuffer, display, playfield, active_height)
+            prepare_capture_frame(framebuffer, display, playfield, standard)
         }
     }
 }
@@ -4057,12 +4056,13 @@ const fn presented_height(rect: ViewportRect, vertical_stretch: bool) -> usize {
 fn resolve_viewport_rect(
     display: &rumiga_api::DisplayConfig,
     playfield: Option<&PlayfieldState>,
-    active_height: usize,
+    standard: VideoStandard,
 ) -> ViewportRect {
+    let active_height = usize::from(standard.active_height());
     match &display.viewport.mode {
         rumiga_api::ViewportMode::Raw => ViewportRect::full_frame(active_height),
         rumiga_api::ViewportMode::Auto => {
-            automatic_viewport_rect(&display.viewport, playfield, active_height)
+            automatic_viewport_rect(&display.viewport, playfield, standard)
         }
         rumiga_api::ViewportMode::Manual => manual_viewport_rect(&display.viewport, active_height),
     }
@@ -4071,59 +4071,32 @@ fn resolve_viewport_rect(
 fn automatic_viewport_rect(
     viewport: &rumiga_api::ViewportConfig,
     playfield: Option<&PlayfieldState>,
-    active_height: usize,
+    standard: VideoStandard,
 ) -> ViewportRect {
-    match viewport.preset {
-        rumiga_api::ViewportPreset::NativeFullBorder | rumiga_api::ViewportPreset::Overscan => {
-            ViewportRect::full_frame(active_height)
-        }
-        rumiga_api::ViewportPreset::VisibleArea => playfield
-            .and_then(|playfield| visible_area_viewport_rect(playfield, active_height))
-            .unwrap_or_else(|| ViewportRect::full_frame(active_height)),
-        rumiga_api::ViewportPreset::AutoCenter => playfield
-            .and_then(|playfield| chipset_display_window_rect(playfield, active_height))
-            .unwrap_or_else(|| ViewportRect::full_frame(active_height)),
+    use rumiga_api::ViewportPreset::{AutoCenter, VisibleArea};
+    let full = ViewportRect::full_frame(usize::from(standard.active_height()));
+    let Some(playfield) = playfield else {
+        return full;
+    };
+    if !matches!(viewport.preset, AutoCenter | VisibleArea) {
+        return full;
     }
-}
-
-fn chipset_display_window_rect(
-    playfield: &PlayfieldState,
-    active_height: usize,
-) -> Option<ViewportRect> {
-    let (_, _, vstart, vstop) = playfield.display_window();
-    let y_height = usize::from(vstop.saturating_sub(vstart)).min(active_height);
-    if y_height == 0 {
-        return None;
-    }
-
-    // Keep the native horizontal span by default. WinUAE treats side-border
-    // removal as a filter/viewport choice, while autoscale can keep aspect.
-    Some(ViewportRect {
-        x: 0,
-        y: 0,
-        width: WIDTH,
-        height: y_height,
-    })
-}
-
-fn visible_area_viewport_rect(
-    playfield: &PlayfieldState,
-    active_height: usize,
-) -> Option<ViewportRect> {
     let (hstart, hstop, vstart, vstop) = playfield.display_window();
-    let x_start = active_x_for_hpos(hstart).min(WIDTH - 1);
-    let x_end = active_x_for_hpos(hstop).min(WIDTH).max(x_start + 1);
-    let y_height = usize::from(vstop.saturating_sub(vstart)).min(active_height);
-    if y_height == 0 || x_end <= x_start {
-        return None;
+    let rows = standard.framebuffer_rows(vstart..vstop);
+    if rows.is_empty() {
+        return full;
     }
-
-    Some(ViewportRect {
-        x: x_start,
-        y: 0,
-        width: x_end - x_start,
-        height: y_height,
-    })
+    let mut rect = ViewportRect {
+        y: usize::from(rows.start),
+        height: rows.len(),
+        ..full
+    };
+    if matches!(viewport.preset, VisibleArea) {
+        rect.x = active_x_for_hpos(hstart).min(WIDTH - 1);
+        let end = active_x_for_hpos(hstop).min(WIDTH);
+        rect.width = end.saturating_sub(rect.x).max(1);
+    }
+    rect
 }
 
 fn manual_viewport_rect(
@@ -5012,13 +4985,13 @@ mod tests {
         playfield.diwstop = 0x38C1;
         let display = rumiga_api::DisplayConfig::default();
 
-        let rect = resolve_viewport_rect(&display, Some(&playfield), HEIGHT);
+        let rect = resolve_viewport_rect(&display, Some(&playfield), VideoStandard::Pal);
 
         assert_eq!(
             rect,
             ViewportRect {
                 x: 0,
-                y: 0,
+                y: 3,
                 width: WIDTH,
                 height: 283,
             }
@@ -5034,13 +5007,13 @@ mod tests {
         display.viewport.preset = rumiga_api::ViewportPreset::VisibleArea;
         let (hstart, hstop, vstart, vstop) = playfield.display_window();
 
-        let rect = resolve_viewport_rect(&display, Some(&playfield), HEIGHT);
+        let rect = resolve_viewport_rect(&display, Some(&playfield), VideoStandard::Pal);
 
         assert_eq!(
             rect,
             ViewportRect {
                 x: active_x_for_hpos(hstart),
-                y: 0,
+                y: 3,
                 width: active_x_for_hpos(hstop) - active_x_for_hpos(hstart),
                 height: usize::from(vstop.saturating_sub(vstart)),
             }
@@ -5134,7 +5107,7 @@ mod tests {
     fn prepare_capture_frame_uses_presented_height() {
         let framebuffer = vec![0xFFFFu16; WIDTH * HEIGHT];
         let display = display_config_from_launch_args(&default_test_args());
-        let frame = prepare_capture_frame(&framebuffer, &display, None, HEIGHT)
+        let frame = prepare_capture_frame(&framebuffer, &display, None, VideoStandard::Pal)
             .expect("valid frame buffer");
 
         assert_eq!(frame.width, WIDTH);
@@ -5232,7 +5205,7 @@ mod tests {
             &display,
             None,
             &rumiga_api::ScreenshotKind::NativeFramebuffer,
-            HEIGHT,
+            VideoStandard::Pal,
         )
         .expect("native framebuffer should capture");
 
@@ -5606,11 +5579,12 @@ mod tests {
         playfield.diwstrt = 0x1D81;
         playfield.diwstop = 0x38C1;
         let display = rumiga_api::DisplayConfig::default();
-        let rect = resolve_viewport_rect(&display, Some(&playfield), HEIGHT);
-        framebuffer[(rect.height - 1) * WIDTH + 3] = 0x7BEF;
+        // PAL line 311 is the final row of this window.
+        framebuffer[(311 - 26) * WIDTH + 3] = 0x7BEF;
 
-        let frame = prepare_capture_frame(&framebuffer, &display, Some(&playfield), HEIGHT)
-            .expect("valid frame buffer");
+        let frame =
+            prepare_capture_frame(&framebuffer, &display, Some(&playfield), VideoStandard::Pal)
+                .expect("valid frame buffer");
         let bottom_start = (frame.height - 1) * frame.width;
 
         assert_eq!(frame.pixels[bottom_start + 3], 0x7BEF);

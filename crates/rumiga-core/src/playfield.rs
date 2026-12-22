@@ -60,6 +60,25 @@ pub(crate) struct PaletteWrite {
     pub bplcon3: u16,
 }
 
+/// OCS bitplane ownership during one scanline, expressed in colour clocks.
+/// FS-UAE 3.2.35 custom.cpp `create_cycle_diagram_table`, FMODE 0.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BitplaneDma {
+    start: u16,
+    end: u16,
+    slots: u8,
+}
+
+impl BitplaneDma {
+    pub(crate) fn occupies(self, hpos: u16) -> bool {
+        (self.start..self.end).contains(&hpos) && self.slots & (1 << ((hpos - self.start) & 7)) != 0
+    }
+
+    pub(crate) fn active(self) -> bool {
+        self.slots != 0
+    }
+}
+
 /// Playfield state holding all registers and data needed for bitplane rendering.
 #[derive(Debug, Clone)]
 pub struct PlayfieldState {
@@ -162,6 +181,38 @@ impl PlayfieldState {
         }
 
         (hstart, hstop, vstart, vstop)
+    }
+
+    pub(crate) fn dma_line(&self, chips: &crate::chipset::CustomChipState) -> bool {
+        let (_, _, top, bottom) = self.display_window();
+        chips.dmaen(crate::custom::DMA_BITPLANE)
+            && (top..bottom).contains(&chips.vpos)
+            && !chips.last_field_line()
+    }
+
+    pub(crate) fn dma_slots(&self, chips: &crate::chipset::CustomChipState) -> BitplaneDma {
+        if self.bplcon0 & 0x7000 == 0 || !self.dma_line(chips) || self.fmode & 3 != 0 {
+            return BitplaneDma::default();
+        }
+        // Lores fetches planes 8,4,6,2,7,3,5,1. Hires repeats 4,2,3,1.
+        // Bit zero represents the first slot. Only enabled planes own slots.
+        let hires = self.bplcon0 & 0x8000 != 0;
+        let planes = self.num_planes();
+        let slots = if hires {
+            [0, 0x88, 0xaa, 0xee, 0xff].get(planes)
+        } else {
+            [0, 0x80, 0x88, 0xa8, 0xaa, 0xea, 0xee].get(planes)
+        };
+        let start = self.ddfstrt & 0xfc;
+        if !(0x18..=0xd4).contains(&start) {
+            return BitplaneDma::default();
+        }
+        let words = u16::try_from(self.data_fetch_words(hires)).expect("eight-bit DDF");
+        BitplaneDma {
+            start,
+            end: (start + words * if hires { 4 } else { 8 }).min(0xdc),
+            slots: slots.copied().unwrap_or(0),
+        }
     }
 
     /// Fetch a 16-bit word from chip RAM at `bplpt[plane]` into `bpldat[plane]`,
@@ -352,11 +403,19 @@ impl PlayfieldState {
         for write in writes {
             self.apply_palette_write(*write);
         }
-        while line_visible && words_fetched < fetch_words {
-            for plane in 0..num_planes {
+        if line_visible {
+            self.finish_fetches(chip_ram, words_fetched);
+        }
+    }
+
+    // DIW may start before the first visible line. DMA still advances
+    // all enabled planes even when the host never sees those pixels.
+    pub(crate) fn finish_fetches(&mut self, chip_ram: &[u8], fetched: usize) {
+        let planes = self.num_planes();
+        for _ in fetched..self.data_fetch_words(self.bplcon0 & 0x8000 != 0) {
+            for plane in 0..planes {
                 self.fetch_bitplane_word(plane, chip_ram);
             }
-            words_fetched += 1;
         }
     }
 

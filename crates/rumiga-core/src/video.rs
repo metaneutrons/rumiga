@@ -136,14 +136,25 @@ impl VideoStandard {
 
     /// First line after vertical blanking.
     ///
-    /// Recorded for conformance rather than used by the renderer, which derives
-    /// the vertical window from `DIWSTRT` as the hardware does.
+    /// The framebuffer starts here regardless of the programmed `DIWSTRT`.
+    /// FS-UAE 3.2.35 drawing.cpp uses minfirstline as the raster origin.
     #[must_use]
     pub const fn first_visible_line(self) -> u16 {
         match self {
             Self::Pal => 26,
             Self::Ntsc => 21,
         }
+    }
+
+    /// Clip a half-open range of beam lines to active framebuffer rows.
+    #[must_use]
+    pub fn framebuffer_rows(self, lines: core::ops::Range<u16>) -> core::ops::Range<u16> {
+        let row = |line: u16| {
+            line.saturating_sub(self.first_visible_line())
+                .min(self.active_height())
+        };
+        let start = row(lines.start);
+        start..row(lines.end).max(start)
     }
 
     /// Value the chipset reports in `BEAMCON0`.
@@ -249,6 +260,15 @@ mod tests {
                 "the beam must wrap exactly at the end of a frame"
             );
         }
+    }
+
+    #[test]
+    fn framebuffer_rows_clip_at_both_edges_of_each_standard() {
+        assert_eq!(VideoStandard::Pal.framebuffer_rows(44..300), 18..274);
+        assert_eq!(VideoStandard::Pal.framebuffer_rows(5..320), 0..288);
+        assert_eq!(VideoStandard::Ntsc.framebuffer_rows(44..300), 23..243);
+        assert!(VideoStandard::Ntsc.framebuffer_rows(0..21).is_empty());
+        assert!(VideoStandard::Pal.framebuffer_rows(320..340).is_empty());
     }
 
     #[test]

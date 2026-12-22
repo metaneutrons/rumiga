@@ -192,9 +192,13 @@ impl CustomChipState {
         false
     }
 
+    pub(crate) fn last_field_line(&self) -> bool {
+        self.vpos >= self.video_standard.field_last_line(self.long_field)
+    }
+
     pub(crate) fn advance_scanline(&mut self) -> bool {
         self.hpos = 0;
-        if self.vpos >= self.video_standard.field_last_line(self.long_field) {
+        if self.last_field_line() {
             self.vpos = 0;
             return true;
         }

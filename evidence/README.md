@@ -60,6 +60,8 @@ difference per field and stops aligning instructions once the PCs diverge.
 `--check` pins the reference trace by SHA-256 and rejects shorter matching
 prefixes for PC, relative clocks, VPOS and INTREQ (1,283,154 each),
 active Copper PC (1,281,060) and CPU registers and opcodes (1,268,863).
+It also requires matching lengths and active Copper PCs at all 1,200
+field boundaries and zero cumulative clock drift.
 The CPU check covers PC, D0–D7, A0–A7, opcode
 and SR. At reset Rumiga has no queued opcode and its Z flag differs for two
 dispatches. Only these initial opcode and SR samples are excluded from the
@@ -105,6 +107,18 @@ drift but cannot establish cycle accuracy or identify an IRQ fault alone.
   The fourth MOVE of the synthetic list raises COPER at clock 268.
   A contending CPU read takes 18 clocks. The first remaining Copper PC
   difference in the boot trace is `$23B8` vs `$23BA` at dispatch 1,281,060.
+- FS-UAE `src/custom.cpp` (`test_copper_dangerous`) stops the list on a
+  protected OCS MOVE. Continuing the list incorrectly enabled LACE and
+  shortened 29 fields by one PAL line each in the boot trace.
+- FS-UAE `src/custom.cpp` (`create_cycle_diagram_table`, `dma_cycle`,
+  `decide_line`) and `src/blitter.cpp` (`decide_blitter`) inform the
+  [chip bus probes](../crates/rumiga-core/tests/cia_timing.rs).
+  Four hires planes at DDF $38–$D0 occupy colour clocks 56–215.
+  The synthetic blit raises BLIT at CPU clock 13,168. In a separate
+  run a Copper WAIT for position 128 delays COPER until clock 13,156.
+  With DIW starting at line 5, 40 bytes per line and a modulo of 2,
+  the [pointer test](../crates/rumiga-core/tests/ocs_regressions.rs)
+  reaches byte 882 at the first visible PAL line (26).
 - The 68000 `JSR` test puts the stack in chip
   RAM. Moving the first target fetch ahead of the stack writes avoids a
   false refresh stall. Both UAE sources agree on this order.

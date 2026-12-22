@@ -41,6 +41,8 @@ The Copper fetches on alternate colour clocks. The runner applies its
 MOVEs for each elapsed instruction or STOP interval before rendering that
 line. VBlank arms the list restart. The active pointer changes on DMA
 service. WAIT and SKIP also test blitter completion when BFD is clear.
+An OCS MOVE below $80 stops the list until the next strobe. Setting
+COPCON.CDANG lowers the limit to $40.
 
 BLTSIZE arms an operation. Both blitter and master DMA must be enabled
 for it to advance. The blitter processes one area word or line pixel at
@@ -49,10 +51,18 @@ flags feed DMACONR. Desktop v1 stores the pending write, shifter and
 timing state, Copper phase and keyboard handshake.
 
 The chip bus models CPU waits for Copper fetches and blitter transfers.
-Lookahead is limited to the current instruction and priority arbitration
-to the current line. Display DMA does not yet compete for these slots.
-Separate source reads and destination writes within a word, simultaneous
-register changes and DMA across line boundaries remain approximate.
+Within a normal OCS fetch window, bitplane DMA reserves colour clocks
+ahead of the CPU, Copper and blitter for up to six lores or four hires
+planes. Lookahead is limited to the current instruction. The renderer
+still reads bitplane data at line rendering time. Mid-line register
+changes, individual blitter reads and writes and transfers across line
+boundaries remain approximate.
+
+The framebuffer starts after vertical blanking at PAL line 26 or NTSC
+line 21. The display window gates the picture inside this raster. Hidden
+lines can still advance bitplane pointers and apply modulos. Automatic
+desktop views use the visible intersection computed by the core.
+
 `step_instruction` is useful for CPU tests. It cannot certify machine timing.
 
 `rumiga-platform` defines the platform boundary. The stock core builds

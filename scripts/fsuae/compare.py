@@ -41,7 +41,7 @@ def dispatches(path, frames):
         raise ValueError(f"{path}: incomplete trace")
 
 
-def compare(reference, candidate):
+def compare(reference, candidate, *, check_fields=False):
     frames_a, frames_b = [], []
     left, right = dispatches(reference, frames_a), dispatches(candidate, frames_b)
     first = {}
@@ -97,6 +97,10 @@ def compare(reference, candidate):
         print(f"  {label:<16} {next(iter(mismatches), '-'):>4} "
               f"{FRAMES - len(mismatches):>4}/{FRAMES}  "
               f"{frames_a[-1][k] - offset_a:08x} / {frames_b[-1][k] - offset_b:08x}")
+        if check_fields and label == "Copper PC" and mismatches:
+            raise SystemExit(f"Copper PC differs at field {mismatches[0]}")
+    if check_fields and (matches != FRAMES or drift):
+        raise SystemExit(f"field timing differs: {matches}/{FRAMES} matching lengths, drift {drift:+}")
     # A missing difference only establishes agreement up to the PC split.
     prefixes = {field: first.get(field, (split,))[0] for field in PREFIXES}
     prefixes["CPU"] = prefix
@@ -105,7 +109,7 @@ def compare(reference, candidate):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="enforce the private KS 1.3 prefix")
+    parser.add_argument("--check", action="store_true", help="check KS 1.3 prefixes, field timing and Copper PC")
     args = parser.parse_args()
     if not REFERENCE.is_file():
         parser.error("run scripts/fsuae/record.py first")
@@ -118,7 +122,7 @@ def main():
         subprocess.run(["cargo", "run", "--release", "--locked", "-p", "rumiga-desktop",
                         "--no-default-features", "--example", "uae_trace", "--", ROM],
                        cwd=ROOT, stdout=stream, check=True)
-    prefixes = compare(REFERENCE, candidate)
+    prefixes = compare(REFERENCE, candidate, check_fields=args.check)
     if args.check:
         for field, minimum in PREFIXES.items():
             if prefixes[field] < minimum:

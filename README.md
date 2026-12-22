@@ -10,8 +10,9 @@ WinUAE or FS-UAE configuration. The [private FS-UAE comparison](evidence/README.
 checks the A500 boot instruction by instruction and samples 1,200 PAL fields.
 The CPU runs on a scanline budget. [Timing tests](crates/rumiga-core/tests/cia_timing.rs)
 cover CIA waits, the keyboard startup handshake, timer interrupts, STOP,
-chip RAM refresh, beam reads, Copper fetches and blitter DMA. Arbitration
-with display DMA and transfers spanning scanlines still limit cycle accuracy.
+chip RAM refresh, beam reads and contention between OCS bitplane DMA,
+the CPU, Copper and blitter. Mid-line register changes and transfers
+spanning scanlines still limit cycle accuracy.
 
 ## Run a first experiment
 

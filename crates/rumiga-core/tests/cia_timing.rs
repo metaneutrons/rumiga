@@ -375,7 +375,7 @@ fn copper_fetches_alternate_slots_and_signals_inside_the_scanline() {
     let mut samples = Vec::new();
     machine(&code).run_frame_observed(|e, clock| {
         if (236..=280).contains(&clock) {
-            samples.push((clock, e.copper.pc, e.chipset.intreq & 0x10));
+            samples.push((clock, e.copper.pc, e.chipset.intreq & custom::INT_COPER));
         }
     });
     let expected: Vec<_> = (0_u32..12)
@@ -390,18 +390,8 @@ fn copper_fetches_alternate_slots_and_signals_inside_the_scanline() {
     assert_eq!(samples, expected);
 }
 
-fn copper_program() -> Vec<u16> {
-    let mut code = vec![0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001];
-    for (i, (reg, value)) in [
-        (0x180, 0xf00),
-        (0x182, 0xf0),
-        (0x184, 0xf),
-        (0x9c, 0x8010),
-        (0xffff, 0xfffe),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+fn write_copper_list(code: &mut Vec<u16>, list: &[(u16, u16)]) {
+    for (i, &(reg, value)) in list.iter().enumerate() {
         code.extend([
             0x23fc,
             reg,
@@ -410,6 +400,20 @@ fn copper_program() -> Vec<u16> {
             0x1000 + 4 * u16::try_from(i).unwrap(),
         ]);
     }
+}
+
+fn copper_program() -> Vec<u16> {
+    let mut code = vec![0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001];
+    write_copper_list(
+        &mut code,
+        &[
+            (0x180, 0xf00),
+            (0x182, 0xf0),
+            (0x184, 0xf),
+            (0x9c, 0x8010),
+            (0xffff, 0xfffe),
+        ],
+    );
     code.extend([0x33fc, 0x1000, 0xdf, 0xf082, 0x33fc, 0x8280, 0xdf, 0xf096]);
     code
 }
@@ -468,4 +472,99 @@ fn active_blitter_yields_the_fourth_slot_to_a_waiting_cpu() {
         ]
     );
     assert_eq!(irq, Some(150));
+}
+
+// FS-UAE 3.2.35 src/custom.cpp create_cycle_diagram_table and dma_cycle.
+// ROM fetches stay off the chip bus. Repeated MOVE.W $1000,D0 probes
+// the six-plane lores, four-plane hires and two-plane lores fetch slots.
+#[test]
+fn bitplane_fetches_delay_chip_access_but_let_the_cpu_run_outside_ddf() {
+    let mut code = display_program(0x6200, 0x8300);
+    code.extend([0x4e71; 3150]);
+    for mode in [0x6200, 0xc200, 0x2200] {
+        code.extend([0x33fc, mode, 0xdf, 0xf100]);
+        for _ in 0..58 {
+            code.extend([0x3039, 0, 0x1000]);
+        }
+        code.push(0x4e71);
+    }
+    let mut times = Vec::new();
+    machine(&code).run_frame_observed(|_, time| {
+        if times.len() <= 3338 {
+            times.push(time);
+        }
+    });
+    for (index, clock) in [
+        (3159, 12796),
+        (3161, 12828),
+        (3162, 12848),
+        (3190, 13302),
+        (3219, 13764),
+        (3220, 14060),
+        (3229, 14514),
+        (3279, 16858),
+        (3338, 17794),
+    ] {
+        assert_eq!(times[index], clock, "dispatch {index}");
+    }
+}
+
+fn display_program(mode: u16, dma: u16) -> Vec<u16> {
+    let mut code = vec![0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001];
+    for (offset, value) in [
+        (0x8e, 0x1a81),
+        (0x90, 0x40c1),
+        (0x92, 0x38),
+        (0x94, 0xd0),
+        (0x100, mode),
+        (0x96, dma),
+    ] {
+        code.extend([0x33fc, value, 0xdf, 0xf000 + offset]);
+    }
+    code
+}
+
+// FS-UAE 3.2.35 src/blitter.cpp decide_blitter. Four hires planes
+// occupy every colour clock from 56 through 215 on PAL line 28.
+#[test]
+fn hires_display_delays_blitter_even_when_cpu_only_reads_rom() {
+    let mut code = display_program(0xc200, 0x8340);
+    code.extend([0x33fc, 0x9f0, 0xdf, 0xf040]);
+    code.extend([0x4e71; 3140]);
+    code.extend([0x33fc, 0x50, 0xdf, 0xf058]);
+    code.extend([0x4e71; 120]);
+    let mut irq = None;
+    machine(&code).run_frame_observed(|e, t| {
+        if e.chipset.intreq & custom::INT_BLIT != 0 {
+            irq.get_or_insert(t);
+        }
+    });
+    assert_eq!(irq, Some(13_168));
+}
+
+// FS-UAE 3.2.35 src/custom.cpp update_copper. WAIT targets line 28,
+// hpos 128. Four hires planes block the Copper through hpos 215.
+#[test]
+fn copper_resumes_after_the_last_hires_fetch() {
+    let mut code = display_program(0xc200, 0x8300);
+    write_copper_list(
+        &mut code,
+        &[(0x1c81, 0xfffe), (custom::INTREQ, 0x8010), (0xffff, 0xfffe)],
+    );
+    code.extend([0x33fc, 0x1000, 0xdf, 0xf082, 0x33fc, 0x8080, 0xdf, 0xf096]);
+    code.extend([0x4e71; 3300]);
+    let mut samples = Vec::new();
+    machine(&code).run_frame_observed(|e, clock| {
+        if (13_148..=13_156).contains(&clock) {
+            samples.push((clock, e.copper.pc, e.chipset.intreq & custom::INT_COPER));
+        }
+    });
+    assert_eq!(
+        samples,
+        [
+            (13_148, 0x1004, 0),
+            (13_152, 0x1006, 0),
+            (13_156, 0x1008, 0x10)
+        ]
+    );
 }

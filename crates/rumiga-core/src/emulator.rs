@@ -806,6 +806,7 @@ impl Emulator {
                 self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
                 self.memory.custom_regs[(custom::INTENAR / 2) as usize] = self.chipset.intena;
             }
+            custom::COPCON => self.copper.danger = value & 2 != 0,
             custom::COP1LCH => {
                 self.copper.cop1lc = (self.copper.cop1lc & 0x0000_FFFF) | (u32::from(value) << 16);
                 self.copper.cop1lc &= (self.memory.chip_ram().len() as u32).wrapping_sub(1);
@@ -1249,9 +1250,13 @@ mod tests {
         assert!(emu.blitter.busy);
         emu.dispatch_register_write(custom::DMACON, 0x8240);
         // Keep the host fixture independent of CPU and scanline side effects.
-        emu.chipset.intreq |= emu
-            .memory
-            .advance_blitter(&mut emu.blitter, &emu.chipset, 4096);
+        emu.chipset.intreq |= emu.memory.advance_blitter(
+            &mut emu.blitter,
+            &emu.chipset,
+            playfield::BitplaneDma::default(),
+            0,
+            4096,
+        );
         emu.sync_readable_regs();
         assert!(emu.blitter.done);
     }

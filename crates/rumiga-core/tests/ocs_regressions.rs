@@ -72,7 +72,8 @@ fn color_change_inside_a_visible_line_keeps_both_colors() {
     );
     emu.run_frame();
     let width = DISPLAY_WIDTH as usize;
-    let row = |v: usize| &emu.framebuffer()[(v - 44) * width..(v - 43) * width];
+    let top = usize::from(emu.video_standard().first_visible_line());
+    let row = |v: usize| &emu.framebuffer()[(v - top) * width..(v - top + 1) * width];
     let red = 0xf800;
     let blue = 0x001f;
     assert!(row(63).contains(&red));
@@ -232,4 +233,90 @@ fn pal_field_length_follows_vposw_and_lace() {
     assert_eq!(resumed.chipset.vposr(), 0);
     assert_eq!(resumed.chipset.vpos, 0);
     assert_eq!(resumed.total_cycles, (312 + 313) * 454);
+}
+
+// FS-UAE 3.2.35 src/custom.cpp test_copper_dangerous. An illegal
+// MOVE stops the list, even if higher bits alias the register offset.
+#[test]
+fn forbidden_copper_move_cannot_enable_interlace_later_in_the_list() {
+    for (control, address, allowed) in [
+        (0, 0x0200, false),
+        (0, 0x007e, false),
+        (0, 0x0080, true),
+        (2, 0x003e, false),
+        (2, 0x0040, true),
+    ] {
+        let mut emu = machine(
+            &[
+                (custom::VPOSW, 0x8000),
+                (custom::COPCON, control),
+                (custom::COP1LCL, LIST),
+                (custom::DMACON, 0x8280),
+                (custom::COPJMP1, 0),
+            ],
+            &[address, 1, custom::BPLCON0, 4, 0xffff, 0xfffe],
+        );
+        emu.run_frame();
+        assert_eq!(
+            emu.playfield.bplcon0 & 4 != 0,
+            allowed,
+            "{control}/{address:#x}"
+        );
+        assert_eq!(emu.chipset.vposr() & 0x8000 != 0, !allowed);
+        if !allowed {
+            assert_eq!(emu.copper.pc, u32::from(LIST) + 4);
+            emu.run_frame();
+            assert_eq!(emu.total_cycles, 2 * 313 * 454);
+        }
+    }
+}
+
+// FS-UAE 3.2.35 include/custom.h VBLANK_ENDLINE_PAL/NTSC and
+// drawing.cpp thisframe_y_adjust. DIW gates the picture inside that raster.
+#[test]
+fn vertical_window_does_not_move_the_framebuffer_origin() {
+    use rumiga_core::video::VideoStandard;
+    for (standard, first_line) in [(VideoStandard::Pal, 26), (VideoStandard::Ntsc, 21)] {
+        for start in [5, 44] {
+            let mut cfg = MemoryConfig::a500();
+            cfg.video_standard = standard;
+            let mut emu = Emulator::new(cfg);
+            for (reg, value) in [
+                (custom::DIWSTRT, start << 8 | 0x81),
+                (custom::DIWSTOP, 0xf4c1),
+                (custom::BPLCON0, 0x1200),
+                (custom::DMACON, 0x8300),
+            ] {
+                emu.memory.custom_regs[usize::from(reg / 2)] = value;
+                emu.dispatch_register_write(reg, value);
+            }
+            emu.run_frame();
+            let first = emu.first_video_scanline.unwrap();
+            assert_eq!(first.vpos, start.max(first_line));
+            assert_eq!(first.framebuffer_line, start.saturating_sub(first_line));
+        }
+    }
+}
+
+// FS-UAE 3.2.35 custom.cpp decide_line. Vertical blank hides the
+// output, but the DIW/DDF comparators still schedule bitplane reads.
+#[test]
+fn hidden_scanlines_advance_bitplane_pointers_before_the_first_pixel() {
+    let mut emu = machine(
+        &[
+            (custom::DIWSTRT, 0x0581),
+            (custom::DIWSTOP, 0xf4c1),
+            (custom::DDFSTRT, 0x38),
+            (custom::DDFSTOP, 0xd0),
+            (custom::BPLCON0, 0x1200),
+            (custom::BPL1MOD, 2),
+            (custom::DMACON, 0x8300),
+        ],
+        &[],
+    );
+    emu.run_frame();
+    let first = emu.first_video_scanline.unwrap();
+    assert_eq!((first.vpos, first.framebuffer_line), (26, 0));
+    assert_eq!(first.bplpt[0], (26 - 5) * (40 + 2));
+    assert_eq!(emu.playfield.bplpt[0], (244 - 5) * (40 + 2));
 }

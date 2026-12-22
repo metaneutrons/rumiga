@@ -11,9 +11,6 @@
 #[cfg(test)]
 use alloc::vec::Vec;
 
-/// Minimum register offset the Copper can write without the danger bit.
-const SAFE_REG_MIN: u16 = 0x40;
-
 /// Execution state of the Copper coprocessor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CopperExecState {
@@ -63,7 +60,7 @@ pub struct CopperState {
     pub state: CopperExecState,
     /// Copper DMA enabled.
     pub enabled: bool,
-    /// COPCON danger bit (allows writes to registers `$00`–`$3F`).
+    /// OCS `COPCON.CDANG` permits writes to blitter registers at `$40`–`$7F`.
     pub danger: bool,
 }
 
@@ -205,13 +202,16 @@ impl CopperState {
         start: u16,
         h: u16,
         busy: bool,
+        display: crate::playfield::BitplaneDma,
     ) -> bool {
         if !self.enabled || !h.is_multiple_of(2) || h >= crate::chipset::HPOS_MAX {
             return false;
         }
         let mut projected = self.clone();
         for pos in (start.next_multiple_of(2)..h).step_by(2) {
-            projected.dma_slot(ram, vpos, pos, busy);
+            if !display.occupies(pos) {
+                projected.dma_slot(ram, vpos, pos, busy);
+            }
         }
         !matches!(
             projected.state,
@@ -236,19 +236,17 @@ impl CopperState {
 
     /// Execute the decoded instruction pair (IR1/IR2).
     fn execute(&mut self, vpos: u16, hpos: u16, busy: bool) -> Option<CopperAction> {
-        // All-zero = uninitialized memory, treat as end-of-list
-        if self.ir1 == 0 && self.ir2 == 0 {
-            self.state = CopperExecState::Idle;
-            return None;
-        }
-
         if self.ir1 & 1 == 0 {
             // MOVE instruction
-            self.state = CopperExecState::FetchFirst;
+            // FS-UAE custom.cpp test_copper_dangerous. An illegal
+            // destination stops the list until another strobe.
             let offset = self.ir1 & 0x01FE;
-            if offset < SAFE_REG_MIN && !self.danger {
+            let minimum = if self.danger { 0x40 } else { 0x80 };
+            if offset < minimum {
+                self.state = CopperExecState::Idle;
                 return None;
             }
+            self.state = CopperExecState::FetchFirst;
             Some(CopperAction::WriteRegister {
                 offset,
                 value: self.ir2,
@@ -349,20 +347,15 @@ mod tests {
     }
 
     #[test]
-    fn move_allowed_below_40_with_danger() {
+    fn ocs_blocks_copcon_even_with_danger() {
         let (mut copper, ram) = enabled_copper(&[(0x002E, 0x0002)]);
         copper.danger = true;
 
         copper.cycle(&ram, 0, 0);
         copper.cycle(&ram, 0, 0);
         let action = copper.cycle(&ram, 0, 0);
-        assert_eq!(
-            action,
-            Some(CopperAction::WriteRegister {
-                offset: 0x002E,
-                value: 0x0002,
-            })
-        );
+        assert_eq!(action, None);
+        assert_eq!(copper.state, CopperExecState::Idle);
     }
 
     #[test]
