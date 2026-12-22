@@ -18,10 +18,8 @@ type Branches = BTreeMap<String, String>;
 
 // Merge prerequisites before dependants. Every change has a topic of its own.
 const TOPICS: Topics<'static> = &[
-    ("fix/68000-jsr-prefetch", None),
-    ("fix/step-interrupt-entry", None),
-    ("fix/68060-halt", Some("fix/step-interrupt-entry")),
-    ("feat/sampled-ipl", Some("fix/step-interrupt-entry")),
+    ("fix/68060-halt", None),
+    ("feat/sampled-ipl", None),
     ("feat/68000-bus-timing", None),
     ("fork/portable-interpreter", Some("feat/sampled-ipl")),
     ("fork/state-access", Some("fork/portable-interpreter")),
