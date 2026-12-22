@@ -252,3 +252,43 @@ fn external_sync_without_a_source_holds_beam_readback_until_released() {
     });
     assert_eq!(reads, [0x3b, 0x17e]);
 }
+
+// FS-UAE 3.2.35 custom.cpp send_interrupt(5) and INT_PROCESSING_DELAY.
+// First line-0 instruction starts at +2. MOVEA at +2 (or +6 with
+// another NOP) cannot see IPL3 yet. CMPM polls after the delay.
+#[test]
+fn vblank_reaches_ipl_during_the_instruction_after_the_first_short_transfer() {
+    for padding in [0_u32, 1] {
+        let mut rom = vec![0; 256 * 1024];
+        rom[0x3fff7] = 27; // level 3 IACK
+        let mut code = vec![0x4e71; 3];
+        code.extend([0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001]);
+        code.extend([
+            0x23fc, 0xfc, 0x1000, 0, 0x6c, // vector 27
+            0x33fc, 0x20, 0xdf, 0xf09c, 0x33fc, 0xc020, 0xdf, 0xf09a, 0x46fc, 0x2000, 0x6002,
+            0x4e71,
+        ]);
+        code.extend(vec![0x4e71; 35_370 + padding as usize]);
+        code.extend([0x2241, 0xb308, 0x4e71]);
+        let mut emu = boot(rom, &code);
+        emu.run_frame();
+        let mut entry = None;
+        emu.run_frame_observed(|e, clock| {
+            if e.cpu.pc == 0xfc_1000 {
+                entry.get_or_insert_with(|| (clock, e.cpu.get_sr()));
+            }
+        });
+        assert_eq!(entry, Some((141_712 + u64::from(padding) * 4, 0x2304)));
+    }
+}
+
+#[test]
+fn first_instruction_can_observe_or_acknowledge_vertb_after_its_edge() {
+    // The INTREQR data transfer occurs after the VERTB edge at clock 2.
+    let mut read = machine(&[0x3039, 0xdf, 0xf01e]);
+    read.run_scanline();
+    assert_eq!(read.cpu.dar[0], u32::from(custom::INT_VERTB));
+    let mut clear = machine(&[0x33fc, custom::INT_VERTB, 0xdf, 0xf09c]);
+    clear.run_scanline();
+    assert_eq!(clear.chipset.intreq & custom::INT_VERTB, 0);
+}

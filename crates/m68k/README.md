@@ -17,8 +17,10 @@ subset of its API.
   `alloc`, retains the register representation and routes unsupported
   F-line instructions to the guest exception path. The crate has no
   external dependencies. Both profiles use the [workspace MSRV](../../TOOLCHAIN.md).
-- `step` and `step_with_hle_handler` sample pending interrupts at
-  instruction retirement. Entry cycles count towards the step. When STOP
+- `step` and `step_with_hle_handler` use the bus's `sampled_ipl` at
+  instruction retirement. The default retains the caller's interrupt level.
+  A timing-aware host can implement the existing poll and hold markers.
+  Entry cycles count towards the step. When STOP
   is already active, waking it consumes just the entry cycles. A masked
   interrupt leaves STOP in place. HALT requires a reset. [Regression tests](tests/interrupt_entry.rs) compare the stack
   frame and timing with the cycle executor.

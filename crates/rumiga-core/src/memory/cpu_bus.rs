@@ -22,6 +22,8 @@ pub struct CpuBus<'a> {
     waits: u32,
     requests: u16,
     timed: bool,
+    ipl: Option<u32>,
+    hold_ipl: bool,
 }
 
 impl<'a> CpuBus<'a> {
@@ -45,20 +47,45 @@ impl<'a> CpuBus<'a> {
             waits: 0,
             requests: 0,
             timed,
+            ipl: None,
+            hold_ipl: false,
         }
     }
 
     fn advance_to(&mut self, time: u64) {
         if time > self.advanced {
+            if self.chipset.vpos == 0
+                && self.line_clock(self.advanced) < 2
+                && self.line_clock(time) >= 2
+            {
+                self.requests |= custom::INT_VERTB;
+            }
             self.requests |= self.memory.cia.get_mut().advance(self.advanced, time);
             self.advanced = time;
         }
+    }
+
+    fn sample_ipl(&mut self) {
+        if self.hold_ipl
+            || self.access < self.start
+            || self.chipset.intena & custom::INT_SETCLR == 0
+        {
+            return;
+        }
+        self.advance_to(self.access);
+        let line_clock = self.line_clock(self.access);
+        self.ipl = Some(self.chipset.cpu_level(
+            self.requests,
+            self.memory.cia.get_mut().delayed_interrupts(),
+            line_clock,
+        ));
     }
 
     fn transfer(&mut self, addr: u32, write: bool) {
         if !self.timed {
             return;
         }
+        self.sample_ipl();
         let begin = self.access;
         self.access += u64::from(TRANSFER);
         if (CIA_B_BASE..CIA_END).contains(&addr) {
@@ -110,9 +137,13 @@ impl<'a> CpuBus<'a> {
         }
     }
 
+    fn line_clock(&self, time: u64) -> u64 {
+        let offset = (self.start - RESET_FETCH_CLOCKS) % (u64::from(LINE_CLOCKS) * 2);
+        offset + time.saturating_sub(self.start)
+    }
+
     fn data_hpos(&self) -> u64 {
-        let start_h = ((self.start - RESET_FETCH_CLOCKS) / 2) % u64::from(LINE_CLOCKS);
-        start_h + (self.access - 2).saturating_sub(self.start) / 2
+        self.line_clock(self.access - 2) / 2
     }
 
     fn register_written(&mut self, addr: u32) {
@@ -129,13 +160,36 @@ impl<'a> CpuBus<'a> {
     // The CPU reports nominal instruction clocks including ordinary bus
     // transfers. Add only the extra clocks consumed by the device.
     pub(crate) fn finish(mut self, nominal: u32) -> (u32, u16) {
-        let elapsed = nominal + self.waits;
+        // Delayed internal sync can reach beyond a nominal instruction.
+        // Never bill the same timer interval again on the next step.
+        let advanced = u32::try_from(self.advanced - self.start).expect("one instruction");
+        let elapsed = (nominal + self.waits).max(advanced);
         self.advance_to(self.start + u64::from(elapsed));
         (elapsed, self.requests)
     }
 }
 
 impl AddressBus for CpuBus<'_> {
+    fn sampled_ipl(&self, current: u32) -> u32 {
+        self.ipl.unwrap_or(current)
+    }
+
+    fn ipl_hold_sample(&mut self) {
+        self.hold_ipl = true;
+    }
+
+    fn ipl_poll_internal(&mut self) {
+        self.hold_ipl = false;
+        if self.timed {
+            self.sample_ipl();
+        }
+        self.hold_ipl = true;
+    }
+
+    fn ipl_release_sample(&mut self) {
+        self.hold_ipl = false;
+    }
+
     fn sync(&mut self, clocks: u32) {
         self.access += u64::from(clocks);
     }

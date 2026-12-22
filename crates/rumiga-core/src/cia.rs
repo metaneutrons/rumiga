@@ -12,7 +12,7 @@ use crate::{custom, digest::StateDigest};
 pub(crate) const E_CLOCK: u8 = 10;
 // FS-UAE 3.2.35 src/cia.cpp RethinkICRA/B and src/custom.cpp
 // INT_PROCESSING_DELAY. INTREQ changes before the CPU sees IPL.
-const PAULA_DELAY: u8 = 6;
+pub(crate) const PAULA_DELAY: u8 = 6;
 const IRQ_DELAY: u8 = E_CLOCK + 5 + PAULA_DELAY;
 
 /// Register index: Peripheral Data Register A.

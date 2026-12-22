@@ -356,6 +356,13 @@ pub trait AddressBus {
         0xFFFF_FFFF
     }
 
+    /// IPL sampled by this instruction for the single-step boundary.
+    /// Hosts without bus-cycle timing keep the level supplied before stepping.
+    #[inline]
+    fn sampled_ipl(&self, current: u32) -> u32 {
+        current
+    }
+
     /// IPL poll-point marker. The 68000/68010 sample their IPL pins at ONE
     /// microcode-determined point per instruction, and the take-interrupt
     /// decision at the next instruction boundary consumes that sample. A

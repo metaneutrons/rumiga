@@ -30,10 +30,11 @@ sync selected and no incoming signal, readback holds its value until
 The CIA timers advance every ten CPU clocks, including while the CPU is
 stopped. Timer rescheduling changes the phase used for CIA bus waits.
 A masked CIA event reaches INTREQ after 15 CPU clocks and the CPU interrupt
-pins six clocks later. The runner checks pending interrupts at instruction
-boundaries and polls during STOP. VERTB follows line zero by one colour
-clock. The Copper and other DMA clients still run at scanline granularity.
-Blitter completion is immediate. The machine is not cycle accurate.
+pins six clocks later. The timed 68000 bus samples IPL on the instruction's
+poll cycle. The CPU uses the sample at retirement and polls during STOP.
+VERTB follows line zero by one colour clock, with the same six-clock
+delay to the CPU pins. The Copper and other DMA clients still run at
+scanline granularity. Blitter completion is immediate. The machine is not cycle accurate.
 `step_instruction` is useful for CPU tests. It cannot certify machine timing.
 
 `rumiga-platform` defines the platform boundary. The stock core builds

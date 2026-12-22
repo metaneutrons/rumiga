@@ -57,15 +57,11 @@ impl Emulator {
     }
 
     fn update_interrupt_level(&mut self) {
-        let pending = self.chipset.intreq & self.chipset.intena & 0x3FFF;
-        self.cpu.int_level = if pending == 0 || self.chipset.intena & custom::INT_SETCLR == 0 {
-            0
-        } else {
-            let delayed = self.memory.cia.get_mut().delayed_interrupts();
-            u32::from(crate::chipset::CustomChipState::level_for(
-                pending & !delayed,
-            ))
-        };
+        self.cpu.int_level = self.chipset.cpu_level(
+            0,
+            self.memory.cia.get_mut().delayed_interrupts(),
+            u64::from(self.chipset.hpos) * 2,
+        );
     }
 
     fn run_cpu_budget(&mut self, observe: &mut impl FnMut(&Self, u64)) {
@@ -120,6 +116,11 @@ impl Emulator {
                 _ => CYCLES_PER_LINE - cycles_used,
             };
             let (elapsed, interrupts) = bus.finish(nominal);
+            // A transfer in this instruction may already have sampled or
+            // acknowledged VERTB. Do not generate the edge a second time.
+            if interrupts & custom::INT_VERTB != 0 {
+                vblank = false;
+            }
             self.chipset.intreq |= interrupts;
             cycles_used += elapsed;
             // Update HPOS based on cycles consumed (2 CPU cycles = 1 color clock)

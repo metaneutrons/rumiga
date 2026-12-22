@@ -66,8 +66,8 @@ fn corrupted_or_incompatible_images_leave_the_original_resumable() {
 fn v1_populated_images_survive_restore_and_continued_execution() {
     use rumiga_core::{network::MacAddress, replay::InputRecorder};
     for (config, expected_crc) in [
-        (MemoryConfig::a500(), 2_140_552_097_u32),
-        (MemoryConfig::a1200(), 3_092_234_158_u32),
+        (MemoryConfig::a500(), 3_214_846_326_u32),
+        (MemoryConfig::a1200(), 2_017_930_617_u32),
     ] {
         let mut machine = Emulator::new(config);
         machine.enable_a2065(MacAddress::A2065_COMPATIBLE_DEFAULT);
@@ -80,6 +80,8 @@ fn v1_populated_images_survive_restore_and_continued_execution() {
         machine.insert_hdf(vec![3; 1024]);
         machine.insert_floppy(0, vec![7; 901_120]);
         machine.run_frame();
+        // Even a halted guest sees the first VERTB latched in INTREQ.
+        assert_ne!(machine.chipset.intreq & rumiga_core::custom::INT_VERTB, 0);
         machine.key_event(14, true);
         machine.mouse_move(21, 3);
         machine.cpu.fpr[4] = m68k::fpu::FloatX80::from_extended(0x7fff, 0xc000_0000_0000_1234);

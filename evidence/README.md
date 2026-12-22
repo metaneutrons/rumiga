@@ -58,8 +58,8 @@ Clocks are relative to the first dispatch. The tool reports the first
 difference per field and stops aligning instructions once the PCs diverge.
 
 `--check` pins the reference trace by SHA-256 and rejects shorter matching
-prefixes for PC (1,272,499), CPU registers and opcodes (1,268,863),
-relative clocks (1,272,499), VPOS (1,272,499) and INTREQ (1,268,794).
+prefixes for PC (1,282,831), CPU registers and opcodes (1,268,863),
+relative clocks (1,282,630), VPOS (1,282,655) and INTREQ (1,268,794).
 The CPU check covers PC, D0–D7, A0–A7, opcode
 and SR. At reset Rumiga has no queued opcode and its Z flag differs for two
 dispatches. Only these initial opcode and SR samples are excluded from the
@@ -102,6 +102,11 @@ drift but cannot establish cycle accuracy or identify an IRQ fault alone.
   the beam readback while ERSY is set. The Kickstart trace captures
   line 5 at horizontal position 79. Both machines read `$0553` from
   `VHPOSR` at dispatch 1,272,482 while the internal raster continues.
+- Both machines enter the first VBlank handler at dispatch 1,282,630.
+  FS-UAE is two CPU clocks later. At dispatch 1,282,809 FS-UAE has
+  PORTS pending (`$0048` vs `$0040` in INTREQ). After INTENA is restored,
+  FS-UAE takes level 2 at `$FC0CE2` while Rumiga continues at `$FE4FBA`
+  (dispatch 1,282,831). The source of the missing request remains open.
 - At dispatch 1,268,863 the Z flag differs after a read-modify-write on
   CIA-B CRB (`$BFDF00`). The reference implementations disagree on reset.
   FS-UAE `CIA_reset` sets both timer control registers on each CIA to `$04`.
