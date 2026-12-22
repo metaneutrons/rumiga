@@ -160,7 +160,7 @@ impl CustomChipState {
 
     // Paula latches VERTB one colour clock into line zero. IPL follows
     // three colour clocks later, independently of the CIA outputs.
-    pub(crate) fn cpu_level(&self, requests: u16, mut delayed: u16, line_clock: u64) -> u32 {
+    pub(crate) fn cpu_level(&self, requests: u16, mut delayed: u16, line_clock: u64) -> u8 {
         if self.intena & custom::INT_SETCLR == 0 {
             return 0;
         }
@@ -170,9 +170,7 @@ impl CustomChipState {
         {
             delayed |= custom::INT_VERTB;
         }
-        u32::from(Self::level_for(
-            (self.intreq | requests) & self.intena & 0x3fff & !delayed,
-        ))
+        Self::level_for((self.intreq | requests) & self.intena & 0x3fff & !delayed)
     }
 
     const fn level_for(pending: u16) -> u8 {
