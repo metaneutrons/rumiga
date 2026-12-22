@@ -32,6 +32,7 @@ pub struct CpuBus<'a> {
     timed: bool,
     ipl: Option<u8>,
     hold_ipl: bool,
+    cia_clear: Option<(usize, u64)>,
 }
 
 impl<'a> CpuBus<'a> {
@@ -57,6 +58,7 @@ impl<'a> CpuBus<'a> {
             timed,
             ipl: None,
             hold_ipl: false,
+            cia_clear: None,
         }
     }
 
@@ -237,6 +239,12 @@ impl<'a> CpuBus<'a> {
             && let Some(&(offset, value)) = self.devices.memory.reg_write_log.last()
         {
             let h = u16::try_from(self.data_hpos()).expect("one instruction");
+            if offset == custom::INTREQ
+                && value & custom::INT_SETCLR == 0
+                && value & (custom::INT_PORTS | custom::INT_EXTER) != 0
+            {
+                self.cia_clear = Some((pending, self.access - 2));
+            }
             if matches!(offset, custom::DSKLEN | custom::DSKSYNC) {
                 self.devices.clock_disk(h % LINE_CLOCKS);
                 self.devices.memory.reg_write_log.pop();
@@ -291,6 +299,17 @@ impl<'a> CpuBus<'a> {
         let advanced = u32::try_from(self.advanced - self.start).expect("one instruction");
         let elapsed = (nominal + self.waits).max(advanced);
         self.advance_to(self.start + u64::from(elapsed));
+        // The register log is applied after device requests at retirement.
+        // Do not let an earlier INTREQ clear erase a held CIA line that
+        // Paula has already sampled again since the data strobe.
+        if let Some((index, strobe)) = self.cia_clear
+            && self.advanced >= strobe + u64::from(crate::cia::PAULA_DELAY)
+        {
+            let cia = self.devices.memory.cia.get_mut();
+            let held = (u16::from(cia.cia_a.irq_pending()) * custom::INT_PORTS)
+                | (u16::from(cia.cia_b.irq_pending()) * custom::INT_EXTER);
+            self.devices.memory.reg_write_log[index].1 &= !(self.requests & held);
+        }
         (elapsed, self.requests)
     }
 }
@@ -330,6 +349,11 @@ impl AddressBus for CpuBus<'_> {
 
     // op_42a8_13 polls again on the final high-word write.
     fn ipl_poll_clr_long_write(&self) -> bool {
+        self.timed
+    }
+
+    // FS-UAE 3.2.35 op_5168_13 polls on the final SUBQ.W memory write.
+    fn ipl_poll_subq_word_write(&self) -> bool {
         self.timed
     }
 

@@ -448,3 +448,29 @@ impl Emulator {
         self.mouse_dy = 0;
     }
 }
+
+#[cfg(test)]
+mod interrupt_tests {
+    use super::*;
+    use crate::memory::MemoryConfig;
+    use m68k::AddressBus;
+
+    // FS-UAE 3.2.35 send_intreq_do calls rethink_cias three colour
+    // clocks after the data strobe. An uncleared CIA still drives Paula.
+    #[test]
+    fn held_cia_reasserts_after_the_intreq_write_delay() {
+        for (elapsed, held, expected) in [(6, true, 0), (8, true, custom::INT_PORTS), (8, false, 0)]
+        {
+            let mut e = Emulator::new(MemoryConfig::a500());
+            e.memory.cia.get_mut().cia_a.icr_ir = held;
+            e.chipset.intreq = custom::INT_PORTS | custom::INT_VERTB;
+            let mut line = playfield::BitplaneLine::new();
+            let mut bus = CpuBus::new(e.split_bus().1, &mut line, RESET_FETCH_CLOCKS, false);
+            bus.write_word(0xdf_f09c, custom::INT_PORTS | custom::INT_VERTB);
+            let (_, requests) = bus.finish(elapsed);
+            e.chipset.intreq |= requests;
+            e.dispatch_guest_writes();
+            assert_eq!(e.chipset.intreq, expected);
+        }
+    }
+}

@@ -6,7 +6,7 @@ use crate::{
     chipset::HPOS_MAX,
     copper::{CopperAction, CopperExecState},
     custom,
-    playfield::{BitplaneLine, PaletteWrite},
+    playfield::{BitplaneDma, BitplaneLine, PaletteWrite},
     sprites::{SpriteEngine, SpriteFetch},
 };
 
@@ -51,28 +51,40 @@ impl CustomBus<'_> {
     fn next_line_reserved(&self, h: u16) -> bool {
         let mut chips = self.chipset.clone();
         let restart = chips.advance_scanline();
-        let mut display = self.playfield.dma_slots(&chips);
+        let mut pf = self.playfield.clone();
+        let mut display = BitplaneDma::default();
         let mut copper = self.copper.clone();
         if restart {
             copper.restart_vertical_blank();
         }
+        // Use the same DDF comparator as the real line. A Copper MOVE
+        // before DDFSTRT can enable planes that were off at HSYNC.
+        let mut clock = 0;
         for slot in (0..h).step_by(2) {
             if !copper.enabled || copper.state == CopperExecState::Idle {
                 break;
             }
+            let end = u32::from(slot) * 2 + 2;
+            display.prepare(&pf, &chips, clock..end);
+            clock = end;
             if display.plane(slot).is_some() {
                 continue;
             }
-            if let Some(CopperAction::WriteRegister {
-                offset: custom::DMACON,
-                value,
-            }) = copper.dma_slot(self.memory.chip_ram(), chips.vpos, slot, self.blitter.busy)
+            if let Some(CopperAction::WriteRegister { offset, value }) =
+                copper.dma_slot(self.memory.chip_ram(), chips.vpos, slot, self.blitter.busy)
             {
-                chips.write_register(custom::DMACON, value);
-                display.set_enabled(slot, chips.dmaen(custom::DMA_BITPLANE));
-                copper.enabled = chips.dmaen(custom::DMA_COPPER);
+                match offset {
+                    custom::DMACON => {
+                        chips.write_register(offset, value);
+                        display.set_enabled(slot, chips.dmaen(custom::DMA_BITPLANE));
+                        copper.enabled = chips.dmaen(custom::DMA_COPPER);
+                    }
+                    custom::BPLCON0 => pf.bplcon0 = value,
+                    _ => {}
+                }
             }
         }
+        display.prepare(&pf, &chips, clock..u32::from(h) * 2 + 1);
         display.plane(h).is_some() || copper.wants_bus(h) || self.sprite_slot(&chips, h).is_some()
     }
 
@@ -93,7 +105,7 @@ impl CustomBus<'_> {
             // Without the Copper no register can change until the next CPU
             // transfer. Check DDFSTRT just once for that whole interval.
             let until = if copper { clock + elapsed } else { end };
-            line.prepare(self.playfield, self.chipset, clock..until);
+            line.dma.prepare(self.playfield, self.chipset, clock..until);
             let next_line = clock >= u32::from(crate::events::LINE_CLOCKS) * 2;
             let blit = advance_devices && self.blitter.active();
             let sprites = SpriteEngine::overlaps_dma_window(clock, end)
@@ -244,6 +256,34 @@ mod tests {
             }
         }
         assert_eq!(bus.sprites.sprites[3].pt, 0x10c);
+    }
+
+    // Workbench 1.3D, fields 3753 and 3788. A MOVEM crosses from line
+    // 43 into 44 while the Copper enables a two-plane hires display.
+    #[test]
+    fn spill_predicts_copper_mode_at_the_next_fetch_comparator() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.chipset.vpos = 43;
+        e.chipset.dmacon = 0x380;
+        e.playfield.diwstrt = 0x2c81;
+        e.playfield.diwstop = 0x40c1;
+        e.playfield.ddfstrt = 0x3c;
+        e.playfield.ddfstop = 0xd4;
+        e.playfield.bplcon0 = 0x0200;
+        e.copper.enabled = true;
+        e.copper.strobe_cop1();
+        e.memory.chip_ram_mut()[..8].copy_from_slice(&[1, 0, 0xa2, 0, 0xff, 0xff, 0xff, 0xfe]);
+        let mut line = BitplaneLine::new();
+        let mut bus = e.split_bus().1;
+        for h in 60..68 {
+            assert_eq!(bus.reserved_slot(&line, h, true), h % 2 == 1, "slot {h}");
+        }
+        assert_eq!(bus.copper.pc, 0);
+        assert_eq!(bus.playfield.bplcon0, 0x0200);
+        bus.chipset.vpos = 44;
+        bus.advance_dma(&mut line, 0, 136, true);
+        assert_eq!(bus.playfield.bplcon0, 0xa200);
+        assert_eq!(bus.playfield.bplpt[..2], [4, 4]);
     }
 
     // FS-UAE 3.2.35 scalar fetch trace on PAL line 26. Check every
