@@ -111,6 +111,14 @@ Agreement on control bits says nothing about current blitter status.
   polls after both stores. WinUAE `ab97b12f` (`op_20c0_14_ff`, source
   inspection only) samples before the first store. The timed Rumiga bus
   follows the executable FS-UAE reference for this addressing mode.
+- In the predecrement probe `MOVE.L A2,-(A7)` starts at PAL line zero,
+  clock 141,648. FS-UAE 3.2.35 samples IPL3 at 141,656 between writes
+  (`op_2108_13`, also `op_2100_13` for D2). The handler starts at
+  141,704 with D2 still zero. Starting four clocks earlier or writing
+  a single word lets the next MOVEQ set D2 to one before entry.
+  WinUAE `ab97b12f` (`op_2108_14_ff`, source inspection only) samples
+  at the prefetch. The test checks the interrupt decision separately
+  from the order of the two destination words.
 - FS-UAE `src/blitter.cpp` (`decide_blitter`, `blit_cycle_diagram`,
   `blitter_interrupt`) and `src/custom.cpp` (`dma_cycle`) distinguish
   arming BLTSIZE from enabling DMA. The first boot BLIT request appears

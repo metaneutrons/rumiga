@@ -344,6 +344,36 @@ fn move_long_can_take_vertb_before_the_next_instruction_across_field_wrap() {
     assert_eq!(first, Some((141_704, 0xff_0000, 0, custom::INT_VERTB)));
 }
 
+// FS-UAE 3.2.35 op_2108_13 and op_2100_13 poll again between
+// the two writes. At line zero IPL3 reaches the pins at clock +8.
+// MOVEQ #1,D2 marks whether the next instruction ran before entry.
+#[test]
+fn move_long_predecrement_samples_vertb_between_stack_writes() {
+    for (opcode, padding, marker) in [
+        (0x2f0a, 35_367, 0), // MOVE.L A2,-(A7)
+        (0x2f02, 35_367, 0), // MOVE.L D2,-(A7)
+        (0x3f02, 35_367, 1), // MOVE.W has no second write
+        (0x2f0a, 35_366, 1), // second write four clocks too early
+    ] {
+        let (rom, mut code) = vblank_program();
+        code.extend(vec![0x4e71; padding]);
+        code.extend([0x6002, 0x4e71, opcode, 0x7401]);
+        let mut emu = boot(rom, &code);
+        emu.run_frame();
+        let mut entry = None;
+        emu.run_frame_observed(|e, t| {
+            if e.cpu.pc == 0xff_0000 {
+                entry = Some((t, e.cpu.dar[2]));
+            }
+        });
+        assert_eq!(
+            entry,
+            Some((141_704, marker)),
+            "opcode {opcode:04x}, padding {padding}"
+        );
+    }
+}
+
 #[test]
 fn clearing_vertb_in_a_spilling_instruction_does_not_repeat_the_edge() {
     let (rom, mut code) = vblank_program();

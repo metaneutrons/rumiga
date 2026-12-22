@@ -376,10 +376,10 @@ pub trait AddressBus {
     /// consumes it. Functional-only buses can ignore it.
     fn ipl_hold_sample(&mut self) {}
 
-    /// Select the IPL sample for MC68000 MOVE.L Dn,(An)+. By default
-    /// retain the low-word write sample. A bus using the FS-UAE 3.2.35
-    /// timing model can leave the final prefetch free to sample instead.
-    fn ipl_hold_postincrement_long(&mut self) {
+    /// For MC68000 `MOVE.L Dn,(An)+` and `MOVE.L <ea>,-(An)`, retain
+    /// the low-word write and prefetch samples respectively. A timed
+    /// bus may instead let the last transfer sample IPL as in FS-UAE.
+    fn ipl_hold_move_long(&mut self) {
         self.ipl_hold_sample();
     }
 

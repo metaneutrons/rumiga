@@ -267,8 +267,9 @@ impl AddressBus for CpuBus<'_> {
         self.ipl.unwrap_or(current)
     }
 
-    // FS-UAE 3.2.35 op_20c0_13 polls after both destination writes.
-    fn ipl_hold_postincrement_long(&mut self) {}
+    // FS-UAE 3.2.35 samples at the last transfer: the prefetch for
+    // op_20c0_13 and the second destination write for op_2108_13.
+    fn ipl_hold_move_long(&mut self) {}
 
     fn ipl_hold_sample(&mut self) {
         self.hold_ipl = true;
