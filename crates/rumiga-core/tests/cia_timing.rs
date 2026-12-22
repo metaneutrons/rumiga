@@ -31,6 +31,50 @@ fn boot_standard(mut rom: Vec<u8>, code: &[u16], video_standard: VideoStandard) 
     machine
 }
 
+// FS-UAE 3.2.35 cold reset trace and CIA_reset. The 68000 has
+// already fetched the instruction pair at the first dispatch.
+#[test]
+fn reset_exposes_the_prefetched_opcode_and_cia_toggle_mode() {
+    let mut emu = machine(&[
+        0x0239, 0x7f, 0xbf, 0xdf00, // ANDI.B #$7f,CIAB_CRB
+        0x4e71,
+    ]);
+    assert_eq!(emu.cpu.get_sr(), 0x2700);
+    assert_eq!(emu.cpu.prefetch_count, 2);
+    assert_eq!(emu.cpu.prefetch_queue, [0x0239, 0x7f]);
+    emu.step_instruction();
+    assert_eq!(emu.cpu.get_sr() & 4, 0);
+    let cia = emu.memory.cia.borrow();
+    for chip in [&cia.cia_a, &cia.cia_b] {
+        assert_eq!((chip.cra, chip.crb), (4, 4));
+    }
+}
+
+// FS-UAE 3.2.35 WriteCIAA, CIAA_tod_handler and ciaa_checkalarm.
+#[test]
+fn tod_starts_on_low_write_and_latches_even_a_masked_alarm() {
+    let mut cia = rumiga_core::cia::CiaState::new();
+    cia.tick_tod();
+    assert_eq!(cia.tod, [0; 3]);
+    cia.write(8, 0);
+    assert!(!cia.irq_pending());
+    assert_eq!(cia.read(13), 4);
+    assert_eq!(cia.read(13), 0);
+    cia.write(15, 0x80);
+    cia.write(8, 1);
+    cia.write(15, 0);
+    cia.write(13, 0x84);
+    cia.tick_tod();
+    assert!(cia.irq_pending());
+    assert_eq!(cia.read(13), 0x84);
+    cia.write(10, 0);
+    cia.tick_tod();
+    assert_eq!(cia.tod[0], 1);
+    cia.write(8, 2);
+    cia.tick_tod();
+    assert_eq!(cia.tod[0], 3);
+}
+
 // FS-UAE 3.2.35 dispatch trace. Both MOVE.Bs start on line 4 and
 // retire on line 5. One extra NOP moves the data cycle past VSYNC.
 #[test]
@@ -96,6 +140,24 @@ fn timer_probe() -> Emulator {
     code.extend([0x33fc, custom::INT_PORTS, 0xdf, 0xf09c]); // clear INTREQ
     code.extend([0x4e71; 5]);
     machine(&code)
+}
+
+// FS-UAE 3.2.35 CIA_vsync_prehandler reschedules ev_cia at the
+// field boundary, exactly when the data transfer starts here.
+#[test]
+fn cia_access_on_the_field_boundary_uses_the_new_e_clock_phase() {
+    let mut code = vec![0x4e71; 35_410];
+    code.extend([0x1039, 0xbf, 0xe801, 0x4e71]); // MOVE.B CIAA_TODLO,D0
+    let mut emu = machine(&code);
+    let mut samples = Vec::new();
+    for _ in 0..2 {
+        emu.run_frame_observed(|_, time| {
+            if (141_640..141_670).contains(&time) {
+                samples.push(time);
+            }
+        });
+    }
+    assert_eq!(samples, [141_640, 141_662, 141_666]);
 }
 
 #[test]

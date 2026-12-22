@@ -7,6 +7,7 @@ use crate::{
     copper::{CopperAction, CopperExecState},
     custom,
     playfield::{BitplaneLine, PaletteWrite},
+    sprites::{SpriteEngine, SpriteFetch},
 };
 
 impl CustomBus<'_> {
@@ -21,7 +22,15 @@ impl CustomBus<'_> {
         requests
     }
 
-    // Strobe, refresh, bitplanes and Copper all precede the blitter
+    fn sprite_slot(&self, chips: &crate::chipset::CustomChipState, h: u16) -> Option<SpriteFetch> {
+        if self.memory.timed_cpu_bus() {
+            self.sprites.fetch_slot(chips, h)
+        } else {
+            None
+        }
+    }
+
+    // Strobe, refresh, sprites, bitplanes and Copper all precede the blitter
     // and CPU. Both arbiters must see the same owner across HSYNC.
     pub(crate) fn reserved_slot(&self, line: &BitplaneLine, h: u16, next_line: bool) -> bool {
         if h == HPOS_MAX || matches!(h, 1 | 3 | 5) {
@@ -30,7 +39,9 @@ impl CustomBus<'_> {
         if next_line {
             self.next_line_reserved(h)
         } else {
-            line.dma.plane(h).is_some() || self.copper.wants_bus(h)
+            line.dma.plane(h).is_some()
+                || self.copper.wants_bus(h)
+                || self.sprite_slot(self.chipset, h).is_some()
         }
     }
 
@@ -62,7 +73,7 @@ impl CustomBus<'_> {
                 copper.enabled = chips.dmaen(custom::DMA_COPPER);
             }
         }
-        display.plane(h).is_some() || copper.wants_bus(h)
+        display.plane(h).is_some() || copper.wants_bus(h) || self.sprite_slot(&chips, h).is_some()
     }
 
     // The leading clocks of a spilled instruction have already advanced
@@ -85,7 +96,10 @@ impl CustomBus<'_> {
             line.prepare(self.playfield, self.chipset, clock..until);
             let next_line = clock >= u32::from(crate::events::LINE_CLOCKS) * 2;
             let blit = advance_blitter && self.blitter.active();
-            if !blit && (next_line || !line.dma.active() && !copper) {
+            let sprites = SpriteEngine::overlaps_dma_window(clock, end)
+                && self.memory.timed_cpu_bus()
+                && self.chipset.dmaen(custom::DMA_SPRITE);
+            if !blit && (next_line || !line.dma.active() && !copper && !sprites) {
                 break;
             }
             let h = u16::try_from((clock / 2) % u32::from(crate::events::LINE_CLOCKS))
@@ -106,6 +120,8 @@ impl CustomBus<'_> {
                         self.memory.chip_ram(),
                         self.memory.read_custom_reg(modulo),
                     );
+                } else if sprites && let Some(fetch) = self.sprite_slot(self.chipset, h) {
+                    self.sprites.fetch_slot_word(fetch, self.memory.chip_ram());
                 } else if copper && h.is_multiple_of(2) {
                     self.copper_slot(h, line);
                 }
@@ -178,6 +194,47 @@ impl CustomBus<'_> {
 #[cfg(test)]
 mod tests {
     use crate::{emulator::Emulator, memory::MemoryConfig, playfield::BitplaneLine};
+
+    // FS-UAE 3.2.35 do_sprites_1 and dma_cycle. On PAL line 25
+    // SPR3CTL owns slot 35. A CPU request there must wait for 36.
+    #[test]
+    fn sprite_slots_reserve_and_fetch_each_word_once() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.chipset.vpos = 24;
+        e.chipset.dmacon = 0x220;
+        e.sprites.sprites[3].pt = 0x100;
+        e.memory.chip_ram_mut()[0x100..0x10c]
+            .copy_from_slice(&[0x1b, 0x40, 0x1c, 0, 0x81, 0, 0x42, 0, 0, 0, 0, 0]);
+        let mut line = BitplaneLine::new();
+        let mut bus = e.split_bus().1;
+        assert!(!bus.reserved_slot(&line, 35, false));
+        assert!(bus.reserved_slot(&line, 35, true));
+        bus.chipset.vpos = 25;
+        for h in 6..56 {
+            assert_eq!(
+                bus.reserved_slot(&line, h, false),
+                (21..=51).contains(&h) && h % 2 == 1
+            );
+        }
+        bus.advance_dma(&mut line, 0, 66, true);
+        assert_eq!(bus.sprites.sprites[3].pt, 0x100);
+        bus.advance_dma(&mut line, 66, 70, true);
+        assert_eq!(bus.sprites.sprites[3].pt, 0x102);
+        assert_eq!(bus.sprites.sprites[3].pos, 0x1b40);
+        bus.advance_dma(&mut line, 70, 72, true);
+        assert_eq!(bus.sprites.sprites[3].ctl, 0x1c00);
+        for (v, expected) in [(26, false), (27, true), (28, true), (29, false)] {
+            bus.chipset.vpos = v;
+            assert_eq!(bus.reserved_slot(&line, 33, false), expected);
+            bus.advance_dma(&mut line, 0, 454, true);
+            let sprite = &bus.sprites.sprites[3];
+            assert_eq!(sprite.active, v == 27);
+            if sprite.active {
+                assert_eq!((sprite.data_a[0], sprite.data_b[0]), (0x8100, 0x4200));
+            }
+        }
+        assert_eq!(bus.sprites.sprites[3].pt, 0x10c);
+    }
 
     // FS-UAE 3.2.35 scalar fetch trace on PAL line 26. Check every
     // colour clock, including idle slots and both halves of a CPU transfer.

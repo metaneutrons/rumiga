@@ -57,6 +57,8 @@ const CR_LOAD: u8 = 1 << 4;
 const ICR_TA: u8 = 1 << 0;
 /// ICR bit: Timer B underflow.
 const ICR_TB: u8 = 1 << 1;
+/// ICR bit: time-of-day alarm.
+const ICR_ALARM: u8 = 1 << 2;
 /// ICR bit: set/clear control.
 const ICR_SET: u8 = 1 << 7;
 
@@ -128,6 +130,8 @@ pub struct CiaState {
     pub tod: [u8; 3],
     /// TOD alarm value.
     pub tod_alarm: [u8; 3],
+    /// Counting starts on a low-byte write and stops on a high-byte write.
+    pub tod_running: bool,
     /// Whether TOD output is latched.
     pub tod_latched: bool,
     /// Latched TOD value for reading.
@@ -169,6 +173,7 @@ impl CiaState {
         digest.write_u16(u16::from(self.sdr));
         digest.write_bytes(&self.tod);
         digest.write_bytes(&self.tod_alarm);
+        digest.write_u16(u16::from(self.tod_running));
         digest.write_u16(u16::from(self.tod_latched));
         digest.write_bytes(&self.tod_latch);
         for count in self.register_write_counts {
@@ -195,13 +200,15 @@ impl CiaState {
             timer_b_stats: CiaTimerStats::new(),
             start_delay: [0; 2],
             irq_delay: 0,
-            cra: 0,
-            crb: 0,
+            // FS-UAE CIA_reset selects toggle output on both timers.
+            cra: 4,
+            crb: 4,
             icr_data: 0,
             icr_mask: 0,
             icr_ir: false,
             tod: [0; 3],
             tod_alarm: [0; 3],
+            tod_running: false,
             tod_latched: false,
             tod_latch: [0; 3],
             sdr: 0,
@@ -305,6 +312,8 @@ impl CiaState {
                     self.tod_alarm[0] = value;
                 } else {
                     self.tod[0] = value;
+                    self.tod_running = true;
+                    self.check_alarm();
                 }
             }
             REG_TOD_MID => {
@@ -319,6 +328,7 @@ impl CiaState {
                     self.tod_alarm[2] = value;
                 } else {
                     self.tod[2] = value;
+                    self.tod_running = false;
                 }
             }
             REG_SDR => self.sdr = value,
@@ -428,6 +438,9 @@ impl CiaState {
 
     /// Advance the TOD counter by one tick.
     pub fn tick_tod(&mut self) {
+        if !self.tod_running {
+            return;
+        }
         self.tod[0] = self.tod[0].wrapping_add(1);
         if self.tod[0] == 0 {
             self.tod[1] = self.tod[1].wrapping_add(1);
@@ -435,8 +448,14 @@ impl CiaState {
                 self.tod[2] = self.tod[2].wrapping_add(1);
             }
         }
-        // TOD alarm check disabled - causes spurious INT_EXTER during boot
-        // TODO: investigate proper TOD alarm timing
+        self.check_alarm();
+    }
+
+    fn check_alarm(&mut self) {
+        if self.tod == self.tod_alarm {
+            self.icr_data |= ICR_ALARM;
+            self.rethink_irq();
+        }
     }
 
     /// Check if the interrupt line is asserted.
@@ -520,8 +539,11 @@ impl CiaPair {
         u8::try_from(clock % u64::from(E_CLOCK)).expect("phase fits in a byte")
     }
 
-    pub(crate) fn vsync(&mut self, clock: u64) {
+    pub(crate) fn sync_bus(&mut self, clock: u64) {
         self.bus_phase = Self::phase(clock);
+    }
+
+    pub(crate) fn vsync(&mut self) {
         if self.keyboard_retry != 0 {
             self.keyboard_retry -= 1;
             if self.keyboard_retry == 0 {
@@ -574,7 +596,7 @@ impl CiaPair {
 
     pub(crate) fn reschedule(&mut self, reg: u8, data_clock: u64) {
         if matches!(reg, REG_TALO..=REG_TBHI | REG_SDR | REG_CRA | REG_CRB) {
-            self.bus_phase = Self::phase(data_clock);
+            self.sync_bus(data_clock);
         }
     }
 
@@ -774,6 +796,7 @@ mod tests {
     #[test]
     fn tod_counter_increments() {
         let mut cia = CiaState::new();
+        cia.write(REG_TOD_LO, 0);
         for _ in 0..256 {
             cia.tick_tod();
         }

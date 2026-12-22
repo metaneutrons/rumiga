@@ -71,7 +71,66 @@ pub struct SpriteEngine {
     pub sprites: [SpriteState; NUM_SPRITES],
 }
 
+/// One OCS word transfer, shared by bus arbitration and the DMA reader.
+#[derive(Clone, Copy)]
+pub(crate) struct SpriteFetch {
+    index: usize,
+    second: bool,
+    control: bool,
+}
+
 impl SpriteEngine {
+    const FIRST_SLOT: u16 = 0x15;
+    const LAST_SLOT: u16 = Self::FIRST_SLOT + 4 * (NUM_SPRITES as u16 - 1) + 2;
+
+    pub(crate) fn overlaps_dma_window(start: u32, end: u32) -> bool {
+        start <= u32::from(Self::LAST_SLOT) * 2 && end > u32::from(Self::FIRST_SLOT) * 2
+    }
+
+    // FS-UAE 3.2.35 custom.cpp do_sprites_1. Each channel has two
+    // odd slots. The control pair takes priority over a start match.
+    pub(crate) fn fetch_slot(
+        &self,
+        chips: &crate::chipset::CustomChipState,
+        h: u16,
+    ) -> Option<SpriteFetch> {
+        if !(Self::FIRST_SLOT..=Self::LAST_SLOT).contains(&h)
+            || h.is_multiple_of(2)
+            || !chips.dmaen(crate::custom::DMA_SPRITE)
+        {
+            return None;
+        }
+        let first = chips.video_standard().first_visible_line() - 1;
+        if chips.vpos < first || chips.last_field_line() {
+            return None;
+        }
+        let phase = h - Self::FIRST_SLOT;
+        let index = usize::from(phase / 4);
+        let sprite = &self.sprites[index];
+        let control = chips.vpos == first || chips.vpos == Self::vstop(sprite);
+        (control || sprite.active || chips.vpos == Self::vstart(sprite)).then_some(SpriteFetch {
+            index,
+            second: phase & 2 != 0,
+            control,
+        })
+    }
+
+    pub(crate) fn fetch_slot_word(&mut self, fetch: SpriteFetch, ram: &[u8]) {
+        let sprite = &mut self.sprites[fetch.index];
+        let value = Self::read_word(ram, sprite.pt as usize);
+        sprite.pt = sprite.pt.wrapping_add(2);
+        sprite.active = !fetch.control;
+        match (fetch.control, fetch.second) {
+            (true, false) => sprite.pos = value,
+            (true, true) => {
+                sprite.ctl = value;
+                sprite.armed = true;
+            }
+            (false, false) => sprite.data_a[0] = value,
+            (false, true) => sprite.data_b[0] = value,
+        }
+    }
+
     /// Create a new `SpriteEngine` with all sprites in their default state.
     #[must_use]
     pub const fn new() -> Self {

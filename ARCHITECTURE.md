@@ -28,7 +28,8 @@ sync selected and no incoming signal, readback holds its value until
 `BPLCON0.ERSY` clears. This latch is part of the desktop v1 image.
 
 The CIA timers advance every ten CPU clocks, including while the CPU is
-stopped. Timer rescheduling changes the phase used for CIA bus waits.
+stopped. Timer rescheduling and the field boundary change the phase used
+for CIA bus waits, including transfers within the instruction spanning VSync.
 A masked CIA event reaches INTREQ after 15 CPU clocks and the CPU interrupt
 pins six clocks later. The timed 68000 bus samples IPL on the instruction's
 poll cycle. The CPU retains that sample across instructions and scanlines
@@ -43,7 +44,9 @@ already sample the new interrupt. The VSync event slot carries an
 unacknowledged edge to line zero while preserving the boundary sample.
 The end of vertical sync clocks CIA-A TOD on line 5
 (PAL) or 6 (NTSC), including during STOP. ERSY without a sync source
-suppresses this pulse. CIA-A receives keyboard power-up and key bytes
+suppresses this pulse. TOD counters start on a low-byte write and stop on
+a high-byte write. A matching low-byte write or tick sets the ICR alarm
+bit even when masked. CIA-A receives keyboard power-up and key bytes
 every 16 lines when ready. A falling CRA serial-direction bit acknowledges
 the transfer. Unacknowledged bytes repeat after 64 fields.
 
@@ -53,20 +56,26 @@ the CPU checks the following line's Copper and display slots on a copy
 of the device state. The scanline runner commits the register writes and
 fetches once. A Copper MOVE takes effect on its
 second fetch. VBlank arms the list restart. The active pointer changes on DMA
-service. WAIT and SKIP also test blitter completion when BFD is clear.
+service. WAIT and SKIP use a free slot before comparing the beam and
+also test blitter completion when BFD is clear.
 An OCS MOVE below $80 stops the list until the next strobe. Setting
 COPCON.CDANG lowers the limit to $40.
 
 BLTSIZE arms an operation. Both blitter and master DMA must be enabled
 for it to advance. The blitter processes one area word or line pixel at
 a time and preserves its pipeline when DMA is paused. The CPU and
-blitter share the same strobe, refresh, bitplane and Copper reservations.
+blitter share the same strobe, refresh, bitplane, sprite and Copper reservations.
 For CPU priority, a reserved slot counts against an area blit only
 when it blocks a transfer. In line mode a blocked idle phase also counts.
 Area blits with a destination keep the final write pending for an idle
 slot and a D slot after BUSY clears. The busy and zero flags feed
 DMACONR. Desktop v1 stores the pending write, shifter and
 timing state, Copper phase and keyboard handshake.
+
+On the timed A500 bus the eight sprite channels fetch two words each
+in odd slots 21 through 51. The line before visible output and each
+vertical stop fetch position and control. Active lines fetch pixel data.
+The renderer consumes the latched words without advancing the pointer.
 
 The [OCS fetch schedule](crates/rumiga-core/src/playfield/dma.rs) drives
 both bus contention and chip RAM reads for up to six lores or four hires
@@ -240,8 +249,8 @@ The v1 layout targets the m68k 0.19 interpreter. The host saves the two-word
 prefetch queue, pending bus and exception state, raw 80-bit FP registers,
 address translation caches and pipeline timing at instruction boundaries.
 Version 1 also includes the data bus, CPU clocks carried into the next
-scanline, long-field latch, CIA bus phase, timer startup delays and pending
-CIA interrupt delays. Earlier development images, including the
+scanline, long-field latch, CIA bus phase, timer startup delays, TOD run
+state, Copper comparison delay and pending CIA interrupt delays. Earlier development images, including the
 m68k 0.1.5 layout, are incompatible. Tests pin the stock A500
 layout and populated A500 and A1200 images.
 This is a Rumiga-specific format and cannot import UAE save states.

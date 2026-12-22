@@ -210,13 +210,18 @@ impl Emulator {
                 st &= !0x04;
             }
 
-            // DSKRDY (bit 5, active low)
-            if d.motor {
-                if d.dskready {
-                    st &= !0x20; // Ready (motor on + finished spin-up)
-                }
-            } else if self.floppy.drive_id_bit() != 0 {
-                st &= !0x20; // Active-low drive ID bit
+            // An empty drive asserts /WPRO. The internal A500 drive
+            // reports /RDY directly even when its motor is off.
+            if d.data.is_none() {
+                st &= !0x08;
+            }
+            let ready = if d.motor || (dr == 0 && self.memory.timed_cpu_bus()) {
+                d.dskready
+            } else {
+                self.floppy.drive_id_bit() != 0
+            };
+            if ready {
+                st &= !0x20;
             }
         }
         self.memory.disk_status = st;
@@ -281,6 +286,12 @@ impl Emulator {
     pub fn load_rom(&mut self, data: &[u8]) {
         self.memory.load_rom(data);
         self.cpu.reset(&mut self.memory);
+        if self.memory.timed_cpu_bus() {
+            // FS-UAE cold reset starts with cleared condition codes and
+            // both IR and IRC loaded before the first instruction.
+            self.cpu.set_ccr(0);
+            self.cpu.full_prefetch(&mut self.memory);
+        }
     }
 
     /// Enable an A2065-compatible Zorro II Ethernet card.
@@ -725,12 +736,15 @@ impl Emulator {
         regs[(custom::BEAMCON0 / 2) as usize] = self.chipset.video_standard().beamcon0();
         // SERDATR ($018): TBE (bit 13) + TSRE (bit 12) = transmit buffer empty
         regs[(0x018 / 2) as usize] = 0x3000;
-        // POTGOR ($016): active-high button state (bits 8-15 = all buttons released)
-        let mut potgor: u16 = 0xFF00;
+        // POTGOR exposes the four data pins, not the direction bits.
+        // The mouse pulls its two inputs high. The other port is floating.
+        let potgo = regs[usize::from(custom::POTGO / 2)];
+        let outputs = (potgo >> 1) & 0x5500;
+        let mut pins = (potgo & outputs) | (0x0500 & !outputs);
         if self.mouse_right {
-            potgor &= !(1 << 10); // Clear bit 10 (Port 1 Pin 9 Right Mouse Button pressed, active-low)
+            pins &= !(1 << 10);
         }
-        regs[(0x016 / 2) as usize] = potgor;
+        regs[usize::from(custom::POTGOR / 2)] = pins;
         // JOY0DAT ($00A): Port 1 mouse quadrature counters
         regs[(0x00A / 2) as usize] =
             (u16::from(self.mouse_y_counter) << 8) | u16::from(self.mouse_x_counter);
@@ -887,8 +901,8 @@ impl CustomBus<'_> {
                             & 0xFFFF_0000)
                             | u32::from(value & 0xFFFE);
                     }
-                    // Writing PTL re-arms the sprite for pos/ctl fetch
-                    if reg_idx & 1 == 1 {
+                    // Only the untimed renderer uses PTL to trigger a control fetch.
+                    if reg_idx & 1 == 1 && !self.memory.timed_cpu_bus() {
                         self.sprites.sprites[sprite].armed = false;
                         self.sprites.sprites[sprite].active = false;
                     }
@@ -1228,6 +1242,36 @@ mod tests {
         assert_eq!(emu.floppy.dskpt, 0x0004_567A);
     }
 
+    // FS-UAE 3.2.35 DISK_status_ciaa, internal non-ID DF0.
+    #[test]
+    fn empty_internal_drive_is_write_protected_and_not_ready() {
+        let mut emu = Emulator::new(MemoryConfig::a500());
+        emu.floppy.disk_select(0xf7);
+        emu.update_disk_status();
+        assert_eq!(emu.memory.disk_status, 0x20);
+        emu.floppy.drives[0].cyl = 1;
+        emu.update_disk_status();
+        assert_eq!(emu.memory.disk_status, 0x30);
+        emu.insert_floppy(0, Vec::new());
+        assert_eq!(emu.memory.disk_status, 0x38);
+    }
+
+    // FS-UAE 3.2.35 inputdevice.cpp POTGOR, mouse and unused port.
+    #[test]
+    fn potgor_returns_only_data_pins_and_respects_output_direction() {
+        let mut emu = Emulator::new(MemoryConfig::a500());
+        for (potgo, pressed, expected) in [
+            (0, false, 0x0500),
+            (0, true, 0x0100),
+            (0x3200, false, 0x1400),
+        ] {
+            emu.mouse_right = pressed;
+            emu.memory.write_custom_reg(custom::POTGO, potgo);
+            emu.sync_readable_regs();
+            assert_eq!(emu.memory.read_custom_reg(custom::POTGOR), expected);
+        }
+    }
+
     #[test]
     fn disk_status_reports_active_low_drive_id_bit() {
         let mut emu = Emulator::new(MemoryConfig::a500_plus());
@@ -1420,7 +1464,7 @@ mod tests {
     ///
     /// The state digest includes CIA timing, LOF, the data bus and CPU lead at the boundary.
     /// The frame digest stays constant because the fixture renders no frame.
-    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0xbdbe_0926_559a_00ba, 0x42a5_a130_53f1_6d25);
+    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0x8e27_f5dd_c6cc_7024, 0x42a5_a130_53f1_6d25);
 
     #[test]
     fn both_runtime_profiles_reach_the_pinned_state() {

@@ -9,7 +9,7 @@ fn v1_stock_image_has_a_stable_wire_layout() {
     let image = encode_state(Emulator::new(MemoryConfig::a500()).suspend().state()).unwrap();
     let (body, crc) = image.split_last_chunk::<4>().unwrap();
     assert_eq!(&body[..10], b"RUMIGAST\x01\x00");
-    assert_eq!(u32::from_le_bytes(*crc), 2_819_341_534);
+    assert_eq!(u32::from_le_bytes(*crc), 147_486_182);
 }
 
 #[test]
@@ -66,8 +66,8 @@ fn corrupted_or_incompatible_images_leave_the_original_resumable() {
 fn v1_populated_images_survive_restore_and_continued_execution() {
     use rumiga_core::{network::MacAddress, replay::InputRecorder};
     for (config, expected_crc) in [
-        (MemoryConfig::a500(), 683_574_513_u32),
-        (MemoryConfig::a1200(), 4_247_185_035_u32),
+        (MemoryConfig::a500(), 981_615_285_u32),
+        (MemoryConfig::a1200(), 1_663_361_931_u32),
     ] {
         let mut machine = Emulator::new(config);
         machine.enable_a2065(MacAddress::A2065_COMPATIBLE_DEFAULT);
@@ -208,6 +208,7 @@ fn v1_restores_pending_cia_edges_before_the_next_instruction() {
     machine.load_rom(&rom);
     let cia = machine.memory.cia.get_mut();
     cia.bus_phase = 4;
+    cia.cia_a.write(8, 12);
     cia.cia_a.write(0xe, 1);
     cia.cia_b.write(0xd, 0x90);
     cia.cia_b.set_flag();
@@ -216,6 +217,7 @@ fn v1_restores_pending_cia_edges_before_the_next_instruction() {
         .unwrap()
         .resume();
     let mut original = paused.resume();
+    assert!(restored.memory.cia.borrow().cia_a.tod_running);
     assert_eq!(restored.state_digest(), original.state_digest());
     let mut first_request = None;
     restored.run_frame_observed(|e, clock| {

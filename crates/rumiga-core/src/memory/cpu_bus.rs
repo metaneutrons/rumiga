@@ -10,8 +10,8 @@ use crate::{
 };
 use m68k::{AddressBus, CpuType};
 
-// The first dispatch already has two words in the 68000 prefetch queue
-// in FS-UAE. Rumiga refills it lazily on the first step.
+// The reset prefetch precedes the first observed instruction. Raw CPU
+// resets can also leave the two reads for the first step to perform.
 pub const RESET_FETCH_CLOCKS: u64 = 8;
 const TRANSFER: u32 = 4;
 
@@ -97,6 +97,7 @@ impl<'a> CpuBus<'a> {
         let begin = self.access;
         self.access += u64::from(TRANSFER);
         if (CIA_B_BASE..CIA_END).contains(&addr) {
+            self.advance_to(begin);
             let align = self.devices.memory.cia.get_mut().wait(begin);
             let extra = u32::from(align + E_CLOCK) - TRANSFER;
             self.waits += extra;
@@ -136,7 +137,10 @@ impl<'a> CpuBus<'a> {
             let h = u16::try_from(h).expect("horizontal position");
             if dma
                 || self.devices.copper.enabled
-                || self.devices.chipset.dmaen(custom::DMA_BITPLANE)
+                || self
+                    .devices
+                    .chipset
+                    .dmaen(custom::DMA_BITPLANE | custom::DMA_SPRITE)
             {
                 self.advance_to(time);
             }

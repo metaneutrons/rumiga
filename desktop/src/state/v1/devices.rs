@@ -214,6 +214,7 @@ struct CiaStateV1 {
     icr_ir: bool,
     tod: [u8; 3],
     tod_alarm: [u8; 3],
+    tod_running: bool,
     tod_latched: bool,
     tod_latch: [u8; 3],
     sdr: u8,

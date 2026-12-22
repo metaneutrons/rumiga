@@ -187,6 +187,7 @@ enum CopperExecStateV1 {
     Restart,
     JumpRead,
     JumpLoad,
+    CompareDelay,
 }
 
 #[derive(Serialize, Deserialize)]

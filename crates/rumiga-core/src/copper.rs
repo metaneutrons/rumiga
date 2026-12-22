@@ -29,6 +29,8 @@ pub enum CopperExecState {
     JumpRead,
     /// Load the selected list pointer on the second strobe slot.
     JumpLoad,
+    /// Free slot between a WAIT or SKIP fetch and the first comparison.
+    CompareDelay,
 }
 
 /// Action produced by the Copper on a given cycle.
@@ -162,6 +164,10 @@ impl CopperState {
                 self.state = CopperExecState::Execute;
                 None
             }
+            CopperExecState::CompareDelay => {
+                self.state = CopperExecState::Execute;
+                None
+            }
             CopperExecState::Execute => self.execute(vpos, hpos, false),
         }
     }
@@ -180,26 +186,35 @@ impl CopperState {
             // position while checking bus availability at the old one.
             return self.execute(vpos, hpos + 2, busy);
         }
+        let second = self.state == CopperExecState::FetchSecond;
         self.cycle(ram, vpos, hpos);
-        if self.state == CopperExecState::Execute && self.ir1 & 1 == 0 {
-            if matches!(
-                self.ir1 & 0x1fe,
-                crate::custom::COPJMP1 | crate::custom::COPJMP2
-            ) {
-                self.state = CopperExecState::JumpRead;
-                return None;
-            }
-            self.execute(vpos, hpos, busy)
-        } else {
-            None
+        if !second || self.state != CopperExecState::Execute {
+            return None;
         }
+        if self.ir1 & 1 != 0 {
+            // COP_wait_in2 / COP_skip_in2 tests bus availability
+            // without claiming a transfer or comparing the beam.
+            self.state = CopperExecState::CompareDelay;
+            return None;
+        }
+        if matches!(
+            self.ir1 & 0x1fe,
+            crate::custom::COPJMP1 | crate::custom::COPJMP2
+        ) {
+            self.state = CopperExecState::JumpRead;
+            return None;
+        }
+        self.execute(vpos, hpos, busy)
     }
 
     pub(crate) fn wants_bus(&self, hpos: u16) -> bool {
         self.enabled
             && hpos.is_multiple_of(2)
             && hpos < crate::chipset::HPOS_MAX
-            && !matches!(self.state, CopperExecState::Idle | CopperExecState::Execute)
+            && !matches!(
+                self.state,
+                CopperExecState::Idle | CopperExecState::Execute | CopperExecState::CompareDelay
+            )
     }
 
     /// Read a big-endian word from chip RAM at the current PC.
@@ -286,6 +301,22 @@ mod tests {
         copper.enabled = true;
         copper.state = CopperExecState::FetchFirst;
         (copper, ram)
+    }
+
+    // FS-UAE 3.2.35 update_copper passes through COP_wait_in2 even
+    // when the beam is already past the requested position.
+    #[test]
+    fn satisfied_wait_needs_two_free_slots_before_the_next_fetch() {
+        let (mut copper, ram) = enabled_copper(&[(0x0c01, 0xfffe), (0x0180, 0x123)]);
+        for h in [170, 172, 174, 176] {
+            copper.dma_slot(&ram, 275, h, false);
+            if h >= 172 {
+                assert_eq!(copper.pc, 4);
+                assert_eq!(copper.wants_bus(h + 2), h == 176);
+            }
+        }
+        copper.dma_slot(&ram, 275, 178, false);
+        assert_eq!(copper.pc, 6);
     }
 
     #[test]

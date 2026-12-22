@@ -43,7 +43,20 @@ impl CustomBus<'_> {
         {
             cia.cia_a.tick_tod();
         }
-        requests | cia.advance(clock, clock + u64::from(clocks.end - clocks.start))
+        let end = clock + u64::from(clocks.end - clocks.start);
+        // FS-UAE CIA_vsync_prehandler changes the E-clock reference at
+        // the field edge, even if a CPU transfer starts on that edge.
+        if self.chipset.last_field_line()
+            && clocks.start < CYCLES_PER_LINE
+            && clocks.end >= CYCLES_PER_LINE
+        {
+            let edge = clock + u64::from(CYCLES_PER_LINE - clocks.start);
+            requests |= cia.advance(clock, edge);
+            cia.sync_bus(edge);
+            requests | cia.advance(edge, end)
+        } else {
+            requests | cia.advance(clock, end)
+        }
     }
 }
 
@@ -289,10 +302,11 @@ impl Emulator {
 
     fn render_sprites(&mut self, vpos: u16, line_buffer: &mut [u16]) {
         let chip_ram = self.memory.chip_ram();
+        let timed = self.memory.timed_cpu_bus();
         for i in 0..self.sprites.sprites.len() {
             let sprite = &self.sprites.sprites[i];
             let was_active = sprite.active;
-            if !was_active {
+            if !timed && !was_active {
                 if !sprite.armed {
                     self.sprites.fetch_data(i, chip_ram, self.playfield.fmode);
                     self.sprites.sprites[i].armed = true;
@@ -303,7 +317,9 @@ impl Emulator {
                 }
                 self.sprites.sprites[i].active = true;
             }
-            self.sprites.fetch_data(i, chip_ram, self.playfield.fmode);
+            if !timed {
+                self.sprites.fetch_data(i, chip_ram, self.playfield.fmode);
+            }
             self.sprites.render_into_line(
                 line_buffer,
                 &self.playfield.color_aga,
@@ -315,7 +331,7 @@ impl Emulator {
                 self.playfield.fmode,
             );
             // Deactivate at vstop
-            if was_active && vpos + 1 == SpriteEngine::vstop(&self.sprites.sprites[i]) {
+            if !timed && was_active && vpos + 1 == SpriteEngine::vstop(&self.sprites.sprites[i]) {
                 self.sprites.sprites[i].active = false;
                 self.sprites.sprites[i].armed = false;
             }
@@ -392,11 +408,7 @@ impl Emulator {
             sprite.active = false;
             sprite.armed = false;
         }
-        // Bus rescheduling and keyboard retries follow the field boundary.
-        self.memory
-            .cia
-            .get_mut()
-            .vsync(self.total_cycles + RESET_FETCH_CLOCKS);
+        self.memory.cia.get_mut().vsync();
         // Reset mouse deltas at frame boundary
         self.mouse_dx = 0;
         self.mouse_dy = 0;
