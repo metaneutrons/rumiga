@@ -108,11 +108,21 @@ expires_on = "2027-02-15"
 [[npm.license_exceptions]]
 id = "RUMIGA-NPM-LIC-003"
 package = "minimatch"
-version = "10.2.5"
+version = "11.0.21"
 license = "BlueOak-1.0.0"
 owner = "Rumiga maintainers"
 reason = "This development-only TypeScript ESLint dependency uses the permissive Blue Oak Model License."
 compensating_control = "The package is not included in the browser bundle and the approval fails on any version or license change."
+expires_on = "2027-02-15"
+
+[[npm.license_exceptions]]
+id = "RUMIGA-NPM-LIC-004"
+package = "@isaacs/nonrecursive-glob-match"
+version = "1.1.9"
+license = "BlueOak-1.0.0"
+owner = "Rumiga maintainers"
+reason = "TypeScript ESLint uses this development-only glob matcher through minimatch 11."
+compensating_control = "The package is absent from the production dependency tree. Any change to the version or license requires a new review."
 expires_on = "2027-02-15"
 
 [github_actions]
