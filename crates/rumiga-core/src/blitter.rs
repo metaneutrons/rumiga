@@ -21,6 +21,10 @@ const USE_C: u16 = 1 << 9;
 /// Channel enable bit for destination D.
 const USE_D: u16 = 1 << 8;
 
+// FS-UAE blitter_interrupt schedules INTREQ four colour clocks from
+// the start of the last main slot. We finish that slot two clocks later.
+const IRQ_DELAY: u8 = 6 + crate::cia::PAULA_DELAY;
+
 /// Maximum width value (width field of 0 means 64 words).
 const MAX_WIDTH: u16 = 64;
 
@@ -87,7 +91,7 @@ crate::state::device_state! {
 
 impl BlitterSnapshot {
     pub(crate) fn valid_state(&self) -> bool {
-        self.irq_delay <= 4 + crate::cia::PAULA_DELAY
+        self.irq_delay <= IRQ_DELAY
             && self.word_clocks <= 12
             && self.hblitsize <= 2048
             && self.vblitsize <= 32768
@@ -96,8 +100,15 @@ impl BlitterSnapshot {
                     && self.word_clocks != 0
                     && self.row < self.vblitsize
                     && self.column < self.hblitsize
+            } else if self.pending_d.is_some() {
+                self.done
+                    && self.hblitsize != 0
+                    && self.vblitsize != 0
+                    && self.row == self.vblitsize
+                    && self.column == 0
+                    && (1..=4).contains(&self.word_clocks)
             } else {
-                self.word_clocks == 0 && self.pending_d.is_none()
+                self.word_clocks == 0
             }
     }
 }
@@ -274,19 +285,19 @@ impl BlitterState {
         2 * (2 + u8::from(b) + u8::from(d && (c || self.bltcon1 & 0x18 != 0)))
     }
 
-    pub(crate) fn arm_dma(&mut self, enabled: bool) {
-        // The size write pays two startup slots. An already armed blit
-        // can use the first slot after DMACON enables the channel.
-        if enabled {
-            self.word_clocks += 4;
-        }
+    pub(crate) fn arm_dma(&mut self) {
+        // The startup slots count down only while DMA is enabled.
+        self.word_clocks += 4;
     }
 
     // Match the A, B, C and pipelined D positions of blit_cycle_diagram.
     // The initial D slot and any trailing fill slot are idle.
     pub(crate) fn wants_bus(&self) -> bool {
+        if !self.busy {
+            return self.pending_d.is_some() && self.word_clocks <= 2;
+        }
         let cost = self.word_cost();
-        if !self.busy || self.word_clocks > cost {
+        if self.word_clocks > cost {
             return false;
         }
         let slot = (cost - self.word_clocks) / 2;
@@ -304,12 +315,19 @@ impl BlitterState {
         }
     }
 
+    // Idle phases in the main cycle diagram need a free DMA slot,
+    // but do not prevent a CPU transfer. The final idle phase runs
+    // even on a reserved slot (FS-UAE decide_blitter).
+    pub(crate) fn needs_free_slot(&self) -> bool {
+        self.busy || self.wants_bus()
+    }
+
     pub(crate) fn defer_slot(&mut self) {
         self.word_clocks += 2;
     }
 
     pub(crate) fn active(&self) -> bool {
-        self.busy || self.irq_delay != 0
+        self.busy || self.pending_d.is_some() || self.irq_delay != 0
     }
 
     pub(crate) fn status(&self, control: u16) -> u16 {
@@ -324,7 +342,7 @@ impl BlitterState {
         }
     }
 
-    fn advance_irq(&mut self, clocks: u32) -> u16 {
+    pub(crate) fn advance_irq(&mut self, clocks: u32) -> u16 {
         let before = self.irq_delay;
         self.irq_delay = before.saturating_sub(u8::try_from(clocks).unwrap_or(u8::MAX));
         if before > crate::cia::PAULA_DELAY && self.irq_delay <= crate::cia::PAULA_DELAY {
@@ -345,13 +363,21 @@ impl BlitterState {
             clocks -= u32::from(self.word_clocks);
             self.step_word(ram);
             if self.done {
-                self.irq_delay = 4 + crate::cia::PAULA_DELAY;
+                // FS-UAE blit_cycle_diagram_finald: BUSY drops before
+                // the idle slot and the last destination write.
+                if self.pending_d.is_some() {
+                    self.word_clocks = 4;
+                }
+                self.irq_delay = IRQ_DELAY;
                 requests |= self.advance_irq(clocks);
                 break;
             }
             self.word_clocks = self.word_cost();
         }
-        if self.busy {
+        if !self.busy && self.pending_d.is_some() && clocks >= u32::from(self.word_clocks) {
+            self.flush_destination(ram);
+            self.word_clocks = 0;
+        } else if self.busy || self.pending_d.is_some() {
             self.word_clocks -= u8::try_from(clocks).expect("partial word");
         }
         requests
@@ -362,6 +388,8 @@ impl BlitterState {
         while self.busy {
             self.step_word(chip_ram);
         }
+        self.flush_destination(chip_ram);
+        self.word_clocks = 0;
     }
 
     fn step_word(&mut self, chip_ram: &mut [u8]) {
@@ -372,7 +400,6 @@ impl BlitterState {
             self.area_word(chip_ram);
         }
         if self.row >= self.vblitsize {
-            self.flush_destination(chip_ram);
             self.busy = false;
             self.done = true;
             self.word_clocks = 0;

@@ -24,6 +24,10 @@ subset of its API.
   is already active, waking it consumes just the entry cycles. A masked
   interrupt leaves STOP in place. HALT requires a reset. [Regression tests](tests/interrupt_entry.rs) compare the stack
   frame and timing with the cycle executor.
+- For 68000 `MOVE.L Dn,(An)+`, the default bus holds the low-word write
+  sample as in 0.19. Rumiga's timed bus selects the final prefetch via
+  `ipl_hold_postincrement_long`, following FS-UAE 3.2.35 `op_20c0_13`.
+  WinUAE `ab97b12f` samples earlier. This is a reference choice.
 - On the 68000, `JSR` fetches the first target word before the stack write
   and the second afterwards. This local change to 0.19 matches FS-UAE
   3.2.35 and WinUAE `ab97b12f` (cycle-exact `op_4eb9_13`). It affects chip

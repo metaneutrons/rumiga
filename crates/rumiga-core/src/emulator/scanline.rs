@@ -7,6 +7,7 @@ use super::{
     CustomBus, DISPLAY_WIDTH, EARLY_VIDEO_SCANLINE_DUMP, Emulator, VideoScanlineSnapshot,
     translate_amiga_keycode,
 };
+use crate::events::EventType;
 use crate::memory::{CpuBus, RESET_FETCH_CLOCKS};
 use crate::{chipset::HPOS_MAX, custom, playfield, sprites::SpriteEngine};
 use m68k::{NoOpHleHandler, StepResult};
@@ -27,7 +28,13 @@ impl CustomBus<'_> {
         clock: u64,
         clocks: core::ops::Range<u32>,
     ) -> u16 {
-        let requests = self.advance_dma(line, clocks.start, clocks.end, true);
+        let mut requests = self.advance_dma(line, clocks.start, clocks.end, true);
+        if let Some(edge) = self.chipset.vertb_clock()
+            && clocks.start < edge
+            && edge <= clocks.end
+        {
+            requests |= custom::INT_VERTB;
+        }
         let cia = self.memory.cia.get_mut();
         let sync_end = self.chipset.video_standard().vsync_end_line();
         if let Some(lines) = sync_end.checked_sub(self.chipset.vpos)
@@ -49,6 +56,9 @@ impl Emulator {
     pub(super) fn run_scanline_observed(&mut self, observe: &mut impl FnMut(&Self, u64)) {
         self.audio.filter_active = (self.memory.cia_a_pra & 2) != 0;
         self.chipset.hpos = horizontal_position(self.cpu_lead);
+        if self.chipset.vpos == 0 && self.events.take_due(EventType::VSync) {
+            self.chipset.intreq |= custom::INT_VERTB;
+        }
         self.sync_readable_regs();
         self.transmit_key();
         self.copper_writes.clear();
@@ -95,13 +105,7 @@ impl Emulator {
         let mut cycles_used = self.cpu_lead;
         self.split_bus().1.advance_dma(line, 0, cycles_used, false);
         let mut handler = NoOpHleHandler;
-        let mut vblank = self.chipset.vpos == 0;
         while cycles_used < CYCLES_PER_LINE {
-            // FS-UAE custom.cpp: OCS VERTB follows line zero by one colour clock.
-            if vblank && cycles_used >= 2 {
-                self.chipset.intreq |= custom::INT_VERTB;
-                vblank = false;
-            }
             self.process_gayle_ide_interrupts();
 
             // Sync interrupt registers so CPU reads see current state
@@ -115,7 +119,7 @@ impl Emulator {
             if self.cpu.is_stopped() && !self.cpu.check_interrupts() {
                 // STOP still samples interrupts. Advance to the next colour
                 // clock while unmasked sources can wake this CPU.
-                let idle = if self.cpu.int_mask == 0x0700 && !vblank && !self.copper.enabled {
+                let idle = if self.cpu.int_mask == 0x0700 && !self.copper.enabled {
                     CYCLES_PER_LINE - cycles_used
                 } else {
                     2.min(CYCLES_PER_LINE - cycles_used)
@@ -141,11 +145,9 @@ impl Emulator {
                 _ => CYCLES_PER_LINE - cycles_used,
             };
             let (elapsed, interrupts) = bus.finish(nominal);
-            // A transfer in this instruction may already have sampled or
-            // acknowledged VERTB. Do not generate the edge a second time.
-            if interrupts & custom::INT_VERTB != 0 {
-                vblank = false;
-            }
+            let crossed_vertb = interrupts & custom::INT_VERTB != 0
+                && self.chipset.last_field_line()
+                && self.chipset.intreq & custom::INT_VERTB == 0;
             self.chipset.intreq |= interrupts;
             cycles_used += elapsed;
             // Update HPOS based on cycles consumed (2 CPU cycles = 1 color clock)
@@ -154,6 +156,12 @@ impl Emulator {
             self.memory.custom_regs[(custom::VHPOSR / 2) as usize] =
                 self.chipset.read_register(custom::VHPOSR);
             self.dispatch_guest_writes();
+            // The CPU has already seen the next field's edge. Publish it
+            // when the raster catches up, unless this step acknowledged it.
+            if crossed_vertb && self.chipset.intreq & custom::INT_VERTB != 0 {
+                self.chipset.intreq &= !custom::INT_VERTB;
+                self.events.schedule(EventType::VSync, 0);
+            }
         }
         // The beam advances one line even if the last instruction spilled
         // into the next. Charge the spill before issuing another instruction.

@@ -147,13 +147,27 @@ impl CustomChipState {
         Self::level_for(self.intreq & self.intena)
     }
 
+    // A transfer can cross the field boundary before vpos advances.
+    pub(crate) fn vertb_clock(&self) -> Option<u32> {
+        if self.vpos == 0 {
+            Some(2)
+        } else if self.last_field_line() {
+            Some(u32::from(crate::events::LINE_CLOCKS) * 2 + 2)
+        } else {
+            None
+        }
+    }
+
     // Paula latches VERTB one colour clock into line zero. IPL follows
     // three colour clocks later, independently of the CIA outputs.
     pub(crate) fn cpu_level(&self, requests: u16, mut delayed: u16, line_clock: u64) -> u32 {
         if self.intena & custom::INT_SETCLR == 0 {
             return 0;
         }
-        if self.vpos == 0 && line_clock < 2 + u64::from(crate::cia::PAULA_DELAY) {
+        if let Some(edge) = self.vertb_clock()
+            && (u64::from(edge)..u64::from(edge) + u64::from(crate::cia::PAULA_DELAY))
+                .contains(&line_clock)
+        {
             delayed |= custom::INT_VERTB;
         }
         u32::from(Self::level_for(

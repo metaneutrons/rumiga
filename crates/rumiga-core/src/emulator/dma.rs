@@ -21,10 +21,23 @@ impl CustomBus<'_> {
         requests
     }
 
+    // Strobe, refresh, bitplanes and Copper all precede the blitter
+    // and CPU. Both arbiters must see the same owner across HSYNC.
+    pub(crate) fn reserved_slot(&self, line: &BitplaneLine, h: u16, next_line: bool) -> bool {
+        if h == HPOS_MAX || matches!(h, 1 | 3 | 5) {
+            return true;
+        }
+        if next_line {
+            self.next_line_reserved(h)
+        } else {
+            line.dma.plane(h).is_some() || self.copper.wants_bus(h)
+        }
+    }
+
     // A CPU transfer can cross HSYNC before the scanline runner commits
     // the next line. Resolve bus ownership on a copy so that the runner
     // still applies Copper writes and bitplane reads exactly once.
-    pub(crate) fn next_line_slots(&self, h: u16) -> (bool, bool) {
+    fn next_line_reserved(&self, h: u16) -> bool {
         let mut chips = self.chipset.clone();
         let restart = chips.advance_scanline();
         let mut display = self.playfield.dma_slots(&chips);
@@ -49,7 +62,7 @@ impl CustomBus<'_> {
                 copper.enabled = chips.dmaen(custom::DMA_COPPER);
             }
         }
-        (display.plane(h).is_some(), copper.wants_bus(h))
+        display.plane(h).is_some() || copper.wants_bus(h)
     }
 
     // The leading clocks of a spilled instruction have already advanced
@@ -70,14 +83,16 @@ impl CustomBus<'_> {
             // transfer. Check DDFSTRT just once for that whole interval.
             let until = if copper { clock + elapsed } else { end };
             line.prepare(self.playfield, self.chipset, clock..until);
-            if !line.dma.active() && !copper || clock >= u32::from(HPOS_MAX) * 2 {
-                if advance_blitter && self.blitter.active() {
-                    requests |= self.advance_blitter(end - clock);
-                }
+            let next_line = clock >= u32::from(crate::events::LINE_CLOCKS) * 2;
+            let blit = advance_blitter && self.blitter.active();
+            if !blit && (next_line || !line.dma.active() && !copper) {
                 break;
             }
-            if clock.is_multiple_of(2) {
-                let h = u16::try_from(clock / 2).expect("one scanline");
+            let h = u16::try_from((clock / 2) % u32::from(crate::events::LINE_CLOCKS))
+                .expect("horizontal position");
+            let stalled =
+                blit && self.blitter.needs_free_slot() && self.reserved_slot(line, h, next_line);
+            if !next_line && h < HPOS_MAX && clock.is_multiple_of(2) {
                 if let Some(plane) = line.dma.plane(h) {
                     let modulo = if plane.is_multiple_of(2) {
                         custom::BPL1MOD
@@ -91,17 +106,13 @@ impl CustomBus<'_> {
                         self.memory.chip_ram(),
                         self.memory.read_custom_reg(modulo),
                     );
-                    if advance_blitter
-                        && self.blitter.wants_bus()
-                        && self.chipset.dmaen(custom::DMA_BLITTER)
-                    {
-                        self.blitter.defer_slot();
-                    }
                 } else if copper && h.is_multiple_of(2) {
                     self.copper_slot(h, line);
                 }
             }
-            if advance_blitter && self.blitter.active() {
+            if stalled {
+                requests |= self.blitter.advance_irq(elapsed);
+            } else if advance_blitter && self.blitter.active() {
                 requests |= self.advance_blitter(elapsed);
             }
             clock += elapsed;

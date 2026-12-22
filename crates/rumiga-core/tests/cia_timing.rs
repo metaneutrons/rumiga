@@ -312,28 +312,63 @@ fn external_sync_without_a_source_holds_beam_readback_until_released() {
     assert_eq!(reads, [0x3b, 0x17e]);
 }
 
+fn vblank_program() -> (Vec<u8>, Vec<u16>) {
+    let mut rom = vec![0; 256 * 1024];
+    rom[0x3fff7] = 27; // level 3 IACK
+    rom[0x30000..0x30004].copy_from_slice(&[0x72, 3, 0x60, 0xfe]);
+    let mut code = vec![0x4e71; 3];
+    code.extend([0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001]);
+    code.extend([
+        0x23fc, 0xff, 0, 0, 0x6c, // vector 27
+        0x33fc, 0x20, 0xdf, 0xf09c, 0x33fc, 0xc020, 0xdf, 0xf09a, 0x46fc, 0x2000, 0x6002, 0x4e71,
+    ]);
+    (rom, code)
+}
+
+// FS-UAE 3.2.35 op_20c0_13 samples IPL after both writes. The strobe
+// delays the first word to line 0, placing the final prefetch at +8.
+#[test]
+fn move_long_can_take_vertb_before_the_next_instruction_across_field_wrap() {
+    let (rom, mut code) = vblank_program();
+    code.extend(vec![0x4e71; 35_369]);
+    code.extend([0x20c1, 0x7401]); // MOVE.L D1,(A0)+ then MOVEQ #1,D2
+    let mut emu = boot(rom, &code);
+    emu.run_frame();
+    // The raster boundary precedes VERTB despite the CPU overrun.
+    assert_eq!(emu.chipset.intreq & custom::INT_VERTB, 0);
+    let mut emu = Emulator::restore(emu.suspend().snapshot()).unwrap();
+    let mut first = None;
+    emu.run_frame_observed(|e, t| {
+        first.get_or_insert((t, e.cpu.pc, e.cpu.dar[2], e.chipset.intreq));
+    });
+    assert_eq!(first, Some((141_704, 0xff_0000, 0, custom::INT_VERTB)));
+}
+
+#[test]
+fn clearing_vertb_in_a_spilling_instruction_does_not_repeat_the_edge() {
+    let (rom, mut code) = vblank_program();
+    code.extend(vec![0x4e71; 35_369]);
+    code.extend([0x33fc, custom::INT_VERTB, 0xdf, 0xf09c]);
+    let mut emu = boot(rom, &code);
+    emu.run_frame();
+    emu.run_scanline();
+    assert_eq!(emu.chipset.intreq & custom::INT_VERTB, 0);
+}
+
 // FS-UAE 3.2.35 custom.cpp send_interrupt(5) and INT_PROCESSING_DELAY.
 // First line-0 instruction starts at +2. MOVEA at +2 (or +6 with
 // another NOP) cannot see IPL3 yet. CMPM polls after the delay.
 #[test]
 fn vblank_reaches_ipl_during_the_instruction_after_the_first_short_transfer() {
     for padding in [0_u32, 1] {
-        let mut rom = vec![0; 256 * 1024];
-        rom[0x3fff7] = 27; // level 3 IACK
-        let mut code = vec![0x4e71; 3];
-        code.extend([0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001]);
-        code.extend([
-            0x23fc, 0xfc, 0x1000, 0, 0x6c, // vector 27
-            0x33fc, 0x20, 0xdf, 0xf09c, 0x33fc, 0xc020, 0xdf, 0xf09a, 0x46fc, 0x2000, 0x6002,
-            0x4e71,
-        ]);
+        let (rom, mut code) = vblank_program();
         code.extend(vec![0x4e71; 35_370 + padding as usize]);
         code.extend([0x2241, 0xb308, 0x4e71]);
         let mut emu = boot(rom, &code);
         emu.run_frame();
         let mut entry = None;
         emu.run_frame_observed(|e, clock| {
-            if e.cpu.pc == 0xfc_1000 {
+            if e.cpu.pc == 0xff_0000 {
                 entry.get_or_insert_with(|| (clock, e.cpu.get_sr()));
             }
         });
@@ -393,6 +428,75 @@ fn unacknowledged_serial_byte_is_retried_after_64_fields() {
     assert_eq!(emu.memory.read_byte(0x00bf_ed01), 0);
     emu.run_frame();
     assert_eq!(emu.memory.read_byte(0x00bf_ed01), 8);
+}
+
+fn blitter_program(control: u16) -> Vec<u16> {
+    let mut code = vec![0x4e71; 3];
+    code.extend([0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001]);
+    code.extend([0x33fc, 0x8240, 0xdf, 0xf096, 0x33fc, control, 0xdf, 0xf040]);
+    code
+}
+
+// FS-UAE 3.2.35 blit_cycle_diagram_finald. MOVE.W D0,(A0) writes
+// BLTSIZE before its last prefetch. The two reads hit idle and D.
+#[test]
+fn blitter_final_write_contends_after_busy_clears() {
+    let mut code = blitter_program(0x03ea);
+    code.extend([0x207c, 0xdf, 0xf058, 0x7043, 0x3080]);
+    code.extend([0x6002, 0x4e71, 0x4e71, 0x4e71, 0x2211, 0x3080]);
+    code.extend([0x4e71; 5]);
+    code.extend([0x3411, 0x4e71]);
+    let mut reads = Vec::new();
+    machine(&code).run_frame_observed(|e, t| {
+        if (158..=170).contains(&t) || (198..=208).contains(&t) {
+            reads.push((t, e.blitter.busy));
+        }
+    });
+    assert_eq!(
+        reads,
+        [(158, false), (170, false), (198, false), (208, false)]
+    );
+}
+
+#[test]
+fn pending_final_destination_survives_suspend_at_hsync() {
+    let mut code = blitter_program(0x03ff); // constant ones, three C-to-D words
+    code.extend([0x207c, 0xdf, 0xf058, 0x7043]);
+    code.extend([0x4e71; 71]);
+    code.extend([0x6002, 0x4e71, 0x3080]);
+    code.extend([0x4e71; 9]);
+    let mut emu = machine(&code);
+    emu.run_scanline();
+    assert_eq!(&emu.memory.chip_ram()[..6], &[255, 255, 255, 255, 0, 0]);
+    let state = emu.suspend().snapshot();
+    assert!(!state.blitter.busy);
+    assert_eq!(state.blitter.pending_d, Some((4, 0xffff)));
+    let mut invalid = state.clone();
+    invalid.blitter.word_clocks = 0;
+    assert!(Emulator::restore(invalid).is_err());
+    let mut emu = Emulator::restore(state).unwrap();
+    emu.run_scanline();
+    assert_eq!(&emu.memory.chip_ram()[..6], &[255; 6]);
+    assert!(emu.suspend().snapshot().blitter.pending_d.is_none());
+}
+
+// FS-UAE 3.2.35 decide_blitter_line and dma_cycle. Refresh and
+// the CPU grant after three waits both displace the line sequencer.
+#[test]
+fn line_blit_stalls_on_refresh_and_the_forced_cpu_slot() {
+    let mut code = blitter_program(0x0bca);
+    code.extend([0x33fc, 1, 0xdf, 0xf042, 0x207c, 0xdf, 0xf058, 0x303c, 0x802]);
+    code.extend([0x4e71; 50]);
+    code.push(0x3080);
+    code.extend([0x4e71; 23]);
+    code.extend([0x3211, 0x4e71, 0x4e71, 0x4e71, 0x3411, 0x4e71]);
+    let mut clocks = Vec::new();
+    machine(&code).run_frame_observed(|_, t| {
+        if (456..=490).contains(&t) {
+            clocks.push(t);
+        }
+    });
+    assert_eq!(clocks, [456, 470, 474, 478, 482, 490]);
 }
 
 // FS-UAE 3.2.35, uncontended ROM instruction stream. A pending A->D

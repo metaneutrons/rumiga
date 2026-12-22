@@ -83,18 +83,19 @@ impl CpuCore {
                     destination = self.write_move_predecrement(bus, dst_mode, size, value);
                 }
                 AddressingMode::PostIncrement(_) => {
-                    // MOVE to (An)+ polls IPL during the destination write
-                    // itself, for every source and size (Moira execMove3
-                    // writeOp<POLL>); the final prefetch that follows does
-                    // not re-latch. Long destinations write high word then
-                    // low word with the poll riding the low word, so the
-                    // write is split explicitly.
+                    // Moira execMove3 polls on the last write. For a long
+                    // store from Dn, allow the bus to select the later
+                    // prefetch sample used by FS-UAE op_20c0_13.
                     let ea = self.resolve_ea(bus, dst_mode, size);
                     if let EaResult::Memory(addr) = ea {
                         destination = Some(addr);
                         self.write_move_dest_68000(bus, addr, size, value);
                     }
-                    self.ipl_poll_point(bus);
+                    if size == Size::Long && matches!(src_mode, AddressingMode::DataDirect(_)) {
+                        bus.ipl_hold_postincrement_long();
+                    } else {
+                        self.ipl_poll_point(bus);
+                    }
                 }
                 AddressingMode::AddressIndirect(_)
                 | AddressingMode::Displacement(_)

@@ -990,8 +990,7 @@ impl CustomBus<'_> {
     }
 
     fn start_blitter_execution(&mut self) {
-        self.blitter
-            .arm_dma(self.chipset.dmaen(custom::DMA_BLITTER));
+        self.blitter.arm_dma();
         self.memory.custom_regs[usize::from(custom::DMACONR / 2)] =
             self.blitter.status(self.chipset.dmacon);
     }
@@ -1058,6 +1057,9 @@ impl Emulator {
         }
         digest.write_u64(self.total_cycles);
         digest.write_u32(self.cpu_lead);
+        if self.events.is_pending(EventType::VSync) {
+            digest.write_u16(custom::INT_VERTB);
+        }
         digest.write_u16(self.memory.data_bus);
         digest.write_u16_slice(&self.memory.custom_regs);
         digest.write_u16(self.chipset.intreq);

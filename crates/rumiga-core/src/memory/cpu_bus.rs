@@ -57,12 +57,6 @@ impl<'a> CpuBus<'a> {
 
     fn advance_to(&mut self, time: u64) {
         if time > self.advanced {
-            if self.devices.chipset.vpos == 0
-                && self.line_clock(self.advanced) < 2
-                && self.line_clock(time) >= 2
-            {
-                self.requests |= custom::INT_VERTB;
-            }
             let start = u32::try_from(self.line_clock(self.advanced)).expect("one scanline");
             let end = u32::try_from(self.line_clock(time)).expect("one instruction");
             self.requests |= self
@@ -127,7 +121,7 @@ impl<'a> CpuBus<'a> {
     // With BLITPRI clear the CPU wins after three contested slots.
     fn chip_wait(&mut self, begin: u64) -> u32 {
         let mut wait = 0;
-        let dma = self.devices.blitter.busy && self.devices.chipset.dmaen(custom::DMA_BLITTER);
+        let dma = self.devices.blitter.active() && self.devices.chipset.dmaen(custom::DMA_BLITTER);
         loop {
             let time = begin + u64::from(wait);
             let line_clock = self.line_clock(time);
@@ -140,29 +134,17 @@ impl<'a> CpuBus<'a> {
                 self.advance_to(time);
             }
             let next_line = line_clock >= u64::from(LINE_CLOCKS) * 2;
-            let (display_slot, copper_slot) = if next_line {
-                self.devices.next_line_slots(h)
-            } else {
-                (
-                    self.line.dma.plane(h).is_some(),
-                    self.devices.copper.wants_bus(h),
-                )
-            };
-            let reserved = h == crate::chipset::HPOS_MAX
-                || display_slot
-                || matches!(h, 1 | 3 | 5)
-                || copper_slot;
-            // advance_dma handles display stalls for all bus users.
-            if dma && !display_slot && self.devices.blitter.wants_bus() {
+            if !self.devices.reserved_slot(self.line, h, next_line) {
+                // FS-UAE dma_cycle grants the fourth slot before running
+                // the blitter, even when it would have been an idle phase.
                 let yield_cpu = wait >= 6 && self.devices.chipset.dmacon & custom::DMA_BLITPRI == 0;
-                if reserved || yield_cpu || next_line {
+                if dma && yield_cpu && self.devices.blitter.needs_free_slot() {
                     self.devices.blitter.defer_slot();
-                    if !reserved {
-                        break;
-                    }
+                    break;
                 }
-            } else if !reserved {
-                break;
+                if !dma || !self.devices.blitter.wants_bus() {
+                    break;
+                }
             }
             wait += 2;
         }
@@ -217,7 +199,21 @@ impl<'a> CpuBus<'a> {
             && let Some(&(offset, value)) = self.devices.memory.reg_write_log.last()
         {
             let h = u16::try_from(self.data_hpos()).expect("one instruction");
-            if offset == custom::DMACON && value & custom::DMA_BITPLANE != 0 {
+            if offset == custom::BLTSIZE {
+                // The two startup slots follow the size transfer, even
+                // when the instruction has another prefetch to perform.
+                self.advance_to(self.access);
+                self.devices.memory.reg_write_log.pop();
+                self.devices.dispatch_register_write(offset, value);
+            } else if offset == custom::DMACON
+                && self.devices.blitter.busy
+                && !self.devices.chipset.dmaen(custom::DMA_BLITTER)
+            {
+                // A pending size starts its two warm-up slots at the
+                // DMACON data strobe when the channel becomes enabled.
+                self.devices.memory.reg_write_log.pop();
+                self.devices.write_at_slot(self.line, h, offset, value);
+            } else if offset == custom::DMACON && value & custom::DMA_BITPLANE != 0 {
                 // Sample BPLEN at the data strobe. The other channels retain
                 // their own start timing, particularly the Copper restart.
                 self.devices.memory.reg_write_log[pending].1 &= !custom::DMA_BITPLANE;
@@ -261,6 +257,9 @@ impl AddressBus for CpuBus<'_> {
     fn sampled_ipl(&self, current: u32) -> u32 {
         self.ipl.unwrap_or(current)
     }
+
+    // FS-UAE 3.2.35 op_20c0_13 polls after both destination writes.
+    fn ipl_hold_postincrement_long(&mut self) {}
 
     fn ipl_hold_sample(&mut self) {
         self.hold_ipl = true;

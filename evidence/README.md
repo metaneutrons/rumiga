@@ -105,12 +105,22 @@ Agreement on control bits says nothing about current blitter status.
   In the STOP fixture the first handler instruction starts 418 clocks after
   the first dispatch. The fixture supplies the level-2 vector number at
   `$FFFFF5` for FS-UAE's interrupt acknowledge cycle.
+- The PAL field-wrap probe starts `MOVE.L D1,(A0)+` at clock 141,646.
+  FS-UAE 3.2.35 takes level 3 before the next instruction and dispatches
+  the handler at 141,704. The generated `cpuemu_13.cpp` (`op_20c0_13`)
+  polls after both stores. WinUAE `ab97b12f` (`op_20c0_14_ff`, source
+  inspection only) samples before the first store. The timed Rumiga bus
+  follows the executable FS-UAE reference for this addressing mode.
 - FS-UAE `src/blitter.cpp` (`decide_blitter`, `blit_cycle_diagram`,
   `blitter_interrupt`) and `src/custom.cpp` (`dma_cycle`) distinguish
   arming BLTSIZE from enabling DMA. The first boot BLIT request appears
   at dispatch 1,268,796. In the synthetic ROM the first three requests
   appear at clocks 96, 200 and 288. A separate DMACONR probe returns
   at clock 142 after waiting three slots for an A-to-D transfer.
+  In the C-to-D probe, the CPU long read at clock 158 completes at 170.
+  The word read at 198 contends with the last D slot and ends at 208
+  (`blit_cycle_diagram_finald`). In line mode the reads at 456 and 482
+  finish at 470 and 490 (`decide_blitter_line`, `dma_cycle`).
 - FS-UAE `src/custom.cpp` (`update_copper`, `COP_start_delay`,
   `COP_strobe_delay1/2`) fetches one word per four CPU clocks.
   The fourth MOVE of the synthetic list raises COPER at clock 268.

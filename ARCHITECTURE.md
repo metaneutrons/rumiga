@@ -33,7 +33,10 @@ A masked CIA event reaches INTREQ after 15 CPU clocks and the CPU interrupt
 pins six clocks later. The timed 68000 bus samples IPL on the instruction's
 poll cycle. The CPU uses the sample at retirement and polls during STOP.
 VERTB follows line zero by one colour clock, with the same six-clock
-delay to the CPU pins. The end of vertical sync clocks CIA-A TOD on line 5
+delay to the CPU pins. When a CPU step spans the field boundary, it can
+already sample the new interrupt. The VSync event slot carries an
+unacknowledged edge to line zero while preserving the boundary sample.
+The end of vertical sync clocks CIA-A TOD on line 5
 (PAL) or 6 (NTSC), including during STOP. ERSY without a sync source
 suppresses this pulse. CIA-A receives keyboard power-up and key bytes
 every 16 lines when ready. A falling CRA serial-direction bit acknowledges
@@ -51,8 +54,11 @@ COPCON.CDANG lowers the limit to $40.
 
 BLTSIZE arms an operation. Both blitter and master DMA must be enabled
 for it to advance. The blitter processes one area word or line pixel at
-a time and preserves its pipeline when DMA is paused. Its busy and zero
-flags feed DMACONR. Desktop v1 stores the pending write, shifter and
+a time and preserves its pipeline when DMA is paused. The CPU and
+blitter share the same strobe, refresh, bitplane and Copper reservations.
+Area blits with a destination keep the final write pending for an idle
+slot and a D slot after BUSY clears. The busy and zero flags feed
+DMACONR. Desktop v1 stores the pending write, shifter and
 timing state, Copper phase and keyboard handshake.
 
 The [OCS fetch schedule](crates/rumiga-core/src/playfield/dma.rs) drives

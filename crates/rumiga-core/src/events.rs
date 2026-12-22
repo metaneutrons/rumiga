@@ -129,6 +129,16 @@ impl EventScheduler {
         fired
     }
 
+    /// Consume a due event without disturbing other device slots.
+    pub(crate) fn take_due(&mut self, event: EventType) -> bool {
+        let slot = &mut self.slots[event as usize];
+        if slot.active && slot.trigger_cycle <= self.current_cycle {
+            slot.active = false;
+            return true;
+        }
+        false
+    }
+
     /// Check if a specific event is pending.
     #[must_use]
     pub const fn is_pending(&self, event_type: EventType) -> bool {
