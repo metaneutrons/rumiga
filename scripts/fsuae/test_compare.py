@@ -41,6 +41,21 @@ class BootProfile(unittest.TestCase):
                     _, boot = record.profile(argparse.ArgumentParser())
                     self.assertEqual(boot, empty / "workbench13")
 
+    def test_reference_binary_must_be_a_local_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory).resolve()
+            program = output / f"fs-uae-{record.VERSION}" / "fs-uae"
+            program.parent.mkdir()
+            with patch.object(record, "OUT", output):
+                with self.assertRaisesRegex(ValueError, "local FS-UAE"):
+                    record.reference_binary()
+                program.symlink_to(record.MOUSE_INPUT)
+                with self.assertRaisesRegex(ValueError, "local FS-UAE"):
+                    record.reference_binary()
+                program.unlink()
+                program.touch()
+                self.assertEqual(record.reference_binary(), program)
+
     def test_interactive_boot_has_its_own_reference_and_input(self):
         with tempfile.TemporaryDirectory() as directory:
             disk = Path(directory) / "boot.adf"
