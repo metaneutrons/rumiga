@@ -158,6 +158,8 @@ fn scanline_modulos_alternate_only_across_enabled_planes() {
             &[
                 (custom::DIWSTRT, 0x2c81),
                 (custom::DIWSTOP, 0x2cc1),
+                (custom::DDFSTRT, 0x38),
+                (custom::DDFSTOP, 0xd0),
                 (custom::BPLCON0, 0x3200),
                 (custom::BPL1MOD, odd),
                 (custom::BPL2MOD, even),
@@ -175,6 +177,7 @@ fn scanline_modulos_alternate_only_across_enabled_planes() {
         emu.playfield.bplpt
     };
     let mut expected = pointers(0, 0);
+    assert_eq!(expected, [40, 40, 40, 0, 0, 0, 0, 0]);
     expected[0] = expected[0].wrapping_add(2);
     expected[1] = expected[1].wrapping_sub(4);
     expected[2] = expected[2].wrapping_add(2);
@@ -284,6 +287,8 @@ fn vertical_window_does_not_move_the_framebuffer_origin() {
             for (reg, value) in [
                 (custom::DIWSTRT, start << 8 | 0x81),
                 (custom::DIWSTOP, 0xf4c1),
+                (custom::DDFSTRT, 0x38),
+                (custom::DDFSTOP, 0xd0),
                 (custom::BPLCON0, 0x1200),
                 (custom::DMACON, 0x8300),
             ] {

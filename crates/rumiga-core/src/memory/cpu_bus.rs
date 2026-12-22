@@ -5,43 +5,10 @@
 //! Host inspection, DMA and direct memory access never incur CPU stalls.
 
 use super::{AmigaMemory, CIA_B_BASE, CIA_END};
-use crate::blitter::BlitterState;
-use crate::{chipset::CustomChipState, cia::E_CLOCK, custom, events::LINE_CLOCKS};
+use crate::{
+    cia::E_CLOCK, custom, emulator::CustomBus, events::LINE_CLOCKS, playfield::BitplaneLine,
+};
 use m68k::{AddressBus, CpuType};
-
-impl AmigaMemory {
-    pub(crate) fn advance_blitter(
-        &mut self,
-        blitter: &mut BlitterState,
-        chipset: &CustomChipState,
-        display: crate::playfield::BitplaneDma,
-        start: u32,
-        clocks: u32,
-    ) -> u16 {
-        let enabled = chipset.dmaen(custom::DMA_BLITTER);
-        let requests = if enabled && blitter.busy && display.active() {
-            // ROM execution and STOP can span a complete fetch group.
-            // Idle blitter slots and pending IRQs still consume wall time.
-            let mut requests = 0;
-            let mut clock = start;
-            let end = start + clocks;
-            while clock < end {
-                let elapsed = (2 - (clock & 1)).min(end - clock);
-                let hpos = u16::try_from(clock / 2).expect("one scanline");
-                if clock.is_multiple_of(2) && display.occupies(hpos) && blitter.wants_bus() {
-                    blitter.defer_slot();
-                }
-                requests |= blitter.advance(&mut self.chip_ram, true, elapsed);
-                clock += elapsed;
-            }
-            requests
-        } else {
-            blitter.advance(&mut self.chip_ram, enabled, clocks)
-        };
-        self.custom_regs[usize::from(custom::DMACONR / 2)] = blitter.status(chipset.dmacon);
-        requests
-    }
-}
 
 // The first dispatch already has two words in the 68000 prefetch queue
 // in FS-UAE. Rumiga refills it lazily on the first step.
@@ -49,11 +16,8 @@ pub const RESET_FETCH_CLOCKS: u64 = 8;
 const TRANSFER: u32 = 4;
 
 pub struct CpuBus<'a> {
-    memory: &'a mut AmigaMemory,
-    chipset: &'a mut CustomChipState,
-    blitter: &'a mut BlitterState,
-    copper: &'a crate::copper::CopperState,
-    display: crate::playfield::BitplaneDma,
+    devices: CustomBus<'a>,
+    line: &'a mut BitplaneLine,
     start: u64,
     advanced: u64,
     access: u64,
@@ -66,21 +30,16 @@ pub struct CpuBus<'a> {
 
 impl<'a> CpuBus<'a> {
     pub(crate) fn new(
-        memory: &'a mut AmigaMemory,
-        chipset: &'a mut CustomChipState,
-        blitter: &'a mut BlitterState,
-        copper: &'a crate::copper::CopperState,
-        display: crate::playfield::BitplaneDma,
+        devices: CustomBus<'a>,
+        line: &'a mut BitplaneLine,
         start: u64,
         empty_queue: bool,
     ) -> Self {
-        let timed = memory.config.cpu_type == CpuType::M68000 && !memory.config.gayle_cia_decode;
+        let timed = devices.memory.config.cpu_type == CpuType::M68000
+            && !devices.memory.config.gayle_cia_decode;
         Self {
-            memory,
-            chipset,
-            blitter,
-            copper,
-            display,
+            devices,
+            line,
             start,
             advanced: start,
             access: if empty_queue {
@@ -98,24 +57,21 @@ impl<'a> CpuBus<'a> {
 
     fn advance_to(&mut self, time: u64) {
         if time > self.advanced {
-            if self.chipset.vpos == 0
+            if self.devices.chipset.vpos == 0
                 && self.line_clock(self.advanced) < 2
                 && self.line_clock(time) >= 2
             {
                 self.requests |= custom::INT_VERTB;
             }
-            if self.blitter.active() {
-                let elapsed = u32::try_from(time - self.advanced).expect("one instruction");
-                let start = u32::try_from(self.line_clock(self.advanced)).expect("one scanline");
-                self.requests |= self.memory.advance_blitter(
-                    self.blitter,
-                    self.chipset,
-                    self.display,
-                    start,
-                    elapsed,
-                );
-            }
-            self.requests |= self.memory.cia.get_mut().advance(self.advanced, time);
+            let start = u32::try_from(self.line_clock(self.advanced)).expect("one scanline");
+            let end = u32::try_from(self.line_clock(time)).expect("one instruction");
+            self.requests |= self.devices.advance_dma(self.line, start, end, true);
+            self.requests |= self
+                .devices
+                .memory
+                .cia
+                .get_mut()
+                .advance(self.advanced, time);
             self.advanced = time;
         }
     }
@@ -123,15 +79,16 @@ impl<'a> CpuBus<'a> {
     fn sample_ipl(&mut self) {
         if self.hold_ipl
             || self.access < self.start
-            || self.chipset.intena & custom::INT_SETCLR == 0
+            || self.devices.chipset.intena & custom::INT_SETCLR == 0
         {
             return;
         }
         self.advance_to(self.access);
         let line_clock = self.line_clock(self.access);
-        self.ipl = Some(self.chipset.cpu_level(
+        self.ipl = Some(self.devices.chipset.cpu_level(
             self.requests,
-            self.memory.cia.get_mut().delayed_interrupts() | self.blitter.delayed_interrupt(),
+            self.devices.memory.cia.get_mut().delayed_interrupts()
+                | self.devices.blitter.delayed_interrupt(),
             line_clock,
         ));
     }
@@ -144,27 +101,28 @@ impl<'a> CpuBus<'a> {
         let begin = self.access;
         self.access += u64::from(TRANSFER);
         if (CIA_B_BASE..CIA_END).contains(&addr) {
-            let align = self.memory.cia.get_mut().wait(begin);
+            let align = self.devices.memory.cia.get_mut().wait(begin);
             let extra = u32::from(align + E_CLOCK) - TRANSFER;
             self.waits += extra;
             self.access += u64::from(extra);
             let data_clock = begin + u64::from(align) + u64::from(TRANSFER);
             self.advance_to(data_clock);
             if write {
-                self.memory
+                self.devices
+                    .memory
                     .cia
                     .get_mut()
                     .reschedule(AmigaMemory::cia_register(addr), data_clock);
             }
-        } else if begin >= self.start && self.memory.on_chip_bus(addr, write) {
+        } else if begin >= self.start && self.devices.memory.on_chip_bus(addr, write) {
             let wait = self.chip_wait(begin);
             self.waits += wait;
             self.access += u64::from(wait);
-            if self.blitter.active() {
+            if write || self.devices.blitter.active() {
                 self.advance_to(self.access - 2);
             }
-            if !write && addr >= super::SLOW_RAM_BASE {
-                self.sample_register(addr);
+            if addr >= super::SLOW_RAM_BASE {
+                self.sample_register(addr, write);
             }
         }
     }
@@ -173,35 +131,30 @@ impl<'a> CpuBus<'a> {
     // With BLITPRI clear the CPU wins after three contested slots.
     fn chip_wait(&mut self, begin: u64) -> u32 {
         let mut wait = 0;
-        let dma = self.blitter.busy && self.chipset.dmaen(custom::DMA_BLITTER);
+        let dma = self.devices.blitter.busy && self.devices.chipset.dmaen(custom::DMA_BLITTER);
         loop {
             let time = begin + u64::from(wait);
             let h = ((time - RESET_FETCH_CLOCKS) / 2) % u64::from(LINE_CLOCKS);
             let h = u16::try_from(h).expect("horizontal position");
-            let display_slot = self.display.occupies(h);
+            if dma
+                || self.devices.copper.enabled
+                || self.devices.chipset.dmaen(custom::DMA_BITPLANE)
+            {
+                self.advance_to(time);
+            }
+            let display_slot = self.line.dma.plane(h).is_some();
             let reserved = h == crate::chipset::HPOS_MAX
                 || display_slot
                 || matches!(h, 1 | 3 | 5)
-                || (self.copper.enabled
-                    && self.copper.occupies_slot(
-                        self.memory.chip_ram(),
-                        self.chipset.vpos,
-                        self.chipset.hpos,
-                        h,
-                        self.blitter.busy,
-                        self.display,
-                    ));
-            if dma {
-                self.advance_to(time);
-            }
-            // advance_blitter handles display stalls for all bus users.
-            if dma && !display_slot && self.blitter.wants_bus() {
-                let yield_cpu = wait >= 6 && self.chipset.dmacon & custom::DMA_BLITPRI == 0;
+                || self.devices.copper.wants_bus(h);
+            // advance_dma handles display stalls for all bus users.
+            if dma && !display_slot && self.devices.blitter.wants_bus() {
+                let yield_cpu = wait >= 6 && self.devices.chipset.dmacon & custom::DMA_BLITPRI == 0;
                 // Arbitration here only covers the current line. The line
                 // scheduler owns the next DMA configuration and Copper list.
                 let boundary = self.line_clock(time) >= u64::from(LINE_CLOCKS) * 2;
                 if reserved || yield_cpu || boundary {
-                    self.blitter.defer_slot();
+                    self.devices.blitter.defer_slot();
                     if !reserved {
                         break;
                     }
@@ -214,22 +167,34 @@ impl<'a> CpuBus<'a> {
         wait
     }
 
-    fn sample_register(&mut self, addr: u32) {
-        let decoded = self.memory.decode_address(addr);
+    fn sample_register(&mut self, addr: u32, write: bool) {
+        let decoded = self.devices.memory.decode_address(addr);
         if !(super::CUSTOM_BASE..super::CUSTOM_END).contains(&decoded) {
             return;
         }
         let offset = u16::try_from(decoded & 0x1fe).expect("custom offset");
+        if write {
+            if matches!(offset, custom::BPL1MOD | custom::BPL2MOD) {
+                let h = u16::try_from(self.data_hpos()).expect("one instruction");
+                self.line.dma.before_modulo_write(
+                    h,
+                    offset,
+                    self.devices.memory.read_custom_reg(offset),
+                );
+            }
+            return;
+        }
         let index = usize::from(offset / 2);
         // FS-UAE wait_cpu_cycle_read samples halfway through the transfer.
         let data_clock = self.access - 2;
         match offset {
             custom::INTREQR => {
                 self.advance_to(data_clock);
-                self.memory.custom_regs[index] |= self.requests;
+                self.devices.memory.custom_regs[index] |= self.requests;
             }
             custom::VPOSR | custom::VHPOSR => {
-                self.memory.custom_regs[index] = self.chipset.beam_sample(offset, self.data_hpos());
+                self.devices.memory.custom_regs[index] =
+                    self.devices.chipset.beam_sample(offset, self.data_hpos());
             }
             _ => {}
         }
@@ -244,14 +209,37 @@ impl<'a> CpuBus<'a> {
         self.line_clock(self.access - 2) / 2
     }
 
-    fn register_written(&mut self, addr: u32) {
+    fn register_written(&mut self, addr: u32, pending: usize) {
+        if self.timed
+            && self.devices.memory.reg_write_log.len() > pending
+            && let Some(&(offset, value)) = self.devices.memory.reg_write_log.last()
+        {
+            let h = u16::try_from(self.data_hpos()).expect("one instruction");
+            if offset == custom::DMACON && value & custom::DMA_BITPLANE != 0 {
+                // Sample BPLEN at the data strobe. The other channels retain
+                // their own start timing, particularly the Copper restart.
+                self.devices.memory.reg_write_log[pending].1 &= !custom::DMA_BITPLANE;
+                self.devices.write_at_slot(
+                    self.line,
+                    h,
+                    offset,
+                    value & (0x8000 | custom::DMA_BITPLANE),
+                );
+            } else if (custom::BPL1PTH..=custom::BPL6PTL).contains(&offset)
+                || matches!(offset, custom::DDFSTRT | custom::DDFSTOP)
+            {
+                // Replaying the write at retirement would undo intervening fetches.
+                self.devices.memory.reg_write_log.pop();
+                self.devices.write_at_slot(self.line, h, offset, value);
+            }
+        }
         if self.timed
             && addr >= super::SLOW_RAM_BASE
-            && self.memory.decode_address(addr) & !1
+            && self.devices.memory.decode_address(addr) & !1
                 == super::CUSTOM_BASE + u32::from(custom::BPLCON0)
         {
-            let value = self.memory.custom_regs[usize::from(custom::BPLCON0 / 2)];
-            self.chipset.external_sync(value, self.data_hpos());
+            let value = self.devices.memory.custom_regs[usize::from(custom::BPLCON0 / 2)];
+            self.devices.chipset.external_sync(value, self.data_hpos());
         }
     }
 
@@ -294,12 +282,12 @@ impl AddressBus for CpuBus<'_> {
 
     fn read_byte(&mut self, addr: u32) -> u8 {
         self.transfer(addr, false);
-        self.memory.read_byte(addr)
+        self.devices.memory.read_byte(addr)
     }
 
     fn read_word(&mut self, addr: u32) -> u16 {
         self.transfer(addr, false);
-        self.memory.read_word(addr)
+        self.devices.memory.read_word(addr)
     }
 
     fn read_long(&mut self, addr: u32) -> u32 {
@@ -308,14 +296,16 @@ impl AddressBus for CpuBus<'_> {
 
     fn write_byte(&mut self, addr: u32, value: u8) {
         self.transfer(addr, true);
-        self.memory.write_byte(addr, value);
-        self.register_written(addr);
+        let pending = self.devices.memory.reg_write_log.len();
+        self.devices.memory.write_byte(addr, value);
+        self.register_written(addr, pending);
     }
 
     fn write_word(&mut self, addr: u32, value: u16) {
         self.transfer(addr, true);
-        self.memory.write_word(addr, value);
-        self.register_written(addr);
+        let pending = self.devices.memory.reg_write_log.len();
+        self.devices.memory.write_word(addr, value);
+        self.register_written(addr, pending);
     }
 
     fn write_long(&mut self, addr: u32, value: u32) {

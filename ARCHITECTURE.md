@@ -37,9 +37,9 @@ delay to the CPU pins. CIA-A receives keyboard power-up and key bytes
 every 16 lines when ready. A falling CRA serial-direction bit acknowledges
 the transfer. Unacknowledged bytes repeat after 64 fields.
 
-The Copper fetches on alternate colour clocks. The runner applies its
-MOVEs for each elapsed instruction or STOP interval before rendering that
-line. VBlank arms the list restart. The active pointer changes on DMA
+The Copper fetches on alternate colour clocks. CPU transfers and STOP
+advance the same sequence of DMA slots. A Copper MOVE takes effect on its
+second fetch. VBlank arms the list restart. The active pointer changes on DMA
 service. WAIT and SKIP also test blitter completion when BFD is clear.
 An OCS MOVE below $80 stops the list until the next strobe. Setting
 COPCON.CDANG lowers the limit to $40.
@@ -50,13 +50,18 @@ a time and preserves its pipeline when DMA is paused. Its busy and zero
 flags feed DMACONR. Desktop v1 stores the pending write, shifter and
 timing state, Copper phase and keyboard handshake.
 
-The chip bus models CPU waits for Copper fetches and blitter transfers.
-Within a normal OCS fetch window, bitplane DMA reserves colour clocks
-ahead of the CPU, Copper and blitter for up to six lores or four hires
-planes. Lookahead is limited to the current instruction. The renderer
-still reads bitplane data at line rendering time. Mid-line register
-changes, individual blitter reads and writes and transfers across line
-boundaries remain approximate.
+The [OCS fetch schedule](crates/rumiga-core/src/playfield/dma.rs) drives
+both bus contention and chip RAM reads for up to six lores or four hires
+planes. Each fetch latches a word and advances its pointer. The last read
+of each plane adds its signed modulo. The renderer and scanline snapshots
+consume the buffered words, so later memory writes cannot change earlier
+pixels. The buffer exists only inside a scanline. No host state is needed.
+
+[Timing tests](crates/rumiga-core/tests/cia_timing.rs) exercise CPU writes
+on either side of a fetch, Copper pointer collisions, DMA restart and
+changes to DDFSTOP and BPL1MOD. Mid-line resolution changes, individual
+blitter accesses and instructions spanning scanlines remain approximate.
+Modes beyond OCS still use untimed line reads.
 
 The framebuffer starts after vertical blanking at PAL line 26 or NTSC
 line 21. The display window gates the picture inside this raster. Hidden

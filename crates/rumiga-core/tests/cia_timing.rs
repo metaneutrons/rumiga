@@ -568,3 +568,203 @@ fn copper_resumes_after_the_last_hires_fetch() {
         ]
     );
 }
+
+// FS-UAE 3.2.35 custom.cpp fetch and add_modulo, scalar path (SPEEDUP=0).
+// The observer runs before the next instruction. Each NOP spans two slots.
+#[test]
+fn bitplane_pointers_and_data_follow_individual_ocs_slots() {
+    for (mode, count, order) in [
+        (0x6200, 6, [0, 4, 6, 2, 0, 3, 5, 1]),
+        (0xc200, 4, [4, 2, 3, 1, 4, 2, 3, 1]),
+    ] {
+        let mut code = display_program(mode, 0x8300);
+        code.extend([0x33fc, 6, 0xdf, 0xf108, 0x33fc, 0xfffc, 0xdf, 0xf10a]);
+        for i in 0..count {
+            let addr = 0x2000 + i * 0x100;
+            code.extend([
+                0x33fc,
+                addr,
+                0xdf,
+                0xf0e2 + i * 4,
+                0x33fc,
+                0x1000 + i,
+                0,
+                addr,
+            ]);
+        }
+        code.extend([0x4e71; 3300]);
+        let mut samples = 0;
+        machine(&code).run_frame_observed(|e, clock| {
+            if e.chipset.vpos != 26 {
+                return;
+            }
+            let h = usize::try_from((clock - 26 * 454) / 2).unwrap();
+            if !(56..=216).contains(&h) {
+                return;
+            }
+            samples += 1;
+            for plane in 1..=count {
+                let words = (0..h - 56).filter(|i| order[i % 8] == plane).count();
+                let modulo = if words == (if count == 6 { 20 } else { 40 }) {
+                    if plane % 2 == 1 { 6 } else { -4 }
+                } else {
+                    0
+                };
+                let start = 0x2000 + u32::from(plane - 1) * 0x100;
+                let end = (start + 2 * u32::try_from(words).unwrap()).wrapping_add_signed(modulo);
+                let idx = usize::from(plane - 1);
+                assert_eq!(
+                    e.playfield.bplpt[idx], end,
+                    "{mode:x} hpos {h} plane {plane}"
+                );
+                if words == 1 {
+                    assert_eq!(e.playfield.bpldat[idx], 0xfff + plane);
+                }
+            }
+        });
+        assert_eq!(samples, 81);
+    }
+}
+
+// One NOP moves the CPU write from before to after the first fetch.
+// The second MOVE redirects BPL1PT before the third word at hpos 79.
+#[test]
+fn bitplane_fetch_latches_chip_ram_before_a_later_cpu_store() {
+    for (delay, first) in [(2915, 0), (2916, 0x8000)] {
+        let mut code = display_program(0x1200, 0x8300);
+        code.extend([
+            0x33fc, 0x2000, 0xdf, 0xf0e2, 0x33fc, 0xfff, 0xdf, 0xf182, 0x33fc, 0x8000, 0, 0x2000,
+            0x33fc, 0x4321, 0, 0x3000,
+        ]);
+        code.extend(vec![0x4e71; delay]);
+        code.extend([0x33fc, 0, 0, 0x2000, 0x33fc, 0x3000, 0xdf, 0xf0e2]);
+        code.extend([0x4e71; 240]);
+        let mut emu = machine(&code);
+        for _ in 0..27 {
+            emu.run_scanline();
+        }
+        let line = emu.first_video_scanline.unwrap();
+        assert_eq!(line.bplpt[0], 0x2000);
+        assert_eq!(&line.bitplane_words[0][..3], &[first, 0, 0x4321]);
+        assert_eq!(emu.playfield.bplpt[0], 0x3024);
+        assert_eq!(emu.memory.chip_ram()[0x2000], 0);
+        assert_eq!(emu.framebuffer()[74], if first == 0 { 0 } else { 0xffff });
+    }
+}
+
+// FS-UAE custom.cpp BPLxPTL ignores a Copper pointer write immediately
+// before that plane's DMA slot. WAIT for hpos 82 or 84 on PAL line 26.
+#[test]
+fn bitplane_copper_pointer_collision_preserves_the_fetch_address() {
+    for (wait, fourth, end) in [(0x1a53, 0x4321, 0x3022), (0x1a55, 0, 0x2028)] {
+        let mut code = display_program(0x1200, 0x8300);
+        code.extend([
+            0x33fc, 0x2000, 0xdf, 0xf0e2, 0x33fc, 0x8000, 0, 0x2000, 0x33fc, 0x4321, 0, 0x3000,
+        ]);
+        write_copper_list(
+            &mut code,
+            &[(wait, 0xfffe), (custom::BPL1PTL, 0x3000), (0xffff, 0xfffe)],
+        );
+        code.extend([0x33fc, 0x1000, 0xdf, 0xf082, 0x33fc, 0x8080, 0xdf, 0xf096]);
+        code.extend([0x4e71; 3300]);
+        let mut emu = machine(&code);
+        for _ in 0..27 {
+            emu.run_scanline();
+        }
+        let line = emu.first_video_scanline.unwrap();
+        assert_eq!(&line.bitplane_words[0][..4], &[0x8000, 0, 0, fourth]);
+        assert_eq!(emu.playfield.bplpt[0], end);
+    }
+}
+
+// FS-UAE custom.cpp decide_line and one_fetch_cycle_0. A missed start
+// comparator differs from resuming an already started fetch window.
+#[test]
+fn bitplane_dma_requires_a_start_match_and_delays_restart() {
+    let mut late = display_program(0x1200, 0x8300);
+    late.extend([0x33fc, 0x100, 0xdf, 0xf096, 0x33fc, 0x2000, 0xdf, 0xf0e2]);
+    late.extend([0x4e71; 2943]);
+    late.extend([0x33fc, 0x8100, 0xdf, 0xf096]);
+    late.extend([0x4e71; 250]);
+    let mut emu = machine(&late);
+    for _ in 0..27 {
+        emu.run_scanline();
+    }
+    assert_eq!(emu.playfield.bplpt[0], 0x2000);
+    emu.run_scanline();
+    assert_eq!(emu.playfield.bplpt[0], 0x2028);
+
+    let mut resume = display_program(0x1200, 0x8300);
+    resume.extend([0x33fc, 0x2000, 0xdf, 0xf0e2]);
+    resume.extend([0x4e71; 2943]);
+    resume.extend([0x33fc, 0x100, 0xdf, 0xf096]);
+    resume.extend([0x4e71; 12]);
+    resume.extend([0x33fc, 0x8100, 0xdf, 0xf096]);
+    resume.extend([0x4e71; 250]);
+    let mut emu = machine(&resume);
+    // Plane one reads hpos 63..87 and 135..215 on line 26.
+    for _ in 0..27 {
+        emu.run_scanline();
+    }
+    assert_eq!(emu.playfield.bplpt[0], 0x201e);
+}
+
+// FS-UAE custom.cpp BPL1MOD and add_modulo: the write at hpos 214
+// misses the adder for the fetch at 215, but is visible on the next line.
+#[test]
+fn bitplane_last_fetch_uses_the_preceding_modulo() {
+    let mut emu = copper_fetch_write(0x1ad5, custom::BPL1MOD, 6);
+    assert_eq!(emu.playfield.bplpt[0], 0x202a);
+    emu.run_scanline();
+    assert_eq!(emu.playfield.bplpt[0], 0x2058);
+}
+
+// FS-UAE custom.cpp decide_line (OCS DDF enable toggle) and
+// one_fetch_cycle_0 (hard stop). The last group ends at hpos 223.
+#[test]
+fn bitplane_hard_stop_completes_the_group_and_applies_modulo() {
+    for (start, stop, ends) in [(0, 0, [58, 58, 116]), (0x38, 0xd8, [44, 88, 132])] {
+        let mut code = display_program(0x1200, 0x8300);
+        code.extend([
+            0x33fc, start, 0xdf, 0xf092, 0x33fc, stop, 0xdf, 0xf094, 0x33fc, 2, 0xdf, 0xf108,
+        ]);
+        code.extend([0x4e71; 3300]);
+        let mut emu = machine(&code);
+        for _ in 0..26 {
+            emu.run_scanline();
+        }
+        for end in ends {
+            emu.run_scanline();
+            assert_eq!(emu.playfield.bplpt[0], end);
+        }
+    }
+}
+
+// FS-UAE custom.cpp DDFSTOP. Once the new stop position is behind
+// the comparator, fetching continues to the hardware limit.
+#[test]
+fn bitplane_stop_can_change_before_the_comparator_matches() {
+    for (stop, end) in [(0x80, 0x2016), (0x40, 0x202c)] {
+        let emu = copper_fetch_write(0x1a51, custom::DDFSTOP, stop);
+        assert_eq!(emu.playfield.bplpt[0], end);
+    }
+}
+
+fn copper_fetch_write(wait: u16, register: u16, value: u16) -> Emulator {
+    let mut code = display_program(0x1200, 0x8300);
+    code.extend([
+        0x33fc, 0x2000, 0xdf, 0xf0e2, 0x33fc, 2, 0xdf, 0xf108, 0x33fc, 0x8000, 0, 0x2000, 0x33fc,
+        0x4321, 0, 0x3000,
+    ]);
+    write_copper_list(
+        &mut code,
+        &[(wait, 0xfffe), (register, value), (0xffff, 0xfffe)],
+    );
+    code.extend([0x33fc, 0x1000, 0xdf, 0xf082, 0x33fc, 0x8080, 0xdf, 0xf096]);
+    code.extend([0x4e71; 3300]);
+    let mut emu = machine(&code);
+    for _ in 0..27 {
+        emu.run_scanline();
+    }
+    emu
+}

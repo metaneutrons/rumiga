@@ -5,10 +5,10 @@
 
 use super::{
     DISPLAY_WIDTH, EARLY_VIDEO_SCANLINE_DUMP, Emulator, VideoScanlineSnapshot,
-    snapshot_bitplane_words, translate_amiga_keycode,
+    translate_amiga_keycode,
 };
 use crate::memory::{CpuBus, RESET_FETCH_CLOCKS};
-use crate::{chipset::HPOS_MAX, copper::CopperAction, custom, playfield, sprites::SpriteEngine};
+use crate::{chipset::HPOS_MAX, custom, playfield, sprites::SpriteEngine};
 use m68k::{NoOpHleHandler, StepResult};
 
 const CYCLES_PER_LINE: u32 = crate::events::LINE_CLOCKS as u32 * 2;
@@ -29,9 +29,10 @@ impl Emulator {
         self.sync_readable_regs();
         self.transmit_key();
         self.copper_writes.clear();
-        self.run_cpu_budget(observe);
+        let mut line = playfield::BitplaneLine::new();
+        self.run_cpu_budget(observe, &mut line);
         self.sync_playfield();
-        self.render_line(self.chipset.vpos);
+        self.render_line(self.chipset.vpos, &mut line);
         let vertical_blank = self.chipset.advance_scanline();
         // Sample LACE before the Copper can change BPLCON0 on line zero.
         if vertical_blank && self.playfield.bplcon0 & 4 != 0 {
@@ -63,9 +64,13 @@ impl Emulator {
         );
     }
 
-    fn run_cpu_budget(&mut self, observe: &mut impl FnMut(&Self, u64)) {
+    fn run_cpu_budget(
+        &mut self,
+        observe: &mut impl FnMut(&Self, u64),
+        line: &mut playfield::BitplaneLine,
+    ) {
         let mut cycles_used = self.cpu_lead;
-        self.run_copper(0, cycles_used);
+        self.split_bus().1.advance_dma(line, 0, cycles_used, false);
         let mut handler = NoOpHleHandler;
         let mut vblank = self.chipset.vpos == 0;
         while cycles_used < CYCLES_PER_LINE {
@@ -97,16 +102,11 @@ impl Emulator {
                     .cia
                     .get_mut()
                     .advance(clock, clock + u64::from(idle));
-                if self.blitter.active() {
-                    self.chipset.intreq |= self.memory.advance_blitter(
-                        &mut self.blitter,
-                        &self.chipset,
-                        self.playfield.dma_slots(&self.chipset),
-                        cycles_used,
-                        idle,
-                    );
-                }
-                self.run_copper(cycles_used, cycles_used + idle);
+                let requests =
+                    self.split_bus()
+                        .1
+                        .advance_dma(line, cycles_used, cycles_used + idle, true);
+                self.chipset.intreq |= requests;
                 cycles_used += idle;
                 self.chipset.hpos = horizontal_position(cycles_used);
                 continue;
@@ -114,17 +114,9 @@ impl Emulator {
 
             observe(self, now);
             self.write_trace_line();
-            let display = self.playfield.dma_slots(&self.chipset);
-            let mut bus = CpuBus::new(
-                &mut self.memory,
-                &mut self.chipset,
-                &mut self.blitter,
-                &self.copper,
-                display,
-                clock,
-                self.cpu.prefetch_count == 0,
-            );
-            let step = self.cpu.step_with_hle_handler(&mut bus, &mut handler);
+            let (cpu, devices) = self.split_bus();
+            let mut bus = CpuBus::new(devices, line, clock, cpu.prefetch_count == 0);
+            let step = cpu.step_with_hle_handler(&mut bus, &mut handler);
             let nominal = match step {
                 StepResult::Ok { cycles } if cycles > 0 => cycles.unsigned_abs(),
                 _ => CYCLES_PER_LINE - cycles_used,
@@ -136,7 +128,6 @@ impl Emulator {
                 vblank = false;
             }
             self.chipset.intreq |= interrupts;
-            self.run_copper(cycles_used, cycles_used + elapsed);
             cycles_used += elapsed;
             // Update HPOS based on cycles consumed (2 CPU cycles = 1 color clock)
             self.chipset.hpos = horizontal_position(cycles_used);
@@ -175,47 +166,6 @@ impl Emulator {
         }
     }
 
-    fn run_copper(&mut self, from: u32, to: u32) {
-        // A Copper MOVE takes effect at its beam position. Keep the colour
-        // changes for the pixel loop, including the bank selected at the MOVE.
-        if self.copper.enabled {
-            // FS-UAE update_copper: one word every other colour clock.
-            // Leave the final strobe slot to Agnus.
-            let vpos = self.chipset.vpos;
-            for clock in (from.next_multiple_of(4)..to.min(CYCLES_PER_LINE - 2)).step_by(4) {
-                if !self.copper.enabled || self.copper.state == crate::copper::CopperExecState::Idle
-                {
-                    break;
-                }
-                let h = horizontal_position(clock);
-                if self.playfield.dma_slots(&self.chipset).occupies(h) {
-                    continue;
-                }
-                let Some(CopperAction::WriteRegister { offset, value }) =
-                    self.copper
-                        .dma_slot(self.memory.chip_ram(), vpos, h, self.blitter.busy)
-                else {
-                    continue;
-                };
-                self.memory.custom_regs[usize::from(offset / 2)] = value;
-                if offset == custom::BPLCON0 {
-                    self.chipset.external_sync(value, u64::from(h));
-                }
-                if (custom::COLOR00..=custom::COLOR31).contains(&offset) {
-                    self.chipset.write_register(offset, value);
-                    self.copper_writes.push(playfield::PaletteWrite {
-                        hpos: h,
-                        index: usize::from((offset - custom::COLOR00) / 2),
-                        value,
-                        bplcon3: self.playfield.bplcon3,
-                    });
-                } else {
-                    self.dispatch_register_write(offset, value);
-                }
-            }
-        }
-    }
-
     fn sync_playfield(&mut self) {
         // Sync playfield state from shadow registers (copper has updated them)
         let regs = &self.memory.custom_regs;
@@ -229,32 +179,26 @@ impl Emulator {
         self.playfield.ddfstop = regs[(custom::DDFSTOP / 2) as usize];
     }
 
-    fn render_line(&mut self, vpos: u16) {
-        // Render this scanline AFTER copper sets up registers for this line.
-        let bitplane_dma = self.playfield.dma_line(&self.chipset);
-        let num_planes = self.playfield.num_planes();
+    fn render_line(&mut self, vpos: u16, line: &mut playfield::BitplaneLine) {
+        // Preserve the untimed path for non-OCS modes only.
+        if line.planes == 0
+            && !self.playfield.ocs_fetch_mode()
+            && self.playfield.dma_line(&self.chipset)
+        {
+            line.fetch_untimed(&mut self.playfield, self.memory.chip_ram());
+            self.apply_modulos(line.planes.min(6));
+        }
         let active_height = self.active_height();
         let framebuffer_line = vpos
             .checked_sub(self.video_standard().first_visible_line())
             .filter(|line| *line < active_height);
         if let Some(framebuffer_line) = framebuffer_line {
-            let saved_bplcon0 = self.playfield.bplcon0;
-            if bitplane_dma && num_planes > 0 {
-                self.capture_line(vpos, framebuffer_line, num_planes);
+            if line.planes > 0 {
+                self.capture_line(vpos, framebuffer_line, line);
             }
-            let chip_ram = self.memory.chip_ram();
-            if !bitplane_dma {
-                self.playfield.bplcon0 = 0;
-            }
-
             let mut line_buffer = [0u16; DISPLAY_WIDTH];
-            self.playfield.render_with_palette(
-                vpos,
-                chip_ram,
-                &mut line_buffer,
-                &self.copper_writes,
-            );
-            self.playfield.bplcon0 = saved_bplcon0;
+            self.playfield
+                .render_with_palette(line, &mut line_buffer, &self.copper_writes);
             if self.chipset.dmaen(custom::DMA_SPRITE) {
                 self.render_sprites(vpos, &mut line_buffer);
             }
@@ -272,22 +216,14 @@ impl Emulator {
                 }
             }
         } else {
-            if bitplane_dma {
-                self.playfield.finish_fetches(self.memory.chip_ram(), 0);
-            }
             for write in &self.copper_writes {
                 self.playfield.apply_palette_write(*write);
             }
         }
-        if bitplane_dma {
-            self.apply_modulos(num_planes.min(6));
-        }
     }
 
-    fn capture_line(&mut self, vpos: u16, framebuffer_line: u16, num_planes: usize) {
-        let chip_ram = self.memory.chip_ram();
+    fn capture_line(&mut self, vpos: u16, framebuffer_line: u16, line: &playfield::BitplaneLine) {
         let (hstart, hstop, vstart, vstop) = self.playfield.display_window();
-        let bplpt = self.playfield.bplpt;
         let snapshot = VideoScanlineSnapshot {
             vpos,
             framebuffer_line,
@@ -301,9 +237,11 @@ impl Emulator {
             ddfstop: self.playfield.ddfstop,
             bpl1mod: self.memory.custom_regs[(custom::BPL1MOD / 2) as usize],
             bpl2mod: self.memory.custom_regs[(custom::BPL2MOD / 2) as usize],
-            bplpt,
-            bitplane_words: snapshot_bitplane_words(chip_ram, bplpt, num_planes),
-            num_planes,
+            bplpt: line.pointers,
+            bitplane_words: core::array::from_fn(|plane| {
+                core::array::from_fn(|word| line.words[word][plane])
+            }),
+            num_planes: line.planes,
         };
         if self.early_video_scanlines.len() < EARLY_VIDEO_SCANLINE_DUMP {
             self.early_video_scanlines.push(snapshot);

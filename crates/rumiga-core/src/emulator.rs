@@ -36,6 +36,7 @@ use rumiga_platform::{BoundedQueue, OverflowPolicy, QueueAdmission};
 
 use crate::replay::{InputEvent, InputRecorder, InputRecording, ReplayError};
 
+mod dma;
 mod scanline;
 mod suspend;
 
@@ -96,38 +97,12 @@ pub struct VideoScanlineSnapshot {
     pub bpl1mod: u16,
     /// Even bitplane modulo.
     pub bpl2mod: u16,
-    /// Bitplane pointers at the start of this scanline.
+    /// Address of the first word fetched on this line for each active plane.
     pub bplpt: [u32; playfield::MAX_PLANES],
-    /// Chip RAM words sampled from each bitplane pointer at the start of this scanline.
+    /// Words actually fetched per plane, padded with zeroes.
     pub bitplane_words: [[u16; VIDEO_SCANLINE_WORD_DUMP]; playfield::MAX_PLANES],
     /// Active plane count.
     pub num_planes: usize,
-}
-
-fn snapshot_bitplane_words(
-    chip_ram: &[u8],
-    bplpt: [u32; playfield::MAX_PLANES],
-    num_planes: usize,
-) -> [[u16; VIDEO_SCANLINE_WORD_DUMP]; playfield::MAX_PLANES] {
-    let mut words = [[0; VIDEO_SCANLINE_WORD_DUMP]; playfield::MAX_PLANES];
-    if chip_ram.is_empty() {
-        return words;
-    }
-
-    for (plane, plane_words) in words
-        .iter_mut()
-        .enumerate()
-        .take(num_planes.min(playfield::MAX_PLANES))
-    {
-        let base = bplpt[plane] as usize;
-        for (word_index, word) in plane_words.iter_mut().enumerate() {
-            let addr = (base + word_index * 2) % chip_ram.len();
-            if addr + 1 < chip_ram.len() {
-                *word = u16::from_be_bytes([chip_ram[addr], chip_ram[addr + 1]]);
-            }
-        }
-    }
-    words
 }
 
 /// Helper to translate raw Amiga keycodes to the required CIA-A SDR register format.
@@ -766,8 +741,44 @@ impl Emulator {
     }
 
     /// Dispatch a single custom chip register write to the appropriate subsystem.
-    #[allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
     pub fn dispatch_register_write(&mut self, offset: u16, value: u16) {
+        self.split_bus().1.dispatch_register_write(offset, value);
+    }
+
+    fn split_bus(&mut self) -> (&mut CpuCore, CustomBus<'_>) {
+        (
+            &mut self.cpu,
+            CustomBus {
+                memory: &mut self.memory,
+                chipset: &mut self.chipset,
+                copper: &mut self.copper,
+                playfield: &mut self.playfield,
+                blitter: &mut self.blitter,
+                floppy: &mut self.floppy,
+                audio: &mut self.audio,
+                sprites: &mut self.sprites,
+                copper_writes: &mut self.copper_writes,
+            },
+        )
+    }
+}
+
+/// Devices that can progress while the CPU owns an instruction.
+pub(crate) struct CustomBus<'a> {
+    pub(crate) memory: &'a mut AmigaMemory,
+    pub(crate) chipset: &'a mut CustomChipState,
+    pub(crate) copper: &'a mut CopperState,
+    pub(crate) playfield: &'a mut PlayfieldState,
+    pub(crate) blitter: &'a mut BlitterState,
+    floppy: &'a mut FloppyController,
+    audio: &'a mut AudioState,
+    sprites: &'a mut SpriteEngine,
+    copper_writes: &'a mut Vec<playfield::PaletteWrite>,
+}
+
+impl CustomBus<'_> {
+    #[allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
+    pub(crate) fn dispatch_register_write(&mut self, offset: u16, value: u16) {
         match offset {
             custom::VPOSW => {
                 self.chipset.write_register(offset, value);
@@ -984,7 +995,9 @@ impl Emulator {
         self.memory.custom_regs[usize::from(custom::DMACONR / 2)] =
             self.blitter.status(self.chipset.dmacon);
     }
+}
 
+impl Emulator {
     /// Get the current framebuffer contents.
     #[must_use]
     pub fn framebuffer(&self) -> &[u16] {
@@ -1250,13 +1263,8 @@ mod tests {
         assert!(emu.blitter.busy);
         emu.dispatch_register_write(custom::DMACON, 0x8240);
         // Keep the host fixture independent of CPU and scanline side effects.
-        emu.chipset.intreq |= emu.memory.advance_blitter(
-            &mut emu.blitter,
-            &emu.chipset,
-            playfield::BitplaneDma::default(),
-            0,
-            4096,
-        );
+        let requests = emu.split_bus().1.advance_blitter(4096);
+        emu.chipset.intreq |= requests;
         emu.sync_readable_regs();
         assert!(emu.blitter.done);
     }

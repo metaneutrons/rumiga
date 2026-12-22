@@ -60,24 +60,8 @@ pub(crate) struct PaletteWrite {
     pub bplcon3: u16,
 }
 
-/// OCS bitplane ownership during one scanline, expressed in colour clocks.
-/// FS-UAE 3.2.35 custom.cpp `create_cycle_diagram_table`, FMODE 0.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct BitplaneDma {
-    start: u16,
-    end: u16,
-    slots: u8,
-}
-
-impl BitplaneDma {
-    pub(crate) fn occupies(self, hpos: u16) -> bool {
-        (self.start..self.end).contains(&hpos) && self.slots & (1 << ((hpos - self.start) & 7)) != 0
-    }
-
-    pub(crate) fn active(self) -> bool {
-        self.slots != 0
-    }
-}
+mod dma;
+pub(crate) use dma::BitplaneLine;
 
 /// Playfield state holding all registers and data needed for bitplane rendering.
 #[derive(Debug, Clone)]
@@ -183,38 +167,6 @@ impl PlayfieldState {
         (hstart, hstop, vstart, vstop)
     }
 
-    pub(crate) fn dma_line(&self, chips: &crate::chipset::CustomChipState) -> bool {
-        let (_, _, top, bottom) = self.display_window();
-        chips.dmaen(crate::custom::DMA_BITPLANE)
-            && (top..bottom).contains(&chips.vpos)
-            && !chips.last_field_line()
-    }
-
-    pub(crate) fn dma_slots(&self, chips: &crate::chipset::CustomChipState) -> BitplaneDma {
-        if self.bplcon0 & 0x7000 == 0 || !self.dma_line(chips) || self.fmode & 3 != 0 {
-            return BitplaneDma::default();
-        }
-        // Lores fetches planes 8,4,6,2,7,3,5,1. Hires repeats 4,2,3,1.
-        // Bit zero represents the first slot. Only enabled planes own slots.
-        let hires = self.bplcon0 & 0x8000 != 0;
-        let planes = self.num_planes();
-        let slots = if hires {
-            [0, 0x88, 0xaa, 0xee, 0xff].get(planes)
-        } else {
-            [0, 0x80, 0x88, 0xa8, 0xaa, 0xea, 0xee].get(planes)
-        };
-        let start = self.ddfstrt & 0xfc;
-        if !(0x18..=0xd4).contains(&start) {
-            return BitplaneDma::default();
-        }
-        let words = u16::try_from(self.data_fetch_words(hires)).expect("eight-bit DDF");
-        BitplaneDma {
-            start,
-            end: (start + words * if hires { 4 } else { 8 }).min(0xdc),
-            slots: slots.copied().unwrap_or(0),
-        }
-    }
-
     /// Fetch a 16-bit word from chip RAM at `bplpt[plane]` into `bpldat[plane]`,
     /// then increment the pointer by 2.
     ///
@@ -239,7 +191,12 @@ impl PlayfieldState {
     /// For each pixel position, bitplane bits are combined (plane 0 = LSB) to
     /// form a palette index. Pixels outside the display window use `color[0]`.
     pub fn render_scanline(&mut self, line: u16, chip_ram: &[u8], line_buffer: &mut [u16]) {
-        self.render_with_palette(line, chip_ram, line_buffer, &[]);
+        let (_, _, start, stop) = self.display_window();
+        let mut fetched = BitplaneLine::new();
+        if (start..stop).contains(&line) {
+            fetched.fetch_untimed(self, chip_ram);
+        }
+        self.render_with_palette(&fetched, line_buffer, &[]);
     }
 
     pub(crate) fn apply_palette_write(&mut self, write: PaletteWrite) {
@@ -266,22 +223,17 @@ impl PlayfieldState {
 
     pub(crate) fn render_with_palette(
         &mut self,
-        line: u16,
-        chip_ram: &[u8],
+        fetched: &BitplaneLine,
         line_buffer: &mut [u16],
         mut writes: &[PaletteWrite],
     ) {
-        let (hstart, hstop, vstart, vstop) = self.display_window();
+        let (hstart, hstop, _, _) = self.display_window();
         let bg_color = self.background();
         let mut bg = rgb888_to_rgb565(bg_color);
 
-        let num_planes = self.num_planes().min(MAX_PLANES);
+        let num_planes = fetched.planes;
         let hires = self.bplcon0 & 0x8000 != 0;
         let ham = (self.bplcon0 & 0x0800) != 0;
-        let fetch_words = self.data_fetch_words(hires);
-        let mut words_fetched = 0usize;
-        let mut current_word = None;
-        let line_visible = line >= vstart && line < vstop;
         let source_pixel_offset = self.horizontal_source_pixel_offset(hires, hstart);
 
         let mut hold_r = ((bg_color >> 16) & 0xFF) as u8;
@@ -299,7 +251,7 @@ impl PlayfieldState {
                 writes = rest;
                 bg = rgb888_to_rgb565(self.background());
             }
-            if !line_visible || num_planes == 0 || raster_hpos < hstart || raster_hpos >= hstop {
+            if num_planes == 0 || raster_hpos < hstart || raster_hpos >= hstop {
                 if let Some(dest) = line_buffer.get_mut(usize::from(px)) {
                     *dest = bg;
                 }
@@ -316,23 +268,16 @@ impl PlayfieldState {
             };
 
             let source_word = usize::from(source_px / PIXELS_PER_WORD);
-            if source_word >= fetch_words {
+            if source_word >= fetched.len {
                 if let Some(dest) = line_buffer.get_mut(usize::from(px)) {
                     *dest = bg;
                 }
                 continue;
             }
-            while current_word != Some(source_word) && words_fetched <= source_word {
-                for plane in 0..num_planes {
-                    self.fetch_bitplane_word(plane, chip_ram);
-                }
-                current_word = Some(words_fetched);
-                words_fetched += 1;
-            }
-
             // Combine bits from each plane (bit 15 = leftmost pixel).
             let bit_index = 15 - (source_px % PIXELS_PER_WORD);
-            let color_index = self.color_index_at_bit(num_planes, bit_index);
+            let color_index =
+                Self::color_index_at_bit(&fetched.words[source_word][..num_planes], bit_index);
 
             let rgb = if ham {
                 if num_planes == 8 {
@@ -403,20 +348,6 @@ impl PlayfieldState {
         for write in writes {
             self.apply_palette_write(*write);
         }
-        if line_visible {
-            self.finish_fetches(chip_ram, words_fetched);
-        }
-    }
-
-    // DIW may start before the first visible line. DMA still advances
-    // all enabled planes even when the host never sees those pixels.
-    pub(crate) fn finish_fetches(&mut self, chip_ram: &[u8], fetched: usize) {
-        let planes = self.num_planes();
-        for _ in fetched..self.data_fetch_words(self.bplcon0 & 0x8000 != 0) {
-            for plane in 0..planes {
-                self.fetch_bitplane_word(plane, chip_ram);
-            }
-        }
     }
 
     const fn horizontal_source_pixel_offset(&self, hires: bool, hstart: u16) -> u16 {
@@ -435,12 +366,12 @@ impl PlayfieldState {
         }
     }
 
-    fn color_index_at_bit(&self, num_planes: usize, bit_index: u16) -> u16 {
-        let mut color_index: u16 = 0;
-        for plane in 0..num_planes {
-            color_index |= ((self.bpldat[plane] >> bit_index) & 1) << plane;
+    fn color_index_at_bit(words: &[u16], bit_index: u16) -> u16 {
+        let mut index = 0;
+        for (plane, word) in words.iter().enumerate() {
+            index |= ((word >> bit_index) & 1) << plane;
         }
-        color_index
+        index
     }
 
     fn data_fetch_words(&self, hires: bool) -> usize {
@@ -454,11 +385,12 @@ impl PlayfieldState {
             return 0;
         }
 
-        if hires {
-            usize::from(((stop - start) / 4) + 2)
-        } else {
-            usize::from(((stop - start) / 8) + 1)
-        }
+        usize::from(Self::fetch_groups(start, stop)) * if hires { 2 } else { 1 }
+    }
+
+    fn fetch_groups(start: u16, stop: u16) -> u16 {
+        // DDFSTOP arms one last whole eight-clock fetch unit.
+        (stop - start).div_ceil(8) + 1
     }
 }
 

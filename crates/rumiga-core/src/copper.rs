@@ -176,7 +176,9 @@ impl CopperState {
         busy: bool,
     ) -> Option<CopperAction> {
         if self.state == CopperExecState::Execute {
-            return self.execute(vpos, hpos, busy);
+            // FS-UAE update_copper tests WAIT against the incremented
+            // position while checking bus availability at the old one.
+            return self.execute(vpos, hpos + 2, busy);
         }
         self.cycle(ram, vpos, hpos);
         if self.state == CopperExecState::Execute && self.ir1 & 1 == 0 {
@@ -193,30 +195,11 @@ impl CopperState {
         }
     }
 
-    // The CPU and Copper share chip slots. Look ahead within just this
-    // instruction without committing a MOVE twice or performing guest reads.
-    pub(crate) fn occupies_slot(
-        &self,
-        ram: &[u8],
-        vpos: u16,
-        start: u16,
-        h: u16,
-        busy: bool,
-        display: crate::playfield::BitplaneDma,
-    ) -> bool {
-        if !self.enabled || !h.is_multiple_of(2) || h >= crate::chipset::HPOS_MAX {
-            return false;
-        }
-        let mut projected = self.clone();
-        for pos in (start.next_multiple_of(2)..h).step_by(2) {
-            if !display.occupies(pos) {
-                projected.dma_slot(ram, vpos, pos, busy);
-            }
-        }
-        !matches!(
-            projected.state,
-            CopperExecState::Idle | CopperExecState::Execute
-        )
+    pub(crate) fn wants_bus(&self, hpos: u16) -> bool {
+        self.enabled
+            && hpos.is_multiple_of(2)
+            && hpos < crate::chipset::HPOS_MAX
+            && !matches!(self.state, CopperExecState::Idle | CopperExecState::Execute)
     }
 
     /// Read a big-endian word from chip RAM at the current PC.
