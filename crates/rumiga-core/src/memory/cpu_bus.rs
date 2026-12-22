@@ -39,7 +39,7 @@ impl<'a> CpuBus<'a> {
         devices: CustomBus<'a>,
         line: &'a mut BitplaneLine,
         start: u64,
-        empty_queue: bool,
+        refill_opcode: bool,
     ) -> Self {
         let timed = devices.memory.timed_cpu_bus();
         Self {
@@ -47,7 +47,7 @@ impl<'a> CpuBus<'a> {
             line,
             start,
             advanced: start,
-            access: if empty_queue {
+            access: if refill_opcode {
                 start.saturating_sub(RESET_FETCH_CLOCKS)
             } else {
                 start
@@ -271,6 +271,18 @@ impl<'a> CpuBus<'a> {
 impl AddressBus for CpuBus<'_> {
     fn sampled_ipl(&self, current: u32) -> u32 {
         self.ipl.unwrap_or(current)
+    }
+
+    // FS-UAE 3.2.35 op_4e72_13 consumes the prefetched SR and
+    // samples IPL after eight internal clocks with the new SR.
+    fn enter_stop_68000(&mut self) -> u8 {
+        if !self.timed {
+            return 4;
+        }
+        let clocks = 8;
+        self.sync(u32::from(clocks));
+        self.ipl_poll_internal();
+        clocks
     }
 
     // FS-UAE 3.2.35 op_6700_13 and op_6701_13 omit ipl_fetch on

@@ -376,6 +376,13 @@ pub trait AddressBus {
     /// consumes it. Functional-only buses can ignore it.
     fn ipl_hold_sample(&mut self) {}
 
+    /// Enter MC68000 STOP after loading SR. A timing-aware bus can
+    /// advance to the first IPL poll and return the elapsed CPU clocks.
+    /// The default keeps the interpreter's four-clock instruction cost.
+    fn enter_stop_68000(&mut self) -> u8 {
+        4
+    }
+
     /// An untaken MC68000 Bcc is about to fetch the fallthrough stream.
     /// The argument is the low byte of the opcode before extension.
     /// By default, these fetches sample IPL normally.

@@ -106,6 +106,14 @@ Agreement on control bits says nothing about current blitter status.
   In the STOP fixture the first handler instruction starts 418 clocks after
   the first dispatch. The fixture supplies the level-2 vector number at
   `$FFFFF5` for FS-UAE's interrupt acknowledge cycle.
+- FS-UAE 3.2.35 `op_4e72_13` and `src/newcpu.cpp` (`do_specialties`,
+  `Exception_ce000`) poll eight clocks after STOP starts, then every
+  four clocks. In the PAL probes STOP at 170 or 180 reaches the handler
+  at 141,702 or 141,700. With the Copper list, STOP at 294 or 304 gives
+  141,704 or 141,700. A pending VERTB unmasked by STOP at 176 reaches
+  the handler at 228. In Kickstart field 188 the first dispatch differed
+  at index 2,618,034. The CPU wakes at 26,534,494, waits for Copper slot
+  8 on its first stack write and starts the handler at 26,534,540.
 - The PAL field-wrap probe starts `MOVE.L D1,(A0)+` at clock 141,646.
   FS-UAE 3.2.35 takes level 3 before the next instruction and dispatches
   the handler at 141,704. The generated `cpuemu_13.cpp` (`op_20c0_13`)

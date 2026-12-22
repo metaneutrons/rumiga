@@ -17,7 +17,10 @@ fn fixture(model: CpuType, sr: u16) -> (CpuCore, LinearMemoryBus) {
     cpu.set_sr(0x2000);
     cpu.set_sp(0x1000);
     cpu.pc = 0x100;
-    cpu.step(&mut bus);
+    let stop = cpu.step(&mut bus);
+    if model == CpuType::M68000 {
+        assert_eq!(stop.cycles(), Some(4));
+    }
     assert!(cpu.is_stopped());
     assert_eq!(cpu.pc, 0x104);
     (cpu, bus)

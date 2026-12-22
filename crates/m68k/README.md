@@ -20,8 +20,10 @@ subset of its API.
 - `step` and `step_with_hle_handler` use the bus's `sampled_ipl` at
   instruction retirement. The default retains the caller's interrupt level.
   A timing-aware host can implement the existing poll and hold markers.
-  Entry cycles count towards the step. When STOP
-  is already active, waking it consumes just the entry cycles. A masked
+  Entry cycles count towards the step. For 68000 STOP, `enter_stop_68000`
+  defaults to four clocks. Rumiga's timed bus advances eight clocks to
+  the first IPL sample as in FS-UAE 3.2.35 `op_4e72_13`. When STOP is
+  already active, waking it consumes just the entry cycles. A masked
   interrupt leaves STOP in place. HALT requires a reset. [Regression tests](tests/interrupt_entry.rs) compare the stack
   frame and timing with the cycle executor.
 - The 68000 reports an untaken conditional branch before fetching the

@@ -33,7 +33,10 @@ A masked CIA event reaches INTREQ after 15 CPU clocks and the CPU interrupt
 pins six clocks later. The timed 68000 bus samples IPL on the instruction's
 poll cycle. The CPU retains that sample across instructions and scanlines
 until the next poll. Untaken conditional branches except the $FF encoding
-skip the poll in the FS-UAE timing model. STOP checks the live pins.
+skip the poll in the FS-UAE timing model. STOP polls the live pins after
+eight CPU clocks and every four clocks thereafter. A poll interval that
+crosses HSYNC uses the same saved CPU lead as a running instruction.
+Wake-up starts exception entry directly, without an opcode fetch.
 VERTB follows line zero by one colour clock, with the same six-clock
 delay to the CPU pins. When a CPU step spans the field boundary, it can
 already sample the new interrupt. The VSync event slot carries an

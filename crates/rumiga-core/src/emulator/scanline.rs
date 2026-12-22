@@ -121,35 +121,39 @@ impl Emulator {
 
             let now = self.total_cycles + u64::from(cycles_used);
             let clock = now + RESET_FETCH_CLOCKS;
-            if self.cpu.is_stopped() && !self.cpu.check_interrupts() {
-                // STOP still samples interrupts. Advance to the next colour
-                // clock while unmasked sources can wake this CPU.
-                let idle = if self.cpu.int_mask == 0x0700 && !self.copper.enabled {
+            let stopped = self.cpu.is_stopped();
+            let idle = stopped && !self.cpu.check_interrupts();
+            let (elapsed, interrupts) = if idle {
+                // FS-UAE do_specialties polls every two colour clocks.
+                // Carry the whole interval across HSYNC like a CPU step.
+                let clocks = if self.cpu.int_mask == 0x0700 && !self.copper.enabled {
                     CYCLES_PER_LINE - cycles_used
+                } else if self.memory.timed_cpu_bus() {
+                    4
                 } else {
                     2.min(CYCLES_PER_LINE - cycles_used)
                 };
-                let end = cycles_used + idle;
-                let requests = self
-                    .split_bus()
-                    .1
-                    .advance_devices(line, clock, cycles_used..end);
-                self.chipset.intreq |= requests;
-                cycles_used = end;
-                self.chipset.hpos = horizontal_position(cycles_used);
-                continue;
-            }
-
-            observe(self, now);
-            self.write_trace_line();
-            let (cpu, devices) = self.split_bus();
-            let mut bus = CpuBus::new(devices, line, clock, cpu.prefetch_count == 0);
-            let step = cpu.step_with_hle_handler(&mut bus, &mut handler);
-            let nominal = match step {
-                StepResult::Ok { cycles } if cycles > 0 => cycles.unsigned_abs(),
-                _ => CYCLES_PER_LINE - cycles_used,
+                let requests = self.split_bus().1.advance_devices(
+                    line,
+                    clock,
+                    cycles_used..cycles_used + clocks,
+                );
+                (clocks, requests)
+            } else {
+                observe(self, now);
+                self.write_trace_line();
+                let (cpu, devices) = self.split_bus();
+                // STOP empties the queue, but waking starts with exception
+                // entry. There is no initial opcode refill to discount.
+                let refill_opcode = cpu.prefetch_count == 0 && !stopped;
+                let mut bus = CpuBus::new(devices, line, clock, refill_opcode);
+                let step = cpu.step_with_hle_handler(&mut bus, &mut handler);
+                let nominal = match step {
+                    StepResult::Ok { cycles } if cycles > 0 => cycles.unsigned_abs(),
+                    _ => CYCLES_PER_LINE - cycles_used,
+                };
+                bus.finish(nominal)
             };
-            let (elapsed, interrupts) = bus.finish(nominal);
             let crossed_vertb = interrupts & custom::INT_VERTB != 0
                 && self.chipset.last_field_line()
                 && self.chipset.intreq & custom::INT_VERTB == 0;
@@ -157,11 +161,12 @@ impl Emulator {
             cycles_used += elapsed;
             // Update HPOS based on cycles consumed (2 CPU cycles = 1 color clock)
             self.chipset.hpos = horizontal_position(cycles_used);
-            // Sync beam position so CPU reads of VHPOSR see advancing hpos
-            self.memory.custom_regs[(custom::VHPOSR / 2) as usize] =
-                self.chipset.read_register(custom::VHPOSR);
-            self.dispatch_guest_writes();
-            // The CPU has already seen the next field's edge. Publish it
+            if !idle {
+                self.memory.custom_regs[(custom::VHPOSR / 2) as usize] =
+                    self.chipset.read_register(custom::VHPOSR);
+                self.dispatch_guest_writes();
+            }
+            // The step has crossed the next field's VERTB edge. Publish it
             // when the raster catches up, unless this step acknowledged it.
             if crossed_vertb && self.chipset.intreq & custom::INT_VERTB != 0 {
                 self.chipset.intreq &= !custom::INT_VERTB;

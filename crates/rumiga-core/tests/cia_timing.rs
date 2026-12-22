@@ -312,7 +312,7 @@ fn external_sync_without_a_source_holds_beam_readback_until_released() {
     assert_eq!(reads, [0x3b, 0x17e]);
 }
 
-fn vblank_program() -> (Vec<u8>, Vec<u16>) {
+fn masked_vblank_program() -> (Vec<u8>, Vec<u16>) {
     let mut rom = vec![0; 256 * 1024];
     rom[0x3fff7] = 27; // level 3 IACK
     rom[0x30000..0x30004].copy_from_slice(&[0x72, 3, 0x60, 0xfe]);
@@ -320,8 +320,14 @@ fn vblank_program() -> (Vec<u8>, Vec<u16>) {
     code.extend([0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001]);
     code.extend([
         0x23fc, 0xff, 0, 0, 0x6c, // vector 27
-        0x33fc, 0x20, 0xdf, 0xf09c, 0x33fc, 0xc020, 0xdf, 0xf09a, 0x46fc, 0x2000, 0x6002, 0x4e71,
+        0x33fc, 0x20, 0xdf, 0xf09c, 0x33fc, 0xc020, 0xdf, 0xf09a,
     ]);
+    (rom, code)
+}
+
+fn vblank_program() -> (Vec<u8>, Vec<u16>) {
+    let (rom, mut code) = masked_vblank_program();
+    code.extend([0x46fc, 0x2000, 0x6002, 0x4e71]);
     (rom, code)
 }
 
@@ -342,6 +348,69 @@ fn move_long_can_take_vertb_before_the_next_instruction_across_field_wrap() {
         first.get_or_insert((t, e.cpu.pc, e.cpu.dar[2], e.chipset.intreq));
     });
     assert_eq!(first, Some((141_704, 0xff_0000, 0, custom::INT_VERTB)));
+}
+
+// FS-UAE 3.2.35 do_specialties polls STOP every four CPU clocks.
+// The two alignments see VERTB at +10 and +8. Only the former puts
+// the first stack write on Copper slot 8 after the six idle clocks.
+#[test]
+fn stop_preserves_poll_phase_and_arbitrates_the_wake_frame() {
+    for (copper, shift, expected) in [
+        (false, false, 141_702),
+        (false, true, 141_700),
+        (true, false, 141_704),
+        (true, true, 141_700),
+    ] {
+        let (rom, mut code) = vblank_program();
+        if copper {
+            write_copper_list(
+                &mut code,
+                &[(0x180, 0xabc), (0x182, 0x333), (0xffff, 0xfffe)],
+            );
+            code.extend([0x33fc, 0x1000, 0xdf, 0xf082, 0x33fc, 0x8280, 0xdf, 0xf096]);
+        }
+        if shift {
+            code.extend([0x6002, 0x4e71]); // BRA.S costs ten clocks
+        }
+        code.extend([0x4e72, 0x2000]);
+        let return_pc = 0xfc_0008 + 2 * u32::try_from(code.len()).unwrap();
+        let mut emu = boot(rom, &code);
+        emu.run_frame();
+        assert!(emu.cpu.is_stopped());
+        assert_eq!(emu.chipset.intreq & custom::INT_VERTB, 0);
+        let mut emu = Emulator::restore(emu.suspend().snapshot()).unwrap();
+        let mut entry = None;
+        emu.run_frame_observed(|e, t| {
+            if e.cpu.pc == 0xff_0000 {
+                entry = Some((t, e.cpu.get_sr(), e.cpu.sp()));
+            }
+        });
+        assert_eq!(
+            entry,
+            Some((expected, 0x2300, 0x3fffa)),
+            "copper={copper} shift={shift}"
+        );
+        assert_eq!(
+            &emu.memory.chip_ram()[0x3fffc..0x40000],
+            &return_pc.to_be_bytes()
+        );
+    }
+}
+
+// FS-UAE op_4e72_13 spends eight clocks before the first poll,
+// including when STOP itself unmasks an already pending interrupt.
+#[test]
+fn stop_unmasking_pending_vertb_polls_after_eight_clocks() {
+    let (rom, mut code) = masked_vblank_program();
+    code.extend([0x33fc, 0x8020, 0xdf, 0xf09c, 0x4e71, 0x4e71, 0x4e71]);
+    code.extend([0x4e72, 0x2000]);
+    let mut samples = Vec::new();
+    boot(rom, &code).run_frame_observed(|e, t| {
+        if t >= 176 && samples.len() < 2 && !e.cpu.is_stopped() {
+            samples.push((t, e.cpu.pc));
+        }
+    });
+    assert_eq!(samples, [(176, 0xfc_0046), (228, 0xff_0000)]);
 }
 
 // Return the first handler clock and the MOVEQ marker in D2.
