@@ -50,25 +50,21 @@ Run `python3 -B scripts/fsuae/test_compare.py` to test the comparator without
 any private inputs.
 
 [The reference probe](../scripts/fsuae/probe.inc) and the
-[Rust observer](../desktop/examples/uae_trace.rs) sample the first 1,300,000
-CPU dispatches before execution and 1,200 field boundaries. Each record
-contains 29 little-endian 32-bit words in the order listed by
-[the comparator](../scripts/fsuae/compare.py). Dispatch indices start at zero.
-Clocks are relative to the first dispatch. The tool reports the first
-difference per field and stops aligning instructions once the PCs diverge.
+[Rust observer](../desktop/examples/uae_trace.rs) sample every CPU dispatch
+before execution and all 1,200 field boundaries. Allow about 3 GiB for
+the two traces. Each record contains 29 little-endian 32-bit words in the
+order listed by [the comparator](../scripts/fsuae/compare.py). Dispatch
+indices start at zero. Clocks are relative to the first dispatch. The tool
+reports the first difference for each value and stops aligning instructions
+if the PCs diverge.
 
-`--check` pins the reference trace by SHA-256 and rejects shorter matching
-prefixes for PC (1,283,827), relative clocks (1,283,535), VPOS (1,283,576),
-INTREQ (1,283,826), active Copper PC (1,281,060) and CPU registers and
-opcodes (1,268,863). It also requires matching lengths, cumulative
-dispatch counts and active Copper PCs at all 1,200 field boundaries
-and zero cumulative clock drift.
-The CPU check covers PC, D0–D7, A0–A7, opcode
-and SR. At reset Rumiga has no queued opcode and its Z flag differs for two
-dispatches. Only these initial opcode and SR samples are excluded from the
-CPU threshold. The output still reports the reset differences. Omit
-`--check` for exploratory comparisons. Both modes require complete traces
-from the same ROM.
+`--check` pins the FS-UAE 3.2.35 reference by SHA-256. It requires the
+same PC, opcode, SR, D0–D7, A0–A7, relative clock, VPOS, interrupt enables
+and requests, DMA control bits, Copper list addresses and active Copper
+PC at all 13,482,178 dispatches, including reset. It checks field lengths,
+cumulative dispatch counts, interrupt registers, DMA control and Copper
+pointers at each field boundary. Omit `--check` for exploratory comparisons.
+Both modes require complete traces from the same ROM.
 
 Field samples compare duration, DMA control, interrupt registers, Copper
 list addresses and active Copper PC. FS-UAE samples its frame callback,
@@ -80,7 +76,12 @@ or identify an IRQ fault alone.
 FS-UAE 3.2.35 `src/custom.cpp` stores the last `DMACONR` read's blitter
 status in `dmacon`. Rumiga stores status separately. The comparator keeps
 the raw sample and also compares the writable control bits ($07FF).
-Agreement on control bits says nothing about current blitter status.
+The first raw difference occurs at dispatch 2,131,821 ($22D0 vs $02D0).
+Only bits 13 and 14 may differ. Separate private probes of `DMACONR`
+and `CpuBus::sample_register` matched all 53,130 read clocks and values.
+Additional probes matched 8,342,320 bitplane words and 286 sprite words
+by beam position, address and data. These bus probes are separate from
+the instruction check. Agreement covers this boot input and time window.
 
 ### Reference choices
 
@@ -149,8 +150,10 @@ Agreement on control bits says nothing about current blitter status.
   A contending CPU read takes 18 clocks. In the PAL HSYNC probe the long
   read at clock 448 ends at 476 when WAIT releases on slot 0 of line 1.
   A Copper MOVE that disables its own DMA frees slot 6 (end at 474).
-  A later WAIT leaves slot 2 free (end at 466). The first remaining Copper PC
-  difference in the boot trace is `$23B8` vs `$23BA` at dispatch 1,281,060.
+  A later WAIT leaves slot 2 free (end at 466). A satisfied WAIT still
+  passes through `COP_wait_in2` before the first comparison. Omitting
+  that delay advanced the Copper from `$23B8` to `$23BA` one slot early
+  at dispatch 1,281,060.
 - FS-UAE `src/custom.cpp` (`test_copper_dangerous`) stops the list on a
   protected OCS MOVE. Continuing the list incorrectly enabled LACE and
   shortened 29 fields by one PAL line each in the boot trace.
@@ -186,11 +189,23 @@ Agreement on control bits says nothing about current blitter status.
   `ab97b12f` (`op_6700_14_ff` and `op_6701_14_ff`, source inspection
   only) polls on fallthrough. Rumiga follows the running FS-UAE
   reference on its timed 68000 bus.
-- At dispatch 1,268,863 the Z flag differs after a read-modify-write on
-  CIA-B CRB (`$BFDF00`). The reference implementations disagree on reset.
-  FS-UAE `CIA_reset` sets both timer control registers on each CIA to `$04`.
-  The WinUAE revision above clears them in `cia.cpp` and returns the stored
-  byte on read. Rumiga keeps the cleared value pending hardware evidence.
+- The first timing difference at dispatch 1,283,535 followed the
+  predecrement long write in field 87. FS-UAE `do_sprites_1` and
+  `dma_cycle` put SPR3CTL in slot 35 on PAL line 25, delaying the first
+  write to slot 36. Sprite 6 also occupied slot 45 in field 91.
+- In field 89, `CIA_vsync_prehandler` rephases the CIA bus at clock
+  12,466,386, as a CIA-A TOD read starts. The synthetic read starting
+  at 141,640 reaches the next opcode at 141,662.
+- Dispatch 1,268,863 previously differed in Z after a read-modify-write
+  on CIA-B CRB (`$BFDF00`). FS-UAE `CIA_reset` sets both timer control
+  registers on each CIA to `$04`. The WinUAE revision above clears them.
+  Rumiga follows FS-UAE here. The first dispatch has SR `$2700` and two
+  prefetched words. Writing zero to CIA-A TOD low at clock 12,215,414
+  matches the reset alarm. The masked event survives in ICR until read.
+- FS-UAE `inputdevice.cpp` (`POTGOR`) returns `$0500` for the released
+  mouse in this setup. `disk.cpp` (`DISK_status_ciaa`) reports `$20` at
+  cylinder zero and `$30` at cylinder one for the empty internal drive.
+  The drive asserts write protection and leaves ready deasserted.
 - FS-UAE `src/custom.cpp` models 227 colour clocks per PAL line, the LOF
   latch in `VPOSW` and field alternation under `BPLCON0.LACE`. The
   [synthetic PAL tests](../crates/rumiga-core/tests/ocs_regressions.rs)

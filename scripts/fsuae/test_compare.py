@@ -31,56 +31,67 @@ class Comparison(unittest.TestCase):
         self.output = io.StringIO()
 
     def compare(self, *, check_fields=False):
-        with patch.multiple(compare, DISPATCHES=4, FRAMES=1), redirect_stdout(self.output):
+        with patch.object(compare, "FRAMES", 1), redirect_stdout(self.output):
             return compare.compare(self.left, self.right, check_fields=check_fields)
 
-    def test_reset_and_clock_origin(self):
-        trace(self.left, (0, "SR", 0x2700), (1, "SR", 0x2700))
-        trace(self.right, (0, "opcode", compare.MISSING), (0, "SR", 0x2704), (1, "SR", 0x2704),
-              *((i, "clocks", i * 10 + 8) for i in range(5)))
-        self.assertEqual(self.compare(check_fields=True), dict.fromkeys(compare.PREFIXES, 4))
+    def test_clock_origin_is_relative(self):
+        trace(self.right, *((i, "clocks", i * 10 + 8) for i in range(5)))
+        self.assertEqual(self.compare(check_fields=True), {})
         self.assertIn("Matching field lengths: 1/1. Final Rumiga drift: +0", self.output.getvalue())
         self.assertRegex(self.output.getvalue(), r"relative clocks\s+-\s+1/1")
 
-    def test_checks_field_samples_independently_of_instruction_prefixes(self):
-        for field, failure in (
-            ("clocks", "field timing"),
-            ("dispatches", "dispatch count differs"),
-            ("Copper PC", "Copper PC differs"),
-        ):
+    def test_no_reset_exceptions(self):
+        for field, a, b in (("opcode", 0x4e71, compare.MISSING), ("SR", 0x2700, 0x2704)):
             with self.subTest(field=field):
-                trace(self.right, (4, field, 42))
-                self.assertEqual(self.compare(), dict.fromkeys(compare.PREFIXES, 4))
-                with self.assertRaisesRegex(SystemExit, failure):
+                trace(self.left, (0, field, a))
+                trace(self.right, (0, field, b))
+                with self.assertRaisesRegex(SystemExit, f"{field} differs at dispatch 0"):
                     self.compare(check_fields=True)
 
-    def test_dma_control_and_cached_blitter_status_are_distinct(self):
-        for value, matches in ((0x6000, 1), (0x6100, 0)):
-            with self.subTest(value=value):
-                self.output = io.StringIO()
-                trace(self.left, (4, "DMACON", value))
-                trace(self.right)
-                self.compare()
-                self.assertRegex(self.output.getvalue(), r"DMACON\s+1\s+0/1")
-                self.assertIn(f"Matching DMA control bits: {matches}/1", self.output.getvalue())
-
-    def test_unrelated_reset_flag_differences_count(self):
-        trace(self.right, (1, "SR", 0x2000))
-        self.assertEqual(self.compare()['CPU'], 1)
-
-    def test_cpu_and_timing_prefixes_are_independent(self):
-        for field, value in (("D0", 8), ("A7", 9), ("SR", 4), ("opcode", compare.MISSING)):
+    def test_rejects_a_transient_difference_even_if_the_field_matches(self):
+        for field in compare.FIELDS[2:]:
             with self.subTest(field=field):
-                trace(self.right, (1, "clocks", 18), (2, field, value), (3, "PC", 42))
-                self.assertEqual(self.compare(), {
-                    "CPU": 2, "PC": 3, "relative clocks": 1, "VPOS": 3, "INTREQ": 3, "Copper PC": 3,
-                })
+                trace(self.right, (3, field, 1))
+                with self.assertRaisesRegex(SystemExit, "differs at dispatch 3"):
+                    self.compare(check_fields=True)
 
-    def test_irq_and_beam_are_checked_even_when_cpu_matches(self):
-        trace(self.right, (1, "INTREQ", 8), (2, "VPOS", 1), (3, "Copper PC", 12))
-        self.assertEqual(self.compare(), {
-            "CPU": 4, "PC": 4, "relative clocks": 4, "VPOS": 2, "INTREQ": 1, "Copper PC": 3,
+    def test_reports_first_differences_up_to_pc_split(self):
+        trace(self.right, (1, "clocks", 18), (2, "D0", 8), (2, "A7", 9),
+              (2, "SR", 4), (2, "opcode", compare.MISSING), (3, "PC", 42))
+        differences = self.compare()
+        self.assertEqual({name: row[0] for name, row in differences.items()}, {
+            "relative clocks": 1, "D0": 2, "A7": 2, "SR": 2, "opcode": 2, "PC": 3,
         })
+
+    def test_checks_field_samples_independently_of_instructions(self):
+        for field in ("clocks", "INTENA", "INTREQ", "Copper PC", "COP1LC", "COP2LC", "DMACON"):
+            with self.subTest(field=field):
+                trace(self.right, (4, field, 1))
+                self.assertEqual(self.compare(), {})
+                with self.assertRaisesRegex(SystemExit, "field"):
+                    self.compare(check_fields=True)
+
+    def test_cached_blitter_status_is_reported_separately_from_dma_control(self):
+        trace(self.left, (1, "DMACON", 0x6000), (4, "DMACON", 0x6000))
+        trace(self.right)
+        self.assertEqual(self.compare(check_fields=True), {"DMACON": (1, 0x6000, 0)})
+        self.assertRegex(self.output.getvalue(), r"DMACON\s+1\s+0/1")
+        self.assertIn("Matching DMA control bits: 1/1", self.output.getvalue())
+        trace(self.right, (1, "DMACON", 0x100))
+        with self.assertRaisesRegex(SystemExit, "DMA control differs at dispatch 1"):
+            self.compare(check_fields=True)
+
+    def test_only_the_two_blitter_bits_can_be_ignored(self):
+        for bit in (0x0800, 0x1000, 0x8000):
+            with self.subTest(bit=bit):
+                trace(self.right, (2, "DMACON", bit))
+                with self.assertRaisesRegex(SystemExit, "DMA control differs at dispatch 2"):
+                    self.compare(check_fields=True)
+
+    def test_invalid_field_count_is_not_an_instruction_difference(self):
+        trace(self.right, (4, "dispatches", 42))
+        with self.assertRaisesRegex(ValueError, "wrong dispatch count"):
+            self.compare()
 
     def test_incomplete_or_reordered_capture_fails(self):
         trace(self.right)

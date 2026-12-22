@@ -11,9 +11,8 @@ from build import HERE, OUT, VERSION
 
 ROOT = HERE.parents[1]
 ROM = Path(os.environ.get("RUMIGA_A500_KICK13_ROM", ROOT / "assets/kick.a500.34.005.rom")).resolve()
-REFERENCE = OUT / "fsuae.bin"
+REFERENCE = OUT / "fsuae-full.bin"
 ROW = struct.Struct("<29I")
-DISPATCHES = 1_300_000
 FRAMES = 1200
 
 
@@ -61,7 +60,12 @@ joystick_port_1 = none
                        "nr_floppies=1", "floppy0=", f"kickstart_rom_file={ROM}"):
             if option not in settings:
                 raise ValueError(f"Reference did not apply {option}")
-        if trace.stat().st_size != (DISPATCHES + FRAMES) * ROW.size:
+        if trace.stat().st_size < ROW.size:
+            raise ValueError("Empty FS-UAE trace")
+        with trace.open("rb") as stream:
+            stream.seek(-ROW.size, os.SEEK_END)
+            frame, count = ROW.unpack(stream.read(ROW.size))[:2]
+        if frame != FRAMES or not count or trace.stat().st_size != (count + FRAMES) * ROW.size:
             raise ValueError("Incomplete FS-UAE trace")
         (OUT / "debug.uae").write_text("\n".join(settings) + "\n")
         trace.replace(REFERENCE)

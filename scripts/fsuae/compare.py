@@ -2,27 +2,21 @@
 """Compare A500 PAL dispatches and frame boundaries from two isolated runs."""
 import argparse
 import subprocess
+from itertools import zip_longest
 
-from record import DISPATCHES, FRAMES, OUT, REFERENCE, ROM, ROOT, ROW, digest
+from record import FRAMES, OUT, REFERENCE, ROM, ROOT, ROW, digest
 
-# Measured prefix for the documented private KS 1.3 fixture. Never passed to the guest.
-PREFIXES = {
-    "CPU": 1_268_863,
-    "PC": 1_283_827,
-    "relative clocks": 1_283_535,
-    "VPOS": 1_283_576,
-    "INTREQ": 1_283_826,
-    "Copper PC": 1_281_060,
-}
-REFERENCE_SHA256 = "e1ba18e0ff0b90b9278edb8951a9548dfa7117ff0380b3a00f4c2103e2b15e3d"
+REFERENCE_SHA256 = "f23001269799a9bf2d424e8e13c2d7d0b4fdc844c2fee2c930c19f2911e308fe"
 MISSING = 0xffffffff
+# FS-UAE caches BBUSY and BZERO on DMACONR reads. All other bits must agree.
+CACHED_BLITTER = 0x6000
 FIELDS = ("frame", "dispatches", "PC", "opcode", "SR", "clocks", "VPOS",
           "INTENA", "INTREQ", "DMACON", "COP1LC", "COP2LC", "Copper PC",
           *(f"D{i}" for i in range(8)), *(f"A{i}" for i in range(8)))
 
 
 def dispatches(path, frames):
-    if path.stat().st_size != (DISPATCHES + FRAMES) * ROW.size:
+    if path.stat().st_size % ROW.size:
         raise ValueError(f"{path}: incorrect trace size")
     count = 0
     with path.open("rb") as stream:
@@ -31,13 +25,15 @@ def dispatches(path, frames):
                 if row[0]:
                     if row[0] != len(frames) + 1:
                         raise ValueError(f"{path}: nonconsecutive frame")
+                    if row[1] != count:
+                        raise ValueError(f"{path}: wrong dispatch count at field {row[0]}")
                     frames.append(row)
                 else:
                     if row[1] != count:
                         raise ValueError(f"{path}: nonconsecutive CPU trace")
                     count += 1
                     yield row
-    if count != DISPATCHES or len(frames) != FRAMES:
+    if not count or len(frames) != FRAMES or frames[-1][1] != count:
         raise ValueError(f"{path}: incomplete trace")
 
 
@@ -45,36 +41,28 @@ def compare(reference, candidate, *, check_fields=False):
     frames_a, frames_b = [], []
     left, right = dispatches(reference, frames_a), dispatches(candidate, frames_b)
     first = {}
-    split = DISPATCHES
-    prefix = DISPATCHES
+    matched = 0
     unknown = 0
-    for a, b in zip(left, right, strict=True):
-        i = a[1]
-        if i > split:
-            continue  # Dispatch indices no longer denote the same instruction.
+    for i, (a, b) in enumerate(zip_longest(left, right)):
+        if a is None or b is None or "PC" in first:
+            continue  # Still consume the field samples from both captures.
         if not i:
             origin_a, origin_b = a[5], b[5]
-        if a[2] != b[2]:
-            split = i
         if b[3] == MISSING:
             unknown += 1
-        cold_start = i == 0 and b[3] == MISSING
-        reset_flags = i < 2 and a[4] == 0x2700 and b[4] == 0x2704
-        if (a[2] != b[2] or (a[3] != b[3] and not cold_start) or a[13:] != b[13:]
-                or (a[4] != b[4] and not reset_flags)):
-            prefix = min(prefix, i)
-        if i >= 2 and a[4] != b[4]:
-            first.setdefault("SR after initialization", (i, a[4], b[4]))
         if a[5] - origin_a != b[5] - origin_b:
             first.setdefault("relative clocks", (i, a[5] - origin_a, b[5] - origin_b))
-        for k in (2, 3, 4, 6, 7, 8, 9, 10, 11, 12):
-            if a[k] != b[k] and not (k == 3 and cold_start):
-                first.setdefault(FIELDS[k], (i, a[k], b[k]))
-        if a[13:] != b[13:]:
-            for k in range(13, len(a)):
-                if a[k] != b[k]:
+        if a[9] != b[9]:
+            first.setdefault("DMACON", (i, a[9], b[9]))
+            if (a[9] ^ b[9]) & ~CACHED_BLITTER:
+                first.setdefault("DMA control", (i, a[9] & ~CACHED_BLITTER, b[9] & ~CACHED_BLITTER))
+        if a[2:5] != b[2:5] or a[6:9] != b[6:9] or a[10:] != b[10:]:
+            for k in range(2, len(a)):
+                if k not in (5, 9) and a[k] != b[k]:
                     first.setdefault(FIELDS[k], (i, a[k], b[k]))
-    print(f"Matching PCs: {split:,}. CPU prefix: {prefix:,}. Unavailable opcodes: {unknown}.")
+        if "PC" not in first:
+            matched += 1
+    print(f"Matching PCs: {matched:,}. Unavailable opcodes: {unknown}.")
     print("First differences by dispatch (zero-based), FS-UAE / Rumiga")
     for field, (index, x, y) in first.items():
         print(f"  {field:<24} {index:>9}  {x:08x} / {y:08x}")
@@ -97,7 +85,7 @@ def compare(reference, candidate, *, check_fields=False):
         print(f"  {label:<16} {next(iter(mismatches), '-'):>4} "
               f"{FRAMES - len(mismatches):>4}/{FRAMES}  "
               f"{frames_a[-1][k] - offset_a:08x} / {frames_b[-1][k] - offset_b:08x}")
-        if check_fields and label in ("dispatches", "Copper PC") and mismatches:
+        if check_fields and k not in (5, 9) and mismatches:
             metric = "dispatch count" if label == "dispatches" else label
             raise SystemExit(f"{metric} differs at field {mismatches[0]}")
     if check_fields and (matches != FRAMES or drift):
@@ -106,18 +94,25 @@ def compare(reference, candidate, *, check_fields=False):
     # Preserve the raw comparison above and isolate the writable bits here.
     dma = FIELDS.index("DMACON")
     controls = [a[0] for a, b in zip(frames_a, frames_b, strict=True)
-                if (a[dma] ^ b[dma]) & 0x07ff]
+                if (a[dma] ^ b[dma]) & ~CACHED_BLITTER]
     print(f"Matching DMA control bits: {FRAMES - len(controls)}/{FRAMES}. "
           f"First differing field: {next(iter(controls), '-')}.")
-    # A missing difference only establishes agreement up to the PC split.
-    prefixes = {field: first.get(field, (split,))[0] for field in PREFIXES}
-    prefixes["CPU"] = prefix
-    return prefixes
+    if check_fields:
+        if controls:
+            raise SystemExit(f"DMA control differs at field {controls[0]}")
+        # Only the cached blitter flags have no counterpart in the
+        # control latch. Every CPU sample, including reset, must match.
+        failures = [(row[0], key) for key, row in first.items() if key != "DMACON"]
+        if failures:
+            index, key = min(failures)
+            raise SystemExit(f"{key} differs at dispatch {index}")
+        print(f"Execution matched at all {matched:,} dispatches across {FRAMES:,} fields.")
+    return first
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="check KS 1.3 prefixes, field timing, dispatch counts and Copper PC")
+    parser.add_argument("--check", action="store_true", help="require exact KS 1.3 execution and field timing")
     args = parser.parse_args()
     if not REFERENCE.is_file():
         parser.error("run scripts/fsuae/record.py first")
@@ -125,16 +120,12 @@ def main():
         parser.error("reference differs from the pinned KS 1.3 run, omit --check for diagnosis")
     if digest(ROM) != (OUT / "rom.sha256").read_text().strip():
         parser.error("different ROMs, record a matching reference")
-    candidate = OUT / "rumiga.bin"
+    candidate = OUT / "rumiga-full.bin"
     with candidate.open("wb") as stream:
         subprocess.run(["cargo", "run", "--release", "--locked", "-p", "rumiga-desktop",
                         "--no-default-features", "--example", "uae_trace", "--", ROM],
                        cwd=ROOT, stdout=stream, check=True)
-    prefixes = compare(REFERENCE, candidate, check_fields=args.check)
-    if args.check:
-        for field, minimum in PREFIXES.items():
-            if prefixes[field] < minimum:
-                raise SystemExit(f"{field} prefix shorter than {minimum:,} dispatches")
+    compare(REFERENCE, candidate, check_fields=args.check)
 
 
 if __name__ == "__main__":

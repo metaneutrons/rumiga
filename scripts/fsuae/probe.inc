@@ -3,9 +3,12 @@
 // Sample live registers without invoking MakeSR or performing guest reads.
 #include <stdint.h>
 static uint32_t dispatches;
+static bool complete;
 
 extern "C" void rumiga_sample(uint32_t frame)
 {
+    if (complete) return;
+    complete = frame == 1200;
     static FILE *out = fopen(getenv("RUMIGA_TRACE"), "wb");
     static_assert(sizeof(unsigned long) == 8, "need a 64-bit cycle counter");
     if (!out || !currprefs.cpu_cycle_exact || currprefs.cpu_model != 68000)
@@ -36,7 +39,6 @@ extern "C" void rumiga_sample(uint32_t frame)
 
 static void rumiga_dispatch()
 {
-    if (dispatches < 1300000)
-        rumiga_sample(0);
+    rumiga_sample(0);
     ++dispatches;
 }

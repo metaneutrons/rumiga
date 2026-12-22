@@ -53,7 +53,7 @@ fn main() -> io::Result<()> {
         let mut result = Ok(());
         machine.run_frame_observed(|e, clocks| {
             if e.cpu.stopped == 0 {
-                if dispatches < 1_300_000 && result.is_ok() {
+                if result.is_ok() {
                     result = record(&mut out, e, clocks, 0, dispatches);
                 }
                 dispatches += 1;
