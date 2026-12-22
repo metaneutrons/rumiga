@@ -26,6 +26,12 @@ pub enum CopperExecState {
     FetchSecond,
     /// Executing the decoded instruction.
     Execute,
+    /// Waiting for the first Copper DMA slot after the `VBlank` strobe.
+    Restart,
+    /// Dummy read following a Copper-initiated list jump.
+    JumpRead,
+    /// Load the selected list pointer on the second strobe slot.
+    JumpLoad,
 }
 
 /// Action produced by the Copper on a given cycle.
@@ -93,10 +99,7 @@ impl CopperState {
 
     /// Called on vertical blank — restarts execution from `cop1lc`.
     pub fn restart_vertical_blank(&mut self) {
-        self.pc = self.cop1lc;
-        self.ir1 = 0;
-        self.ir2 = 0;
-        self.state = CopperExecState::FetchFirst;
+        self.state = CopperExecState::Restart;
     }
 
     /// Set the Copper list 1 address from high and low words.
@@ -133,6 +136,23 @@ impl CopperState {
 
         match self.state {
             CopperExecState::Idle => None,
+            CopperExecState::Restart => {
+                self.reset();
+                None
+            }
+            CopperExecState::JumpRead => {
+                self.pc = self.pc.wrapping_add(2);
+                self.state = CopperExecState::JumpLoad;
+                None
+            }
+            CopperExecState::JumpLoad => {
+                if self.ir1 & 0x1fe == crate::custom::COPJMP1 {
+                    self.strobe_cop1();
+                } else {
+                    self.strobe_cop2();
+                }
+                None
+            }
             CopperExecState::FetchFirst => {
                 self.ir1 = self.read_word(chip_ram);
                 self.pc = self.pc.wrapping_add(2);
@@ -145,8 +165,58 @@ impl CopperState {
                 self.state = CopperExecState::Execute;
                 None
             }
-            CopperExecState::Execute => self.execute(vpos, hpos),
+            CopperExecState::Execute => self.execute(vpos, hpos, false),
         }
+    }
+
+    /// FS-UAE custom.cpp: a MOVE takes effect on its second fetch.
+    /// WAIT and SKIP use a separate comparison slot.
+    pub(crate) fn dma_slot(
+        &mut self,
+        ram: &[u8],
+        vpos: u16,
+        hpos: u16,
+        busy: bool,
+    ) -> Option<CopperAction> {
+        if self.state == CopperExecState::Execute {
+            return self.execute(vpos, hpos, busy);
+        }
+        self.cycle(ram, vpos, hpos);
+        if self.state == CopperExecState::Execute && self.ir1 & 1 == 0 {
+            if matches!(
+                self.ir1 & 0x1fe,
+                crate::custom::COPJMP1 | crate::custom::COPJMP2
+            ) {
+                self.state = CopperExecState::JumpRead;
+                return None;
+            }
+            self.execute(vpos, hpos, busy)
+        } else {
+            None
+        }
+    }
+
+    // The CPU and Copper share chip slots. Look ahead within just this
+    // instruction without committing a MOVE twice or performing guest reads.
+    pub(crate) fn occupies_slot(
+        &self,
+        ram: &[u8],
+        vpos: u16,
+        start: u16,
+        h: u16,
+        busy: bool,
+    ) -> bool {
+        if !self.enabled || !h.is_multiple_of(2) || h >= crate::chipset::HPOS_MAX {
+            return false;
+        }
+        let mut projected = self.clone();
+        for pos in (start.next_multiple_of(2)..h).step_by(2) {
+            projected.dma_slot(ram, vpos, pos, busy);
+        }
+        !matches!(
+            projected.state,
+            CopperExecState::Idle | CopperExecState::Execute
+        )
     }
 
     /// Read a big-endian word from chip RAM at the current PC.
@@ -165,7 +235,7 @@ impl CopperState {
     }
 
     /// Execute the decoded instruction pair (IR1/IR2).
-    fn execute(&mut self, vpos: u16, hpos: u16) -> Option<CopperAction> {
+    fn execute(&mut self, vpos: u16, hpos: u16, busy: bool) -> Option<CopperAction> {
         // All-zero = uninitialized memory, treat as end-of-list
         if self.ir1 == 0 && self.ir2 == 0 {
             self.state = CopperExecState::Idle;
@@ -196,8 +266,9 @@ impl CopperState {
             let beam_v = vpos & vmask;
             let wait_v = target_v & vmask;
             // Vertical priority: if beam is past target vertically, pass immediately
-            let condition_met =
+            let beam_reached =
                 beam_v > wait_v || (beam_v == wait_v && (hpos & hmask) >= (target_h & hmask));
+            let condition_met = beam_reached && (!busy || self.ir2 & 0x8000 != 0);
 
             if is_skip {
                 self.state = CopperExecState::FetchFirst;
@@ -365,13 +436,17 @@ mod tests {
     }
 
     #[test]
-    fn vertical_blank_restart_resets_pc() {
+    fn vertical_blank_restart_waits_for_dma() {
         let mut copper = CopperState::new();
         copper.set_cop1lc(0x0000, 0x1000);
         copper.pc = 0x5000;
         copper.state = CopperExecState::Execute;
 
         copper.restart_vertical_blank();
+        copper.cycle(&[], 0, 0);
+        assert_eq!(copper.pc, 0x5000);
+        copper.enabled = true;
+        copper.cycle(&[], 0, 0);
 
         assert_eq!(copper.pc, 0x0000_1000);
         assert_eq!(copper.state, CopperExecState::FetchFirst);

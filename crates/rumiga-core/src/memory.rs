@@ -438,7 +438,7 @@ impl AmigaMemory {
     }
 
     fn write_cia_a_register(&mut self, reg: u8, value: u8) {
-        self.cia.borrow_mut().cia_a.write(reg, value);
+        self.cia.get_mut().write_a(reg, value);
         if reg == 0 {
             self.cia_a_pra = value;
             // CIA-A PRA bit 0: 0 disables overlay (chip RAM at $0).

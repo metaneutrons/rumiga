@@ -33,8 +33,26 @@ A masked CIA event reaches INTREQ after 15 CPU clocks and the CPU interrupt
 pins six clocks later. The timed 68000 bus samples IPL on the instruction's
 poll cycle. The CPU uses the sample at retirement and polls during STOP.
 VERTB follows line zero by one colour clock, with the same six-clock
-delay to the CPU pins. The Copper and other DMA clients still run at
-scanline granularity. Blitter completion is immediate. The machine is not cycle accurate.
+delay to the CPU pins. CIA-A receives keyboard power-up and key bytes
+every 16 lines when ready. A falling CRA serial-direction bit acknowledges
+the transfer. Unacknowledged bytes repeat after 64 fields.
+
+The Copper fetches on alternate colour clocks. The runner applies its
+MOVEs for each elapsed instruction or STOP interval before rendering that
+line. VBlank arms the list restart. The active pointer changes on DMA
+service. WAIT and SKIP also test blitter completion when BFD is clear.
+
+BLTSIZE arms an operation. Both blitter and master DMA must be enabled
+for it to advance. The blitter processes one area word or line pixel at
+a time and preserves its pipeline when DMA is paused. Its busy and zero
+flags feed DMACONR. Desktop v1 stores the pending write, shifter and
+timing state, Copper phase and keyboard handshake.
+
+The chip bus models CPU waits for Copper fetches and blitter transfers.
+Lookahead is limited to the current instruction and priority arbitration
+to the current line. Display DMA does not yet compete for these slots.
+Separate source reads and destination writes within a word, simultaneous
+register changes and DMA across line boundaries remain approximate.
 `step_instruction` is useful for CPU tests. It cannot certify machine timing.
 
 `rumiga-platform` defines the platform boundary. The stock core builds

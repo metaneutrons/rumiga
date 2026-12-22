@@ -88,7 +88,6 @@ pub(super) struct MachineStateV1 {
     mouse_right: bool,
     mouse_x_counter: u8,
     mouse_y_counter: u8,
-    keyboard_delay: u8,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -149,6 +148,15 @@ struct BlitterSnapshotV1 {
     bltadat: u16,
     bltbdat: u16,
     bltcdat: u16,
+    row: u32,
+    column: u32,
+    a_previous: u16,
+    pending_d: Option<(u32, u16)>,
+    fill_carry: bool,
+    line_dot: bool,
+    word_clocks: u8,
+    irq_delay: u8,
+    zero: bool,
     bltbold: u16,
     bltbhold: u16,
     busy: bool,
@@ -176,6 +184,9 @@ enum CopperExecStateV1 {
     FetchFirst,
     FetchSecond,
     Execute,
+    Restart,
+    JumpRead,
+    JumpLoad,
 }
 
 #[derive(Serialize, Deserialize)]

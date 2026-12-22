@@ -214,8 +214,6 @@ pub struct Emulator {
     mouse_x_counter: u8,
     /// Mouse Y hardware quadrature counter.
     mouse_y_counter: u8,
-    /// Keyboard transmission delay counter (in frames).
-    keyboard_delay: u8,
 }
 
 impl Emulator {
@@ -268,7 +266,10 @@ impl Emulator {
             memory,
             chipset: CustomChipState::new(video_standard),
             events,
-            copper: CopperState::new(),
+            copper: CopperState {
+                state: crate::copper::CopperExecState::Restart,
+                ..CopperState::new()
+            },
             playfield: PlayfieldState::new(),
             blitter: BlitterState::new(),
             floppy: FloppyController::new(),
@@ -296,7 +297,6 @@ impl Emulator {
             mouse_right: false,
             mouse_x_counter: 0,
             mouse_y_counter: 0,
-            keyboard_delay: 0,
         }
     }
 
@@ -744,9 +744,7 @@ impl Emulator {
         regs[(custom::VPOSR / 2) as usize] = self.chipset.vposr();
         regs[(custom::VHPOSR / 2) as usize] = self.chipset.read_register(custom::VHPOSR);
 
-        // BBUSY stays clear: a blit completes within the write that starts it,
-        // so no emulated time passes while the blitter is busy.
-        regs[(custom::DMACONR / 2) as usize] = self.chipset.dmacon & 0x7FFF;
+        regs[(custom::DMACONR / 2) as usize] = self.blitter.status(self.chipset.dmacon);
         regs[(custom::INTENAR / 2) as usize] = self.chipset.intena & 0x7FFF;
         regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq & 0x7FFF;
         regs[(custom::BEAMCON0 / 2) as usize] = self.chipset.video_standard().beamcon0();
@@ -795,6 +793,13 @@ impl Emulator {
             custom::DMACON => {
                 self.chipset.write_register(offset, value);
                 self.copper.enabled = self.chipset.dmaen(custom::DMA_COPPER);
+                if self.copper.enabled
+                    && self.copper.state == crate::copper::CopperExecState::Restart
+                {
+                    self.copper.reset();
+                }
+                self.memory.custom_regs[usize::from(custom::DMACONR / 2)] =
+                    self.blitter.status(self.chipset.dmacon);
             }
             custom::INTENA | custom::INTREQ => {
                 self.chipset.write_register(offset, value);
@@ -972,16 +977,11 @@ impl Emulator {
         }
     }
 
-    /// Execute a started blit to completion and signal it.
-    ///
-    /// The emulator owns its state for the whole operation, so the result is
-    /// visible to the next access and independent of host scheduling. A blit
-    /// therefore takes no emulated time, which is why the guest-visible BBUSY bit
-    /// never reads set; cycle-accurate blitter timing is separate work.
     fn start_blitter_execution(&mut self) {
-        self.blitter.execute_blit(&mut self.memory.chip_ram);
-        self.chipset.intreq |= custom::INT_BLIT;
-        self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
+        self.blitter
+            .arm_dma(self.chipset.dmaen(custom::DMA_BLITTER));
+        self.memory.custom_regs[usize::from(custom::DMACONR / 2)] =
+            self.blitter.status(self.chipset.dmacon);
     }
 
     /// Get the current framebuffer contents.
@@ -1049,6 +1049,7 @@ impl Emulator {
         digest.write_u16(self.chipset.intreq);
         digest.write_u16(self.chipset.intena);
         digest.write_u16(self.chipset.dmacon);
+        self.blitter.write_digest(&mut digest);
         if let Some((high, low)) = self.chipset.sync_latch {
             digest.write_u16(high);
             digest.write_u16(low);
@@ -1077,6 +1078,7 @@ impl Emulator {
         {
             let cia = self.memory.cia.borrow();
             digest.write_u16(u16::from(cia.bus_phase));
+            digest.write_bytes(&[cia.keyboard_startup, cia.keyboard_retry, cia.keyboard_byte]);
             cia.cia_a.write_digest(&mut digest);
             cia.cia_b.write_digest(&mut digest);
         }
@@ -1243,6 +1245,17 @@ mod tests {
         assert_eq!(emu_a1200.blitter.bltapt, 0x001F_0000);
     }
 
+    fn finish_blit(emu: &mut Emulator) {
+        assert!(emu.blitter.busy);
+        emu.dispatch_register_write(custom::DMACON, 0x8240);
+        // Keep the host fixture independent of CPU and scanline side effects.
+        emu.chipset.intreq |= emu
+            .memory
+            .advance_blitter(&mut emu.blitter, &emu.chipset, 4096);
+        emu.sync_readable_regs();
+        assert!(emu.blitter.done);
+    }
+
     #[test]
     fn blitter_execution_completes_and_syncs_state() {
         let mut emu = Emulator::new(MemoryConfig::a500());
@@ -1266,6 +1279,7 @@ mod tests {
 
         // Trigger blit: 1 row, 2 words wide
         emu.dispatch_register_write(custom::BLTSIZE, (1 << 6) | 2);
+        finish_blit(&mut emu);
 
         // Reading the destination observes the completed blit in either runtime mode.
         let val1 = emu.memory.read_byte(0x2000);
@@ -1278,7 +1292,6 @@ mod tests {
         assert_eq!(val3, 0xCC);
         assert_eq!(val4, 0xDD);
 
-        // The blit completed inside the write that started it.
         assert!(!emu.blitter.busy);
         assert!(emu.blitter.done);
         assert_eq!(emu.blitter.bltapt, 0x1004);
@@ -1303,8 +1316,10 @@ mod tests {
         emu.dispatch_register_write(custom::BLTDPTH, 0x0000);
         emu.dispatch_register_write(custom::BLTDPTL, 0x2000);
         emu.dispatch_register_write(custom::BLTSIZE, (1 << 6) | 2);
+        finish_blit(&mut emu);
 
         emu.dispatch_register_write(custom::BLTSIZE, (1 << 6) | 2);
+        finish_blit(&mut emu);
 
         assert_eq!(emu.memory.read_byte(0x2004), 0x12);
         assert_eq!(emu.memory.read_byte(0x2005), 0x34);
@@ -1342,6 +1357,7 @@ mod tests {
 
         emu.dispatch_register_write(custom::BLTSIZV, 1);
         emu.dispatch_register_write(custom::BLTSIZH, 2);
+        finish_blit(&mut emu);
 
         assert_eq!(emu.memory.read_byte(0x2000), 0x12);
         assert_eq!(emu.memory.read_byte(0x2001), 0x34);
@@ -1376,10 +1392,7 @@ mod tests {
             emu.dispatch_register_write(custom::BLTAMOD, 0);
             emu.dispatch_register_write(custom::BLTDMOD, 0);
             emu.dispatch_register_write(custom::BLTSIZE, (height << 6) | width_words);
-
-            // Observe immediately. This is where host scheduling used to leak
-            // into the guest-visible BBUSY bit.
-            let _ = emu.memory.read_custom_reg(custom::DMACONR);
+            finish_blit(&mut emu);
         }
 
         (emu.state_digest(), emu.frame_digest())
@@ -1392,7 +1405,7 @@ mod tests {
     ///
     /// The state digest includes CIA timing, LOF, the data bus and CPU lead at the boundary.
     /// The frame digest stays constant because the fixture renders no frame.
-    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0x31b9_f6bd_c7b2_5eb1, 0x42a5_a130_53f1_6d25);
+    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0xbdbe_0926_559a_00ba, 0x42a5_a130_53f1_6d25);
 
     #[test]
     fn both_runtime_profiles_reach_the_pinned_state() {
@@ -1425,6 +1438,7 @@ mod tests {
         emu.dispatch_register_write(custom::BLTDPTH, 0x0000);
         emu.dispatch_register_write(custom::BLTDPTL, 0x2000);
         emu.dispatch_register_write(custom::BLTSIZE, (1 << 6) | 1);
+        finish_blit(&mut emu);
 
         assert!(
             emu.chipset.intreq & custom::INT_BLIT != 0,
@@ -1450,11 +1464,10 @@ mod tests {
         emu.dispatch_register_write(custom::BLTDPTH, 0x0000);
         emu.dispatch_register_write(custom::BLTDPTL, 0x2000);
         emu.dispatch_register_write(custom::BLTSIZE, (32 << 6) | 16);
+        finish_blit(&mut emu);
 
         emu.sync_readable_regs();
 
-        // Blits are instantaneous in emulated time, so the guest wait idiom must
-        // observe BBUSY clear rather than a host scheduling artifact.
         assert_eq!(
             emu.memory.read_custom_reg(custom::DMACONR) & 0x4000,
             0,
@@ -1802,6 +1815,8 @@ mod tests {
     fn test_mouse_and_keyboard_handling() {
         let mut emu = Emulator::new(MemoryConfig::a500());
 
+        // Test a normal key once the three startup bytes have been acknowledged.
+        emu.memory.cia.get_mut().keyboard_startup = 3;
         // 1. Verify keyboard event triggers interrupt on serial port (bit 3)
         // Enable Serial Port interrupt in CIA-A ICR mask (0x08)
         emu.memory.cia.borrow_mut().cia_a.write(0xD, 0x88); // Set bit 7 (SET) and bit 3 (SP)

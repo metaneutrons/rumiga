@@ -226,7 +226,7 @@ impl CustomChipState {
     pub fn write_register(&mut self, offset: u16, value: u16) {
         match offset {
             custom::VPOSW => self.long_field = value & 0x8000 != 0,
-            custom::DMACON => apply_set_clear(&mut self.dmacon, value),
+            custom::DMACON => apply_set_clear(&mut self.dmacon, value & 0x87ff),
             custom::INTENA => apply_set_clear(&mut self.intena, value),
             custom::INTREQ => apply_set_clear(&mut self.intreq, value),
             o if (custom::COLOR00..=custom::COLOR31).contains(&o) => {

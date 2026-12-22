@@ -9,7 +9,7 @@ fn v1_stock_image_has_a_stable_wire_layout() {
     let image = encode_state(Emulator::new(MemoryConfig::a500()).suspend().state()).unwrap();
     let (body, crc) = image.split_last_chunk::<4>().unwrap();
     assert_eq!(&body[..10], b"RUMIGAST\x01\x00");
-    assert_eq!(u32::from_le_bytes(*crc), 2_089_617_210);
+    assert_eq!(u32::from_le_bytes(*crc), 2_819_341_534);
 }
 
 #[test]
@@ -66,8 +66,8 @@ fn corrupted_or_incompatible_images_leave_the_original_resumable() {
 fn v1_populated_images_survive_restore_and_continued_execution() {
     use rumiga_core::{network::MacAddress, replay::InputRecorder};
     for (config, expected_crc) in [
-        (MemoryConfig::a500(), 3_214_846_326_u32),
-        (MemoryConfig::a1200(), 2_017_930_617_u32),
+        (MemoryConfig::a500(), 683_574_513_u32),
+        (MemoryConfig::a1200(), 4_247_185_035_u32),
     ] {
         let mut machine = Emulator::new(config);
         machine.enable_a2065(MacAddress::A2065_COMPATIBLE_DEFAULT);
@@ -226,4 +226,45 @@ fn v1_restores_pending_cia_edges_before_the_next_instruction() {
     original.run_frame();
     assert_eq!(first_request, Some(20));
     assert_eq!(restored.state_digest(), original.state_digest());
+}
+
+#[test]
+fn v1_resumes_a_paused_blit_with_its_pending_destination_word() {
+    use rumiga_core::custom;
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    let mut rom = vec![0; 256 * 1024];
+    rom[..12].copy_from_slice(&[0, 4, 0, 0, 0, 0xfc, 0, 8, 0x4e, 0x72, 0x27, 0]);
+    machine.load_rom(&rom);
+    let source: Vec<_> = (0..512_u16).map(|i| i.to_le_bytes()[0]).collect();
+    machine.memory.chip_ram_mut()[0x1000..0x1200].copy_from_slice(&source);
+    for (reg, value) in [
+        (custom::DMACON, 0x8240),
+        (custom::BLTCON0, 0x09f0),
+        (custom::BLTAPTL, 0x1000),
+        (custom::BLTDPTL, 0x2000),
+        (custom::BLTSIZE, 4 << 6),
+    ] {
+        machine.dispatch_register_write(reg, value);
+    }
+    machine.run_scanline();
+    assert!(machine.blitter.busy);
+    assert!((0x1002..0x1200).contains(&machine.blitter.bltapt));
+    machine.dispatch_register_write(custom::DMACON, 0x40);
+    let state = machine.suspend().snapshot();
+    assert!(state.blitter.pending_d.is_some());
+    let mut restored = decode_state(&encode_state(&state).unwrap())
+        .unwrap()
+        .resume();
+    restored.run_scanline();
+    assert_eq!(restored.blitter.bltapt, state.blitter.bltapt);
+    restored.dispatch_register_write(custom::DMACON, 0x8040);
+    for _ in 0..2 {
+        restored.run_scanline();
+    }
+    assert!(restored.blitter.done);
+    assert_ne!(restored.chipset.intreq & custom::INT_BLIT, 0);
+    assert_eq!(&restored.memory.chip_ram()[0x2000..0x2200], &source);
+    let mut invalid = state;
+    invalid.blitter.word_clocks = 0;
+    assert!(encode_state(&invalid).is_err());
 }

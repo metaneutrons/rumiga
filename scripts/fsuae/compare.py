@@ -8,10 +8,11 @@ from record import DISPATCHES, FRAMES, OUT, REFERENCE, ROM, ROOT, ROW, digest
 # Measured prefix for the documented private KS 1.3 fixture. Never passed to the guest.
 PREFIXES = {
     "CPU": 1_268_863,
-    "PC": 1_282_831,
-    "relative clocks": 1_282_630,
-    "VPOS": 1_282_655,
-    "INTREQ": 1_268_794,
+    "PC": 1_283_154,
+    "relative clocks": 1_283_154,
+    "VPOS": 1_283_154,
+    "INTREQ": 1_283_154,
+    "Copper PC": 1_281_060,
 }
 REFERENCE_SHA256 = "e1ba18e0ff0b90b9278edb8951a9548dfa7117ff0380b3a00f4c2103e2b15e3d"
 MISSING = 0xffffffff

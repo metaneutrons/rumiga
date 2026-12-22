@@ -91,7 +91,6 @@ pub struct MachineState {
     pub mouse_right: bool,
     pub mouse_x_counter: u8,
     pub mouse_y_counter: u8,
-    pub keyboard_delay: u8,
 }
 
 /// A subsystem rejected its proposed state.
@@ -131,6 +130,9 @@ impl MachineState {
         }
         if !self.memory.cia.valid_timing() {
             return Err(StateError("CIA timing"));
+        }
+        if !self.blitter.valid_state() {
+            return Err(StateError("blitter timing"));
         }
         if !self.floppy.valid_state() || !self.memory.ide.valid_state() {
             return Err(StateError("disk controller"));

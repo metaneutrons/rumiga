@@ -416,7 +416,7 @@ impl CiaState {
         true
     }
 
-    fn advance_irq(&mut self, clocks: u8) -> bool {
+    pub(crate) fn advance_irq(&mut self, clocks: u8) -> bool {
         let in_flight = self.irq_delay > PAULA_DELAY;
         self.irq_delay = self.irq_delay.saturating_sub(clocks);
         self.irq_delay <= PAULA_DELAY && (in_flight || self.icr_ir)
@@ -501,6 +501,12 @@ impl Default for CiaState {
 pub struct CiaPair {
     /// Phase at the last CIA timer reschedule, in 68000 clocks modulo ten.
     pub bus_phase: u8,
+    /// Number of keyboard startup bytes already sent, including resync.
+    pub keyboard_startup: u8,
+    /// Fields left until retransmission, zero after the CRA handshake.
+    pub keyboard_retry: u8,
+    /// Keep a copy independent of the guest-writable SDR.
+    pub keyboard_byte: u8,
     /// CIA-A (directly drives keyboard, gameports, disk, LED).
     pub cia_a: CiaState,
     /// CIA-B (directly drives parallel port, disk control).
@@ -516,6 +522,28 @@ impl CiaPair {
 
     pub(crate) fn vsync(&mut self, clock: u64) {
         self.bus_phase = Self::phase(clock);
+        if self.keyboard_retry != 0 {
+            self.keyboard_retry -= 1;
+            if self.keyboard_retry == 0 {
+                self.send_keyboard_byte(self.keyboard_byte);
+            }
+        }
+    }
+
+    pub(crate) fn write_a(&mut self, reg: u8, value: u8) {
+        // FS-UAE WriteCIAA: switching SP from output to input acknowledges a byte.
+        if reg == REG_CRA && self.cia_a.cra & 0x40 != 0 && value & 0x40 == 0 {
+            self.keyboard_retry = 0;
+        }
+        self.cia_a.write(reg, value);
+    }
+
+    pub(crate) fn send_keyboard_byte(&mut self, byte: u8) {
+        self.keyboard_byte = byte;
+        self.keyboard_retry = 64;
+        self.cia_a.sdr = byte;
+        self.cia_a.icr_data |= 0x08;
+        self.cia_a.rethink_irq();
     }
 
     pub(crate) fn delayed_interrupts(&self) -> u16 {
@@ -531,6 +559,8 @@ impl CiaPair {
 
     pub(crate) fn valid_timing(&self) -> bool {
         self.bus_phase < E_CLOCK
+            && self.keyboard_startup <= 3
+            && self.keyboard_retry <= 64
             && [&self.cia_a, &self.cia_b]
                 .iter()
                 .all(|c| c.start_delay.iter().all(|delay| *delay <= 3) && c.irq_delay <= IRQ_DELAY)
@@ -578,6 +608,9 @@ impl CiaPair {
     pub const fn new() -> Self {
         Self {
             bus_phase: 0,
+            keyboard_startup: 0,
+            keyboard_retry: 0,
+            keyboard_byte: 0,
             cia_a: CiaState::new(),
             cia_b: CiaState::new(),
         }

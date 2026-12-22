@@ -27,19 +27,18 @@ impl Emulator {
         self.audio.filter_active = (self.memory.cia_a_pra & 2) != 0;
         self.chipset.hpos = horizontal_position(self.cpu_lead);
         self.sync_readable_regs();
+        self.transmit_key();
+        self.copper_writes.clear();
         self.run_cpu_budget(observe);
+        self.sync_playfield();
+        self.render_line(self.chipset.vpos);
         let vertical_blank = self.chipset.advance_scanline();
         // Sample LACE before the Copper can change BPLCON0 on line zero.
         if vertical_blank && self.playfield.bplcon0 & 4 != 0 {
             self.chipset.long_field = !self.chipset.long_field;
         }
-        let vpos = self.chipset.vpos;
-        self.run_copper(vpos);
-        self.sync_playfield();
-        self.render_line(vpos);
         self.memory.cia.get_mut().cia_b.tick_tod();
         self.tick_drive();
-        self.transmit_key();
 
         // Floppy DMA: advance the selected drive according to the configured speed.
         if self.chipset.dmaen(crate::custom::DMA_DISK) {
@@ -59,13 +58,14 @@ impl Emulator {
     fn update_interrupt_level(&mut self) {
         self.cpu.int_level = self.chipset.cpu_level(
             0,
-            self.memory.cia.get_mut().delayed_interrupts(),
+            self.memory.cia.get_mut().delayed_interrupts() | self.blitter.delayed_interrupt(),
             u64::from(self.chipset.hpos) * 2,
         );
     }
 
     fn run_cpu_budget(&mut self, observe: &mut impl FnMut(&Self, u64)) {
         let mut cycles_used = self.cpu_lead;
+        self.run_copper(0, cycles_used);
         let mut handler = NoOpHleHandler;
         let mut vblank = self.chipset.vpos == 0;
         while cycles_used < CYCLES_PER_LINE {
@@ -87,7 +87,7 @@ impl Emulator {
             if self.cpu.is_stopped() && !self.cpu.check_interrupts() {
                 // STOP still samples interrupts. Advance to the next colour
                 // clock while unmasked sources can wake this CPU.
-                let idle = if self.cpu.int_mask == 0x0700 && !vblank {
+                let idle = if self.cpu.int_mask == 0x0700 && !vblank && !self.copper.enabled {
                     CYCLES_PER_LINE - cycles_used
                 } else {
                     2.min(CYCLES_PER_LINE - cycles_used)
@@ -97,6 +97,12 @@ impl Emulator {
                     .cia
                     .get_mut()
                     .advance(clock, clock + u64::from(idle));
+                if self.blitter.active() {
+                    self.chipset.intreq |=
+                        self.memory
+                            .advance_blitter(&mut self.blitter, &self.chipset, idle);
+                }
+                self.run_copper(cycles_used, cycles_used + idle);
                 cycles_used += idle;
                 self.chipset.hpos = horizontal_position(cycles_used);
                 continue;
@@ -107,6 +113,8 @@ impl Emulator {
             let mut bus = CpuBus::new(
                 &mut self.memory,
                 &mut self.chipset,
+                &mut self.blitter,
+                &self.copper,
                 clock,
                 self.cpu.prefetch_count == 0,
             );
@@ -122,6 +130,7 @@ impl Emulator {
                 vblank = false;
             }
             self.chipset.intreq |= interrupts;
+            self.run_copper(cycles_used, cycles_used + elapsed);
             cycles_used += elapsed;
             // Update HPOS based on cycles consumed (2 CPU cycles = 1 color clock)
             self.chipset.hpos = horizontal_position(cycles_used);
@@ -160,14 +169,22 @@ impl Emulator {
         }
     }
 
-    fn run_copper(&mut self, vpos: u16) {
+    fn run_copper(&mut self, from: u32, to: u32) {
         // A Copper MOVE takes effect at its beam position. Keep the colour
         // changes for the pixel loop, including the bank selected at the MOVE.
-        self.copper_writes.clear();
         if self.copper.enabled {
-            for h in 0..=HPOS_MAX {
+            // FS-UAE update_copper: one word every other colour clock.
+            // Leave the final strobe slot to Agnus.
+            let vpos = self.chipset.vpos;
+            for clock in (from.next_multiple_of(4)..to.min(CYCLES_PER_LINE - 2)).step_by(4) {
+                if !self.copper.enabled || self.copper.state == crate::copper::CopperExecState::Idle
+                {
+                    break;
+                }
+                let h = horizontal_position(clock);
                 let Some(CopperAction::WriteRegister { offset, value }) =
-                    self.copper.cycle(self.memory.chip_ram(), vpos, h)
+                    self.copper
+                        .dma_slot(self.memory.chip_ram(), vpos, h, self.blitter.busy)
                 else {
                     continue;
                 };
@@ -335,30 +352,42 @@ impl Emulator {
     }
 
     fn transmit_key(&mut self) {
-        // Process pending key events into CIA-A serial data register
-        if self.keyboard_delay == 0
-            && !self.memory.cia.borrow().cia_a.icr_ir
-            && let Some((keycode, pressed)) = self.key_events.peek().copied()
-        {
-            // Amiga keyboard protocol: bit 7 = 0 for press, 1 for release
-            let code = if pressed { keycode } else { keycode | 0x80 };
-            let sdr_val = translate_amiga_keycode(code);
-            {
-                let mut cia_ref = self.memory.cia.borrow_mut();
-                let cia_a = &mut cia_ref.cia_a;
-                cia_a.sdr = sdr_val;
-                cia_a.icr_data |= 0x08; // Set Serial Port interrupt bit (ICR_SP)
-                cia_a.rethink_irq();
+        // FS-UAE CIA_hsync_posthandler uses a continuous line counter,
+        // including line zero at power-on, independently of field length.
+        if !(self.total_cycles / u64::from(CYCLES_PER_LINE)).is_multiple_of(16) {
+            return;
+        }
+        let cia = self.memory.cia.get_mut();
+        if cia.keyboard_retry != 0 {
+            return;
+        }
+        let byte = match cia.keyboard_startup {
+            0 => 0, // resync
+            1 => translate_amiga_keycode(0xfd),
+            2 => translate_amiga_keycode(0xfe),
+            _ => {
+                let Some((code, pressed)) = self.key_events.pop() else {
+                    return;
+                };
+                translate_amiga_keycode(if pressed { code } else { code | 0x80 })
             }
-            self.key_events.pop();
-            self.keyboard_delay = 3; // Enforce a 3-frame delay between key events
+        };
+        cia.keyboard_startup = (cia.keyboard_startup + 1).min(3);
+        // The instruction spanning HSYNC already advanced the other CIA
+        // sources through the overrun. Age only a newly raised serial edge.
+        let pending = cia.cia_a.irq_delay != 0;
+        cia.send_keyboard_byte(byte);
+        if !pending
+            && cia.cia_a.irq_delay != 0
+            && cia
+                .cia_a
+                .advance_irq(u8::try_from(self.cpu_lead).unwrap_or(u8::MAX))
+        {
+            self.chipset.intreq |= custom::INT_PORTS;
         }
     }
 
     fn begin_vertical_blank(&mut self) {
-        if self.keyboard_delay > 0 {
-            self.keyboard_delay -= 1;
-        }
         self.copper.restart_vertical_blank();
         self.frame_ready = true;
         // Reset sprites for new frame — they re-fetch pos/ctl from DMA

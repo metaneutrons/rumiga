@@ -257,7 +257,10 @@ mod register_dispatch_golden_vectors {
         let mut emu = make_emulator();
         // 1 row × 1 word = minimal blit
         emu.dispatch_register_write(custom::BLTSIZE, (1 << 6) | 1);
-        // The blit completes inside the write that starts it, so no sync is needed.
+        assert!(emu.blitter.busy);
+        assert!(!emu.blitter.done);
+        emu.dispatch_register_write(custom::DMACON, 0x8240);
+        emu.run_scanline();
         assert!(emu.blitter.done);
         assert!(!emu.blitter.busy);
     }
@@ -277,5 +280,67 @@ mod register_dispatch_golden_vectors {
         emu.dispatch_register_write(custom::DSKLEN, dsklen_value);
         // Second write: DMA now in read mode
         assert_eq!(emu.floppy.dsk_length, 0x0100);
+    }
+}
+
+// FS-UAE 3.2.35 blitter.cpp decide_blitter and custom.cpp DMACON.
+// BLTSIZE arms the operation even with DMA disabled.
+#[test]
+fn blitter_waits_for_both_dma_enables_and_preserves_a_pending_copy() {
+    let mut emu = make_emulator();
+    emu.memory.chip_ram_mut()[0x1000..0x1002].copy_from_slice(&[0xaa, 0x55]);
+    emu.dispatch_register_write(custom::BLTCON0, 0x09f0);
+    emu.dispatch_register_write(custom::BLTAPTL, 0x1000);
+    emu.dispatch_register_write(custom::BLTDPTL, 0x2000);
+    emu.dispatch_register_write(custom::BLTSIZE, 0x41);
+    for mask in [0x8040, 0x0040, 0x8200] {
+        emu.dispatch_register_write(custom::DMACON, mask);
+        emu.run_scanline();
+        assert_eq!(emu.chipset.intreq & custom::INT_BLIT, 0);
+        assert_eq!(emu.blitter.bltapt, 0x1000);
+        assert_eq!(&emu.memory.chip_ram()[0x2000..0x2002], &[0, 0]);
+        assert_ne!(emu.memory.read_custom_reg(custom::DMACONR) & 0x4000, 0);
+    }
+    let mut emu = Emulator::restore(emu.suspend().snapshot()).unwrap();
+    emu.dispatch_register_write(custom::DMACON, 0x8040);
+    emu.run_scanline();
+    assert_eq!(&emu.memory.chip_ram()[0x2000..0x2002], &[0xaa, 0x55]);
+    assert_ne!(emu.chipset.intreq & custom::INT_BLIT, 0);
+    assert_eq!(emu.memory.read_custom_reg(custom::DMACONR) & 0x4000, 0);
+    emu.dispatch_register_write(custom::INTREQ, custom::INT_BLIT);
+    emu.run_scanline();
+    assert_eq!(emu.chipset.intreq & custom::INT_BLIT, 0);
+}
+
+// FS-UAE 3.2.35 custom.cpp COP_wait and COP_skip1. Bit 15 of IR2
+// disables the blitter-finished condition for both instructions.
+#[test]
+fn copper_wait_and_skip_observe_the_blitter_finished_mask() {
+    for (mask, writes) in [
+        (0x7ffe, false),
+        (0xfffe, true),
+        (0x7fff, true),
+        (0xffff, false),
+    ] {
+        let mut emu = make_emulator();
+        for (pair, word) in emu.memory.chip_ram_mut()[0x1000..]
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .zip([1u16, mask, custom::COLOR00, 0x123, 0xffff, 0xfffe])
+        {
+            pair.copy_from_slice(&word.to_be_bytes());
+        }
+        emu.dispatch_register_write(custom::COP1LCL, 0x1000);
+        emu.dispatch_register_write(custom::COPJMP1, 0);
+        emu.dispatch_register_write(custom::BLTSIZE, 0x41);
+        emu.dispatch_register_write(custom::DMACON, 0x8280);
+        emu.run_scanline();
+        assert_eq!(emu.chipset.color[0] == 0x123, writes);
+        if mask == 0x7ffe {
+            emu.dispatch_register_write(custom::DMACON, 0x8040);
+            emu.run_scanline();
+            assert_eq!(emu.chipset.color[0], 0x123);
+        }
     }
 }

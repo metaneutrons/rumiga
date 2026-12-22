@@ -58,8 +58,8 @@ Clocks are relative to the first dispatch. The tool reports the first
 difference per field and stops aligning instructions once the PCs diverge.
 
 `--check` pins the reference trace by SHA-256 and rejects shorter matching
-prefixes for PC (1,282,831), CPU registers and opcodes (1,268,863),
-relative clocks (1,282,630), VPOS (1,282,655) and INTREQ (1,268,794).
+prefixes for PC, relative clocks, VPOS and INTREQ (1,283,154 each),
+active Copper PC (1,281,060) and CPU registers and opcodes (1,268,863).
 The CPU check covers PC, D0–D7, A0–A7, opcode
 and SR. At reset Rumiga has no queued opcode and its Z flag differs for two
 dispatches. Only these initial opcode and SR samples are excluded from the
@@ -70,7 +70,8 @@ from the same ROM.
 Field samples compare duration, DMA control, interrupt registers, Copper
 list addresses and active Copper PC. FS-UAE samples its frame callback,
 which may interrupt an instruction. Rumiga samples after the line wraps
-and the Copper restarts, before the next VERTB request. These observations can expose
+and arms the Copper restart, before the first fetch or VERTB request.
+These observations can expose
 drift but cannot establish cycle accuracy or identify an IRQ fault alone.
 
 ### Reference choices
@@ -93,20 +94,34 @@ drift but cannot establish cycle accuracy or identify an IRQ fault alone.
   In the STOP fixture the first handler instruction starts 418 clocks after
   the first dispatch. The fixture supplies the level-2 vector number at
   `$FFFFF5` for FS-UAE's interrupt acknowledge cycle.
-- The first INTREQ difference follows a `BLTSIZE` write with blitter DMA
-  disabled. Rumiga sets BLIT immediately. FS-UAE sets it two dispatches
-  later, after DMA is enabled. The 68000 `JSR` test puts the stack in chip
+- FS-UAE `src/blitter.cpp` (`decide_blitter`, `blit_cycle_diagram`,
+  `blitter_interrupt`) and `src/custom.cpp` (`dma_cycle`) distinguish
+  arming BLTSIZE from enabling DMA. The first boot BLIT request appears
+  at dispatch 1,268,796. In the synthetic ROM the first three requests
+  appear at clocks 96, 200 and 288. A separate DMACONR probe returns
+  at clock 142 after waiting three slots for an A-to-D transfer.
+- FS-UAE `src/custom.cpp` (`update_copper`, `COP_start_delay`,
+  `COP_strobe_delay1/2`) fetches one word per four CPU clocks.
+  The fourth MOVE of the synthetic list raises COPER at clock 268.
+  A contending CPU read takes 18 clocks. The first remaining Copper PC
+  difference in the boot trace is `$23B8` vs `$23BA` at dispatch 1,281,060.
+- The 68000 `JSR` test puts the stack in chip
   RAM. Moving the first target fetch ahead of the stack writes avoids a
   false refresh stall. Both UAE sources agree on this order.
 - With no genlock source, FS-UAE `BPLCON0` and `issyncstopped` hold
   the beam readback while ERSY is set. The Kickstart trace captures
   line 5 at horizontal position 79. Both machines read `$0553` from
   `VHPOSR` at dispatch 1,272,482 while the internal raster continues.
-- Both machines enter the first VBlank handler at dispatch 1,282,630.
-  FS-UAE is two CPU clocks later. At dispatch 1,282,809 FS-UAE has
-  PORTS pending (`$0048` vs `$0040` in INTREQ). After INTENA is restored,
-  FS-UAE takes level 2 at `$FC0CE2` while Rumiga continues at `$FE4FBA`
-  (dispatch 1,282,831). The source of the missing request remains open.
+- FS-UAE `src/cia.cpp` (`check_keyboard`, `keyreq`, `WriteCIAA`)
+  sends resync, power-up start and end as serial bytes 0, 4 and 2.
+  Unmasking SP with a pending byte sets PORTS at dispatch 1,282,809.
+  Both machines take level 2 at 1,282,831. On the next byte both
+  have PORTS pending at 1,283,153. FS-UAE has IPL pin 2 and a stale
+  sample through the untaken `BEQ.S` (`$6714`). Rumiga enters the handler
+  at 1,283,154, one instruction earlier. The FS-UAE generated
+  `cpuemu_13.cpp` (`op_6701_13`) omits the poll on that path. WinUAE
+  `op_6701_14_ff` calls `ipl_fetch_next` there. Keep polling pending
+  independent hardware evidence.
 - At dispatch 1,268,863 the Z flag differs after a read-modify-write on
   CIA-B CRB (`$BFDF00`). The reference implementations disagree on reset.
   FS-UAE `CIA_reset` sets both timer control registers on each CIA to `$04`.

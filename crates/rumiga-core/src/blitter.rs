@@ -5,7 +5,7 @@
 //!
 //! The blitter performs bulk memory operations (copy, fill, line draw) using
 //! up to four DMA channels (A, B, C, D) and a configurable minterm logic
-//! function. This implementation executes blits immediately (non-cycle-accurate).
+//! function. The machine advances area words or line pixels on the DMA clock.
 
 #[cfg(test)]
 use alloc::vec;
@@ -67,12 +67,38 @@ crate::state::device_state! {
         pub bltcdat: u16,
         /// Previous raw B word for the blitter shift pipeline.
         bltbold: u16,
+        row: u32,
+        column: u32,
+        a_previous: u16,
+        pending_d: Option<(u32, u16)>,
+        fill_carry: bool,
+        line_dot: bool,
+        word_clocks: u8,
+        irq_delay: u8,
+        zero: bool,
         /// Held/shifted B value used when channel B DMA is disabled.
         bltbhold: u16,
         /// Blitter busy flag.
         pub busy: bool,
         /// Blit complete flag (for interrupt generation).
         pub done: bool,
+    }
+}
+
+impl BlitterSnapshot {
+    pub(crate) fn valid_state(&self) -> bool {
+        self.irq_delay <= 4 + crate::cia::PAULA_DELAY
+            && self.word_clocks <= 12
+            && self.hblitsize <= 2048
+            && self.vblitsize <= 32768
+            && if self.busy {
+                !self.done
+                    && self.word_clocks != 0
+                    && self.row < self.vblitsize
+                    && self.column < self.hblitsize
+            } else {
+                self.word_clocks == 0 && self.pending_d.is_none()
+            }
     }
 }
 
@@ -106,9 +132,62 @@ impl BlitterState {
             bltbdat: 0,
             bltcdat: 0,
             bltbold: 0,
+            row: 0,
+            column: 0,
+            a_previous: 0,
+            pending_d: None,
+            fill_carry: false,
+            line_dot: false,
+            word_clocks: 0,
+            irq_delay: 0,
+            zero: false,
             bltbhold: 0,
             busy: false,
             done: false,
+        }
+    }
+
+    pub(crate) fn write_digest(&self, digest: &mut crate::digest::StateDigest) {
+        digest.write_u16_slice(&[
+            self.bltcon0,
+            self.bltcon1,
+            self.bltafwm,
+            self.bltalwm,
+            self.bltadat,
+            self.bltbdat,
+            self.bltcdat,
+            self.bltbold,
+            self.bltbhold,
+            self.a_previous,
+        ]);
+        for modulo in [self.bltamod, self.bltbmod, self.bltcmod, self.bltdmod] {
+            digest.write_bytes(&modulo.to_be_bytes());
+        }
+        for word in [
+            self.bltapt,
+            self.bltbpt,
+            self.bltcpt,
+            self.bltdpt,
+            self.vblitsize,
+            self.hblitsize,
+            self.row,
+            self.column,
+        ] {
+            digest.write_u32(word);
+        }
+        digest.write_bytes(&[
+            self.word_clocks,
+            self.irq_delay,
+            u8::from(self.busy),
+            u8::from(self.done),
+            u8::from(self.zero),
+            u8::from(self.fill_carry),
+            u8::from(self.line_dot),
+            u8::from(self.pending_d.is_some()),
+        ]);
+        if let Some((addr, value)) = self.pending_d {
+            digest.write_u32(addr);
+            digest.write_u16(value);
         }
     }
 
@@ -124,6 +203,14 @@ impl BlitterState {
             self.decode_legacy_size();
         }
         self.bltbold = 0;
+        self.row = 0;
+        self.column = 0;
+        self.a_previous = 0;
+        self.pending_d = None;
+        self.fill_carry = self.bltcon1 & 4 != 0;
+        self.line_dot = false;
+        self.zero = true;
+        self.word_clocks = self.word_cost();
         self.busy = true;
         self.done = false;
     }
@@ -175,18 +262,127 @@ impl BlitterState {
         self.bltbold = value;
     }
 
-    /// Execute the full blit operation immediately.
-    ///
-    /// Reads/writes chip RAM according to the configured channels, shifts,
-    /// masks, and minterm function. Non-cycle-accurate: completes in one call.
-    pub fn execute_blit(&mut self, chip_ram: &mut [u8]) {
+    // FS-UAE 3.2.35 blitter.cpp blit_cycle_diagram. B requires a
+    // separate slot, as do C and D together. Fill can add an idle slot.
+    fn word_cost(&self) -> u8 {
         if self.bltcon1 & 1 != 0 {
-            self.execute_line(chip_ram);
-        } else {
-            self.execute_area(chip_ram);
+            return 8;
         }
-        self.busy = false;
-        self.done = true;
+        let b = self.bltcon0 & USE_B != 0;
+        let c = self.bltcon0 & USE_C != 0;
+        let d = self.bltcon0 & USE_D != 0;
+        2 * (2 + u8::from(b) + u8::from(d && (c || self.bltcon1 & 0x18 != 0)))
+    }
+
+    pub(crate) fn arm_dma(&mut self, enabled: bool) {
+        // The size write pays two startup slots. An already armed blit
+        // can use the first slot after DMACON enables the channel.
+        if enabled {
+            self.word_clocks += 4;
+        }
+    }
+
+    // Match the A, B, C and pipelined D positions of blit_cycle_diagram.
+    // The initial D slot and any trailing fill slot are idle.
+    pub(crate) fn wants_bus(&self) -> bool {
+        let cost = self.word_cost();
+        if !self.busy || self.word_clocks > cost {
+            return false;
+        }
+        let slot = (cost - self.word_clocks) / 2;
+        if self.bltcon1 & 1 != 0 {
+            return slot % 2 == 1 && self.bltcon0 & USE_C != 0;
+        }
+        let b = self.bltcon0 & USE_B != 0;
+        let c = self.bltcon0 & USE_C != 0;
+        if slot == 0 {
+            self.bltcon0 & USE_A != 0
+        } else if b && slot == 1 || c && slot == 1 + u8::from(b) {
+            true
+        } else {
+            self.pending_d.is_some() && slot == 1 + u8::from(b) + u8::from(c)
+        }
+    }
+
+    pub(crate) fn defer_slot(&mut self) {
+        self.word_clocks += 2;
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.busy || self.irq_delay != 0
+    }
+
+    pub(crate) fn status(&self, control: u16) -> u16 {
+        (control & 0x07ff) | (u16::from(self.busy) << 14) | (u16::from(self.zero) << 13)
+    }
+
+    pub(crate) fn delayed_interrupt(&self) -> u16 {
+        if (1..=crate::cia::PAULA_DELAY).contains(&self.irq_delay) {
+            crate::custom::INT_BLIT
+        } else {
+            0
+        }
+    }
+
+    fn advance_irq(&mut self, clocks: u32) -> u16 {
+        let before = self.irq_delay;
+        self.irq_delay = before.saturating_sub(u8::try_from(clocks).unwrap_or(u8::MAX));
+        if before > crate::cia::PAULA_DELAY && self.irq_delay <= crate::cia::PAULA_DELAY {
+            crate::custom::INT_BLIT
+        } else {
+            0
+        }
+    }
+
+    /// Advance the active transfer. An interrupt already in flight is
+    /// independent of the current DMA enable bits.
+    pub(crate) fn advance(&mut self, ram: &mut [u8], enabled: bool, mut clocks: u32) -> u16 {
+        let mut requests = self.advance_irq(clocks);
+        if !enabled {
+            return requests;
+        }
+        while self.busy && clocks >= u32::from(self.word_clocks) {
+            clocks -= u32::from(self.word_clocks);
+            self.step_word(ram);
+            if self.done {
+                self.irq_delay = 4 + crate::cia::PAULA_DELAY;
+                requests |= self.advance_irq(clocks);
+                break;
+            }
+            self.word_clocks = self.word_cost();
+        }
+        if self.busy {
+            self.word_clocks -= u8::try_from(clocks).expect("partial word");
+        }
+        requests
+    }
+
+    /// Run an armed standalone device to completion without a machine clock.
+    pub fn execute_blit(&mut self, chip_ram: &mut [u8]) {
+        while self.busy {
+            self.step_word(chip_ram);
+        }
+    }
+
+    fn step_word(&mut self, chip_ram: &mut [u8]) {
+        if self.bltcon1 & 1 != 0 {
+            self.line_pixel(chip_ram);
+            self.row += 1;
+        } else {
+            self.area_word(chip_ram);
+        }
+        if self.row >= self.vblitsize {
+            self.flush_destination(chip_ram);
+            self.busy = false;
+            self.done = true;
+            self.word_clocks = 0;
+        }
+    }
+
+    fn flush_destination(&mut self, ram: &mut [u8]) {
+        if let Some((addr, value)) = self.pending_d.take() {
+            write_word(ram, addr, value);
+        }
     }
 
     /// Execute a line-draw blit (BLTCON1 bit 0 = LINE).
@@ -198,7 +394,7 @@ impl BlitterState {
         clippy::cast_possible_truncation,
         clippy::similar_names
     )]
-    fn execute_line(&mut self, chip_ram: &mut [u8]) {
+    fn line_pixel(&mut self, chip_ram: &mut [u8]) {
         let vblitsize = self.vblitsize;
         let hblitsize = self.hblitsize;
         if vblitsize == 0 || hblitsize < 2 {
@@ -206,95 +402,93 @@ impl BlitterState {
         }
         let single = (self.bltcon1 & 0x02) != 0;
         let minterm = (self.bltcon0 & 0xFF) as u8;
-        let mut blitonedot: bool = false;
 
-        for pixel in 0..vblitsize {
-            let draw_pixel = !single || !blitonedot;
-            blitonedot = true;
-            let current_addr = self.bltcpt;
-            let negative = (self.bltcon1 & 0x40) != 0;
+        let draw_pixel = !single || !self.line_dot;
+        self.line_dot = true;
+        let current_addr = self.bltcpt;
+        let negative = (self.bltcon1 & 0x40) != 0;
 
-            if self.bltcon0 & USE_A != 0 {
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                {
-                    let apt = self.bltapt as i16;
-                    let new_apt = if negative {
-                        apt.wrapping_add(self.bltbmod)
-                    } else {
-                        apt.wrapping_add(self.bltamod)
-                    };
-                    self.bltapt = u32::from(new_apt as u16);
-                }
-            }
-
-            // In line mode the D channel enable bit is ignored; C must be enabled.
-            if draw_pixel && (self.bltcon0 & USE_C) != 0 {
-                let ashift = (self.bltcon0 >> 12) & 0xF;
-                let a = (self.bltadat & self.bltafwm) >> ashift;
-                let bshift = (self.bltcon1 >> 12) & 0xF;
-                let blineb =
-                    (self.bltbdat >> bshift) | (self.bltbdat << (16u16.wrapping_sub(bshift) & 15));
-                let b: u16 = if blineb & 1 != 0 { 0xFFFF } else { 0 };
-                let c = if self.bltcon0 & USE_C != 0 {
-                    read_word(chip_ram, current_addr)
+        if self.bltcon0 & USE_A != 0 {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            {
+                let apt = self.bltapt as i16;
+                let new_apt = if negative {
+                    apt.wrapping_add(self.bltbmod)
                 } else {
-                    self.bltcdat
+                    apt.wrapping_add(self.bltamod)
                 };
-                let result = apply_minterm(a, b, c, minterm);
-                let dest_addr = if pixel == 0 {
-                    self.bltdpt
-                } else {
-                    current_addr
-                };
-                write_word(chip_ram, dest_addr, result);
+                self.bltapt = u32::from(new_apt as u16);
             }
+        }
 
-            let sud = (self.bltcon1 & 0x10) != 0;
-            let sul = (self.bltcon1 & 0x08) != 0;
-            let aul = (self.bltcon1 & 0x04) != 0;
-
-            if !negative {
-                if sud {
-                    if sul {
-                        self.line_decy();
-                    } else {
-                        self.line_incy();
-                    }
-                    blitonedot = false;
-                } else if sul {
-                    self.line_decx();
-                } else {
-                    self.line_incx();
-                }
-            }
-
-            if sud {
-                if aul {
-                    self.line_decx();
-                } else {
-                    self.line_incx();
-                }
+        // In line mode the D channel enable bit is ignored; C must be enabled.
+        if draw_pixel && (self.bltcon0 & USE_C) != 0 {
+            let ashift = (self.bltcon0 >> 12) & 0xF;
+            let a = (self.bltadat & self.bltafwm) >> ashift;
+            let bshift = (self.bltcon1 >> 12) & 0xF;
+            let blineb =
+                (self.bltbdat >> bshift) | (self.bltbdat << (16u16.wrapping_sub(bshift) & 15));
+            let b: u16 = if blineb & 1 != 0 { 0xFFFF } else { 0 };
+            let c = if self.bltcon0 & USE_C != 0 {
+                read_word(chip_ram, current_addr)
             } else {
-                if aul {
+                self.bltcdat
+            };
+            let result = apply_minterm(a, b, c, minterm);
+            let dest_addr = if self.row == 0 {
+                self.bltdpt
+            } else {
+                current_addr
+            };
+            self.zero &= result == 0;
+            write_word(chip_ram, dest_addr, result);
+        }
+
+        let sud = (self.bltcon1 & 0x10) != 0;
+        let sul = (self.bltcon1 & 0x08) != 0;
+        let aul = (self.bltcon1 & 0x04) != 0;
+
+        if !negative {
+            if sud {
+                if sul {
                     self.line_decy();
                 } else {
                     self.line_incy();
                 }
-                blitonedot = false;
-            }
-
-            if (self.bltapt & 0x8000) != 0 {
-                self.bltcon1 |= 0x40;
+                self.line_dot = false;
+            } else if sul {
+                self.line_decx();
             } else {
-                self.bltcon1 &= !0x40;
+                self.line_incx();
             }
-
-            let mut bs = (self.bltcon1 >> 12) & 0xF;
-            bs = bs.wrapping_sub(1) & 15;
-            self.bltcon1 = (self.bltcon1 & 0x0FFF) | (bs << 12);
-
-            self.bltdpt = self.bltcpt;
         }
+
+        if sud {
+            if aul {
+                self.line_decx();
+            } else {
+                self.line_incx();
+            }
+        } else {
+            if aul {
+                self.line_decy();
+            } else {
+                self.line_incy();
+            }
+            self.line_dot = false;
+        }
+
+        if (self.bltapt & 0x8000) != 0 {
+            self.bltcon1 |= 0x40;
+        } else {
+            self.bltcon1 &= !0x40;
+        }
+
+        let mut bs = (self.bltcon1 >> 12) & 0xF;
+        bs = bs.wrapping_sub(1) & 15;
+        self.bltcon1 = (self.bltcon1 & 0x0FFF) | (bs << 12);
+
+        self.bltdpt = self.bltcpt;
     }
 
     fn line_incx(&mut self) {
@@ -323,66 +517,34 @@ impl BlitterState {
         self.bltcpt = sub_modulo(self.bltcpt, self.bltcmod);
     }
 
-    /// Execute an area (copy/fill) blit.
-    fn execute_area(&mut self, chip_ram: &mut [u8]) {
-        if self.vblitsize == 0 || self.hblitsize == 0 {
-            return;
+    fn area_word(&mut self, chip_ram: &mut [u8]) {
+        let desc = self.bltcon1 & 2 != 0;
+        let a = self.masked_a(chip_ram, self.column);
+        let shifted = shift_dma_word(a, &mut self.a_previous, self.bltcon0 >> 12, desc);
+        if self.bltcon0 & USE_B != 0 {
+            self.bltbdat = read_word(chip_ram, self.bltbpt);
+            self.bltbhold =
+                shift_dma_word(self.bltbdat, &mut self.bltbold, self.bltcon1 >> 12, desc);
         }
-        // Specialize the common plain copy without maintaining a second DMA pipeline.
-        if self.bltcon1 & 0x18 == 0 {
-            self.area_words::<false>(chip_ram);
-        } else {
-            self.area_words::<true>(chip_ram);
+        let c = self.area_c(chip_ram, desc);
+        // This word's source reads precede the previous destination write.
+        self.flush_destination(chip_ram);
+        let mut result = apply_minterm(shifted, self.bltbhold, c, self.bltcon0.to_le_bytes()[0]);
+        if self.bltcon1 & 0x18 != 0 {
+            result = fill_word(result, self.bltcon1 & 8 != 0, &mut self.fill_carry);
         }
-    }
-
-    fn area_words<const FILL: bool>(&mut self, chip_ram: &mut [u8]) {
-        let height = self.vblitsize;
-        let width = self.hblitsize;
-        let ash = (self.bltcon0 >> 12) & 0xF;
-        let bsh = (self.bltcon1 >> 12) & 0xF;
-        let minterm = (self.bltcon0 & 0xFF) as u8;
-        let desc = (self.bltcon1 & 0x02) != 0; // Descending mode
-        let ife = (self.bltcon1 & 0x08) != 0; // Inclusive fill enable
-        let fci = (self.bltcon1 & 0x04) != 0; // Fill carry in
-        let step: u32 = if desc { 0u32.wrapping_sub(2) } else { 2 };
-        let mut a_prev: u16 = 0;
-        let mut b_prev: u16 = 0;
-        let mut b_hold = self.bltbhold;
-        let mut pending_d: Option<(u32, u16)> = None;
-
-        for _row in 0..height {
-            let mut fill_state = fci;
-            for col in 0..width {
-                let a = self.masked_a(chip_ram, col);
-                let a_shifted = shift_dma_word(a, &mut a_prev, ash, desc);
-                if self.bltcon0 & USE_B != 0 {
-                    let b_raw = read_word(chip_ram, self.bltbpt);
-                    self.bltbdat = b_raw;
-                    b_hold = shift_dma_word(b_raw, &mut b_prev, bsh, desc);
-                    self.bltbold = b_raw;
-                }
-                let c = self.area_c(chip_ram, desc);
-                // The previous destination write follows this word's source reads.
-                if let Some((addr, value)) = pending_d.take() {
-                    write_word(chip_ram, addr, value);
-                }
-
-                let mut result = apply_minterm(a_shifted, b_hold, c, minterm);
-                if FILL {
-                    result = fill_word(result, ife, &mut fill_state);
-                }
-                if self.bltcon0 & USE_D != 0 {
-                    pending_d = Some((self.bltdpt, result));
-                }
-                self.step_channels(step);
-            }
+        self.zero &= result == 0;
+        if self.bltcon0 & USE_D != 0 {
+            self.pending_d = Some((self.bltdpt, result));
+        }
+        self.step_channels(if desc { 2_u32.wrapping_neg() } else { 2 });
+        self.column += 1;
+        if self.column >= self.hblitsize {
             self.apply_row_modulos(desc);
+            self.column = 0;
+            self.row += 1;
+            self.fill_carry = self.bltcon1 & 4 != 0;
         }
-        if let Some((addr, value)) = pending_d {
-            write_word(chip_ram, addr, value);
-        }
-        self.bltbhold = b_hold;
     }
 
     fn masked_a(&mut self, chip_ram: &[u8], col: u32) -> u16 {

@@ -164,9 +164,13 @@ fn scanline_modulos_alternate_only_across_enabled_planes() {
             ],
             &[],
         );
+        // DIWSTRT opens at line 44. Lines 0..43 cannot alter the pointers.
         for _ in 0..44 {
             emu.run_scanline();
         }
+        assert_eq!(emu.chipset.vpos, 44);
+        assert_eq!(emu.playfield.bplpt, [0; 8]);
+        emu.run_scanline();
         emu.playfield.bplpt
     };
     let mut expected = pointers(0, 0);

@@ -225,6 +225,9 @@ struct CiaStateV1 {
 #[serde(remote = "CiaPair")]
 struct CiaPairV1 {
     bus_phase: u8,
+    keyboard_startup: u8,
+    keyboard_retry: u8,
+    keyboard_byte: u8,
     #[serde(with = "CiaStateV1")]
     cia_a: CiaState,
     #[serde(with = "CiaStateV1")]

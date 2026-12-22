@@ -5,8 +5,26 @@
 //! Host inspection, DMA and direct memory access never incur CPU stalls.
 
 use super::{AmigaMemory, CIA_B_BASE, CIA_END};
+use crate::blitter::BlitterState;
 use crate::{chipset::CustomChipState, cia::E_CLOCK, custom, events::LINE_CLOCKS};
 use m68k::{AddressBus, CpuType};
+
+impl AmigaMemory {
+    pub(crate) fn advance_blitter(
+        &mut self,
+        blitter: &mut BlitterState,
+        chipset: &CustomChipState,
+        clocks: u32,
+    ) -> u16 {
+        let requests = blitter.advance(
+            &mut self.chip_ram,
+            chipset.dmaen(custom::DMA_BLITTER),
+            clocks,
+        );
+        self.custom_regs[usize::from(custom::DMACONR / 2)] = blitter.status(chipset.dmacon);
+        requests
+    }
+}
 
 // The first dispatch already has two words in the 68000 prefetch queue
 // in FS-UAE. Rumiga refills it lazily on the first step.
@@ -16,6 +34,8 @@ const TRANSFER: u32 = 4;
 pub struct CpuBus<'a> {
     memory: &'a mut AmigaMemory,
     chipset: &'a mut CustomChipState,
+    blitter: &'a mut BlitterState,
+    copper: &'a crate::copper::CopperState,
     start: u64,
     advanced: u64,
     access: u64,
@@ -30,6 +50,8 @@ impl<'a> CpuBus<'a> {
     pub(crate) fn new(
         memory: &'a mut AmigaMemory,
         chipset: &'a mut CustomChipState,
+        blitter: &'a mut BlitterState,
+        copper: &'a crate::copper::CopperState,
         start: u64,
         empty_queue: bool,
     ) -> Self {
@@ -37,6 +59,8 @@ impl<'a> CpuBus<'a> {
         Self {
             memory,
             chipset,
+            blitter,
+            copper,
             start,
             advanced: start,
             access: if empty_queue {
@@ -60,6 +84,12 @@ impl<'a> CpuBus<'a> {
             {
                 self.requests |= custom::INT_VERTB;
             }
+            if self.blitter.active() {
+                let elapsed = u32::try_from(time - self.advanced).expect("one instruction");
+                self.requests |= self
+                    .memory
+                    .advance_blitter(self.blitter, self.chipset, elapsed);
+            }
             self.requests |= self.memory.cia.get_mut().advance(self.advanced, time);
             self.advanced = time;
         }
@@ -76,7 +106,7 @@ impl<'a> CpuBus<'a> {
         let line_clock = self.line_clock(self.access);
         self.ipl = Some(self.chipset.cpu_level(
             self.requests,
-            self.memory.cia.get_mut().delayed_interrupts(),
+            self.memory.cia.get_mut().delayed_interrupts() | self.blitter.delayed_interrupt(),
             line_clock,
         ));
     }
@@ -102,18 +132,56 @@ impl<'a> CpuBus<'a> {
                     .reschedule(AmigaMemory::cia_register(addr), data_clock);
             }
         } else if begin >= self.start && self.memory.on_chip_bus(addr, write) {
-            // FS-UAE custom.cpp: hsync reserves the strobe at maxhpos-1
-            // and three refresh slots two colour clocks apart. Each
-            // occupied slot delays the start of a transfer by one.
-            let hpos = ((begin - RESET_FETCH_CLOCKS) / 2) % u64::from(LINE_CLOCKS);
-            if hpos == u64::from(crate::chipset::HPOS_MAX) || matches!(hpos, 1 | 3 | 5) {
-                self.waits += 2;
-                self.access += 2;
+            let wait = self.chip_wait(begin);
+            self.waits += wait;
+            self.access += u64::from(wait);
+            if self.blitter.active() {
+                self.advance_to(self.access - 2);
             }
             if !write && addr >= super::SLOW_RAM_BASE {
                 self.sample_register(addr);
             }
         }
+    }
+
+    // FS-UAE custom.cpp dma_cycle. Refresh and Copper have priority.
+    // With BLITPRI clear the CPU wins after three contested slots.
+    fn chip_wait(&mut self, begin: u64) -> u32 {
+        let mut wait = 0;
+        let dma = self.blitter.busy && self.chipset.dmaen(custom::DMA_BLITTER);
+        loop {
+            let time = begin + u64::from(wait);
+            let h = ((time - RESET_FETCH_CLOCKS) / 2) % u64::from(LINE_CLOCKS);
+            let reserved = h == u64::from(crate::chipset::HPOS_MAX)
+                || matches!(h, 1 | 3 | 5)
+                || (self.copper.enabled
+                    && self.copper.occupies_slot(
+                        self.memory.chip_ram(),
+                        self.chipset.vpos,
+                        self.chipset.hpos,
+                        u16::try_from(h).expect("horizontal position"),
+                        self.blitter.busy,
+                    ));
+            if dma {
+                self.advance_to(time);
+            }
+            if dma && self.blitter.wants_bus() {
+                let yield_cpu = wait >= 6 && self.chipset.dmacon & custom::DMA_BLITPRI == 0;
+                // Arbitration here only covers the current line. The line
+                // scheduler owns the next DMA configuration and Copper list.
+                let boundary = self.line_clock(time) >= u64::from(LINE_CLOCKS) * 2;
+                if reserved || yield_cpu || boundary {
+                    self.blitter.defer_slot();
+                    if !reserved {
+                        break;
+                    }
+                }
+            } else if !reserved {
+                break;
+            }
+            wait += 2;
+        }
+        wait
     }
 
     fn sample_register(&mut self, addr: u32) {

@@ -292,3 +292,180 @@ fn first_instruction_can_observe_or_acknowledge_vertb_after_its_edge() {
     clear.run_scanline();
     assert_eq!(clear.chipset.intreq & custom::INT_VERTB, 0);
 }
+
+// FS-UAE 3.2.35 cia.cpp: check_keyboard, WriteCIAA and CIA_vsync_prehandler.
+// The power-up byte is already pending when the guest unmasks SP.
+#[test]
+fn keyboard_startup_waits_for_each_cra_handshake_before_sending_keys() {
+    use m68k::AddressBus;
+    let mut emu = machine(&[]);
+    emu.key_event(0x10, true);
+    emu.run_scanline();
+    assert_eq!(emu.memory.read_byte(0x00bf_ec01), 0);
+    emu.memory.write_byte(0x00bf_ed01, 0x88);
+    emu.run_scanline();
+    assert_ne!(emu.chipset.intreq & custom::INT_PORTS, 0);
+    assert_eq!(emu.memory.read_byte(0x00bf_ed01), 0x88);
+    for expected in [4, 2, 0xdf] {
+        emu.memory.write_byte(0x00bf_ee01, 0x40);
+        for _ in 0..16 {
+            emu.run_scanline();
+        }
+        assert_eq!(emu.memory.read_byte(0x00bf_ed01), 0);
+        emu = Emulator::restore(emu.suspend().snapshot()).unwrap();
+        emu.memory.write_byte(0x00bf_ee01, 0);
+        for _ in 0..16 {
+            emu.run_scanline();
+        }
+        assert_eq!(emu.memory.read_byte(0x00bf_ec01), expected);
+        assert_eq!(emu.memory.read_byte(0x00bf_ed01), 0x88);
+    }
+}
+
+#[test]
+fn unacknowledged_serial_byte_is_retried_after_64_fields() {
+    use m68k::AddressBus;
+    let mut emu = machine(&[0x4e72, 0x2700]);
+    emu.run_frame();
+    assert_eq!(emu.memory.read_byte(0x00bf_ed01), 8);
+    for _ in 1..63 {
+        emu.run_frame();
+    }
+    assert_eq!(emu.memory.read_byte(0x00bf_ed01), 0);
+    emu.run_frame();
+    assert_eq!(emu.memory.read_byte(0x00bf_ed01), 8);
+}
+
+// FS-UAE 3.2.35, uncontended ROM instruction stream. A pending A->D
+// starts on DMA enable. A new BLTSIZE pays the two startup slots.
+#[test]
+fn blitter_requests_follow_dma_start_and_channel_cost() {
+    let mut code = vec![];
+    for (offset, value, nops) in [
+        (0x40, 0x09f0, 0),
+        (0x58, 0x48, 0),
+        (0x96, 0x8240, 15),
+        (0x9c, 0x40, 0),
+        (0x58, 0x48, 14),
+        (0x9c, 0x40, 0),
+        (0x40, 0, 0),
+        (0x58, 0x41, 7),
+    ] {
+        code.extend([0x33fc, value, 0xdf, 0xf000 + offset]);
+        code.extend(vec![0x4e71; nops]);
+    }
+    let mut starts = Vec::new();
+    let mut previous = false;
+    machine(&code).run_frame_observed(|e, clock| {
+        let blit = e.chipset.intreq & custom::INT_BLIT != 0;
+        if blit && !previous {
+            starts.push(clock);
+        }
+        previous = blit;
+    });
+    assert_eq!(starts, [96, 200, 288]);
+}
+
+// FS-UAE 3.2.35 custom.cpp COP_start_delay, COP_read1 and COP_read2.
+// Each NOP takes four clocks. The fourth MOVE raises COPER at clock 268.
+#[test]
+fn copper_fetches_alternate_slots_and_signals_inside_the_scanline() {
+    let mut code = copper_program();
+    code.extend([0x4e71; 18]);
+    let mut samples = Vec::new();
+    machine(&code).run_frame_observed(|e, clock| {
+        if (236..=280).contains(&clock) {
+            samples.push((clock, e.copper.pc, e.chipset.intreq & 0x10));
+        }
+    });
+    let expected: Vec<_> = (0_u32..12)
+        .map(|i| {
+            (
+                236 + 4 * u64::from(i),
+                0x1000 + 2 * i.min(10),
+                if i >= 8 { 0x10 } else { 0 },
+            )
+        })
+        .collect();
+    assert_eq!(samples, expected);
+}
+
+fn copper_program() -> Vec<u16> {
+    let mut code = vec![0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001];
+    for (i, (reg, value)) in [
+        (0x180, 0xf00),
+        (0x182, 0xf0),
+        (0x184, 0xf),
+        (0x9c, 0x8010),
+        (0xffff, 0xfffe),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        code.extend([
+            0x23fc,
+            reg,
+            value,
+            0,
+            0x1000 + 4 * u16::try_from(i).unwrap(),
+        ]);
+    }
+    code.extend([0x33fc, 0x1000, 0xdf, 0xf082, 0x33fc, 0x8280, 0xdf, 0xf096]);
+    code
+}
+
+#[test]
+fn copper_fetch_makes_chip_ram_read_wait_one_colour_clock() {
+    let mut code = copper_program();
+    code.extend([0x3039, 0, 0x1000, 0x4e71]);
+    let mut read = None;
+    machine(&code).run_frame_observed(|e, clock| {
+        if e.cpu.dar[0] == 0x180 {
+            read.get_or_insert((clock, e.copper.pc));
+        }
+    });
+    assert_eq!(read, Some((254, 0x100a)));
+}
+
+// FS-UAE custom.cpp dma_cycle, BLIT_NASTY=4. An eight-word A->D copy
+// holds the chip bus for three slots before the CPU wins a DMACONR read.
+#[test]
+fn active_blitter_yields_the_fourth_slot_to_a_waiting_cpu() {
+    let mut code = vec![];
+    for (offset, value, read) in [
+        (0x40, 0x9f0, false),
+        (0x58, 0x48, true),
+        (0x96, 0x8040, true),
+        (0x96, 0x8200, false),
+    ] {
+        code.extend([0x33fc, value, 0xdf, 0xf000 + offset]);
+        if read {
+            code.extend([0x3039, 0xdf, 2]);
+        }
+    }
+    code.extend([0x4e71, 0x4e71, 0x3039, 0xdf, 2]);
+    code.extend([0x4e71; 9]);
+    code.extend([0x3039, 0xdf, 2]);
+    let mut seen = Vec::new();
+    let mut irq = None;
+    machine(&code).run_frame_observed(|e, t| {
+        if e.chipset.intreq & custom::INT_BLIT != 0 {
+            irq.get_or_insert(t);
+        }
+        let status = e.cpu.dar[0];
+        if seen.last().is_none_or(|&(_, v)| v != status) {
+            seen.push((t, status));
+        }
+    });
+    assert_eq!(
+        seen,
+        [
+            (0, 0),
+            (56, 0x6000),
+            (92, 0x6040),
+            (142, 0x6240),
+            (194, 0x2240)
+        ]
+    );
+    assert_eq!(irq, Some(150));
+}
