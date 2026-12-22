@@ -4,7 +4,7 @@
 //! Ordered work between two scanline boundaries.
 
 use super::{
-    DISPLAY_WIDTH, EARLY_VIDEO_SCANLINE_DUMP, Emulator, VideoScanlineSnapshot,
+    CustomBus, DISPLAY_WIDTH, EARLY_VIDEO_SCANLINE_DUMP, Emulator, VideoScanlineSnapshot,
     translate_amiga_keycode,
 };
 use crate::memory::{CpuBus, RESET_FETCH_CLOCKS};
@@ -15,6 +15,29 @@ const CYCLES_PER_LINE: u32 = crate::events::LINE_CLOCKS as u32 * 2;
 
 fn horizontal_position(clocks: u32) -> u16 {
     u16::try_from(clocks / 2).unwrap_or(HPOS_MAX).min(HPOS_MAX)
+}
+
+impl CustomBus<'_> {
+    // FS-UAE 3.2.35 hsync_handler_post schedules CIAA_tod_inc within
+    // the first CPU clock of the sync-end line. A transfer may cross
+    // that edge before the instruction retires and vpos advances.
+    pub(crate) fn advance_devices(
+        &mut self,
+        line: &mut playfield::BitplaneLine,
+        clock: u64,
+        clocks: core::ops::Range<u32>,
+    ) -> u16 {
+        let requests = self.advance_dma(line, clocks.start, clocks.end, true);
+        let cia = self.memory.cia.get_mut();
+        let sync_end = self.chipset.video_standard().vsync_end_line();
+        if let Some(lines) = sync_end.checked_sub(self.chipset.vpos)
+            && clocks.contains(&(u32::from(lines) * CYCLES_PER_LINE))
+            && self.chipset.sync_latch.is_none()
+        {
+            cia.cia_a.tick_tod();
+        }
+        requests | cia.advance(clock, clock + u64::from(clocks.end - clocks.start))
+    }
 }
 
 impl Emulator {
@@ -97,17 +120,13 @@ impl Emulator {
                 } else {
                     2.min(CYCLES_PER_LINE - cycles_used)
                 };
-                self.chipset.intreq |= self
-                    .memory
-                    .cia
-                    .get_mut()
-                    .advance(clock, clock + u64::from(idle));
-                let requests =
-                    self.split_bus()
-                        .1
-                        .advance_dma(line, cycles_used, cycles_used + idle, true);
+                let end = cycles_used + idle;
+                let requests = self
+                    .split_bus()
+                    .1
+                    .advance_devices(line, clock, cycles_used..end);
                 self.chipset.intreq |= requests;
-                cycles_used += idle;
+                cycles_used = end;
                 self.chipset.hpos = horizontal_position(cycles_used);
                 continue;
             }
@@ -355,10 +374,11 @@ impl Emulator {
             sprite.active = false;
             sprite.armed = false;
         }
-        // CIA-A TOD clocked by VSync (once per frame)
-        let cia = self.memory.cia.get_mut();
-        cia.vsync(self.total_cycles + RESET_FETCH_CLOCKS);
-        cia.cia_a.tick_tod();
+        // Bus rescheduling and keyboard retries follow the field boundary.
+        self.memory
+            .cia
+            .get_mut()
+            .vsync(self.total_cycles + RESET_FETCH_CLOCKS);
         // Reset mouse deltas at frame boundary
         self.mouse_dx = 0;
         self.mouse_dy = 0;

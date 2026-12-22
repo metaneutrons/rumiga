@@ -33,7 +33,9 @@ A masked CIA event reaches INTREQ after 15 CPU clocks and the CPU interrupt
 pins six clocks later. The timed 68000 bus samples IPL on the instruction's
 poll cycle. The CPU uses the sample at retirement and polls during STOP.
 VERTB follows line zero by one colour clock, with the same six-clock
-delay to the CPU pins. CIA-A receives keyboard power-up and key bytes
+delay to the CPU pins. The end of vertical sync clocks CIA-A TOD on line 5
+(PAL) or 6 (NTSC), including during STOP. ERSY without a sync source
+suppresses this pulse. CIA-A receives keyboard power-up and key bytes
 every 16 lines when ready. A falling CRA serial-direction bit acknowledges
 the transfer. Unacknowledged bytes repeat after 64 fields.
 

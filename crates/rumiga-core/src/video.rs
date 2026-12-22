@@ -18,6 +18,7 @@
 //! | Colour clocks per line | `MAXHPOS_PAL` / `MAXHPOS_NTSC` | 227 | 227 |
 //! | Colour clock | `CHIPSET_CLOCK_PAL` / `CHIPSET_CLOCK_NTSC` | 3 546 895 Hz | 3 579 545 Hz |
 //! | Active buffer height | `AMIGA_HEIGHT_MAX_PAL` / `AMIGA_HEIGHT_MAX_NTSC` | 576/2 = 288 | 486/2 = 243 |
+//! | End of vertical sync | `VSYNC_ENDLINE_PAL` / `VSYNC_ENDLINE_NTSC` | 5 | 6 |
 //! | First line after vertical blank | `VBLANK_ENDLINE_PAL` / `VBLANK_ENDLINE_NTSC` | 26 | 21 |
 //! | `BEAMCON0` reset value | `BEAMCON0_PAL` | `0x0020` | `0x0000` |
 //! | `VPOSR` standard bit | `csbit` in `VPOSR()` | clear | `0x1000` |
@@ -90,6 +91,14 @@ const NTSC_LAST_LINE: u16 = {
 };
 
 impl VideoStandard {
+    /// Line where the vertical sync pulse ends and clocks CIA-A TOD.
+    pub(crate) const fn vsync_end_line(self) -> u16 {
+        match self {
+            Self::Pal => 5,
+            Self::Ntsc => 6,
+        }
+    }
+
     /// Scanlines per short field, including vertical blanking.
     #[must_use]
     pub const fn scanlines(self) -> u64 {

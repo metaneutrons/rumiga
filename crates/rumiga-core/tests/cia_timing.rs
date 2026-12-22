@@ -5,13 +5,17 @@
 //! probe in scripts/fsuae on this synthetic ROM. All times are relative
 //! to the first instruction after the two reset prefetches.
 
-use rumiga_core::{custom, emulator::Emulator, memory::MemoryConfig};
+use rumiga_core::{custom, emulator::Emulator, memory::MemoryConfig, video::VideoStandard};
 
 fn machine(code: &[u16]) -> Emulator {
     boot(vec![0; 256 * 1024], code)
 }
 
-fn boot(mut rom: Vec<u8>, code: &[u16]) -> Emulator {
+fn boot(rom: Vec<u8>, code: &[u16]) -> Emulator {
+    boot_standard(rom, code, VideoStandard::Pal)
+}
+
+fn boot_standard(mut rom: Vec<u8>, code: &[u16], video_standard: VideoStandard) -> Emulator {
     let words = [4, 0, 0xfc, 8]
         .into_iter()
         .chain(code.iter().copied())
@@ -19,9 +23,64 @@ fn boot(mut rom: Vec<u8>, code: &[u16]) -> Emulator {
     for (out, word) in rom.as_chunks_mut::<2>().0.iter_mut().zip(words) {
         out.copy_from_slice(&word.to_be_bytes());
     }
-    let mut machine = Emulator::new(MemoryConfig::a500());
+    let mut machine = Emulator::new(MemoryConfig {
+        video_standard,
+        ..MemoryConfig::a500()
+    });
     machine.load_rom(&rom);
     machine
+}
+
+// FS-UAE 3.2.35 dispatch trace. Both MOVE.Bs start on line 4 and
+// retire on line 5. One extra NOP moves the data cycle past VSYNC.
+#[test]
+fn cia_a_tod_changes_between_bus_reads_straddling_pal_sync_end() {
+    for (nops, first, value) in [(2, 2276, 1), (3, 2286, 2)] {
+        let read = [0x1039, 0xbf, 0xe801]; // MOVE.B CIAA_TODLO,D0
+        let mut code = vec![0x13fc, 1, 0xbf, 0xe801]; // start TOD at 1
+        code.extend(read.repeat(74));
+        code.extend(vec![0x4e71; nops]);
+        code.extend(read.repeat(2));
+        code.extend([0x4e72, 0x2700]);
+        let mut emu = machine(&code);
+        let mut samples = Vec::new();
+        emu.run_frame_observed(|emu, clock| {
+            if clock >= 2270 {
+                samples.push((clock, emu.cpu.dar[0]));
+            }
+        });
+        assert_eq!(samples, [(first, value), (first + 30, 2)]);
+        assert_eq!(emu.memory.cia.borrow().cia_a.tod[0], 2);
+    }
+}
+
+// Source: FS-UAE custom.cpp hsync_handler_post and include/custom.h.
+#[test]
+fn stopped_cpu_clocks_tod_at_sync_end_once_per_field() {
+    for (standard, line) in [(VideoStandard::Pal, 5), (VideoStandard::Ntsc, 6)] {
+        let code = [0x13fc, 1, 0xbf, 0xe801, 0x4e72, 0x2700];
+        let mut emu = boot_standard(vec![0; 256 * 1024], &code, standard);
+        for _ in 0..line {
+            emu.run_scanline();
+        }
+        assert_eq!(emu.memory.cia.borrow().cia_a.tod[0], 1);
+        let mut emu = Emulator::restore(emu.suspend().snapshot()).unwrap();
+        emu.run_scanline();
+        assert_eq!(emu.memory.cia.borrow().cia_a.tod[0], 2);
+        emu.run_frame();
+        assert_eq!(emu.memory.cia.borrow().cia_a.tod[0], 3);
+    }
+}
+
+#[test]
+fn external_sync_without_a_source_suppresses_cia_a_tod() {
+    let mut emu = machine(&[
+        0x13fc, 1, 0xbf, 0xe801, // start TOD
+        0x33fc, 2, 0xdf, 0xf100, // BPLCON0.ERSY
+        0x4e72, 0x2700,
+    ]);
+    emu.run_frame();
+    assert_eq!(emu.memory.cia.borrow().cia_a.tod[0], 1);
 }
 
 fn timer_probe() -> Emulator {

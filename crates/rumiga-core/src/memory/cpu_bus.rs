@@ -65,13 +65,9 @@ impl<'a> CpuBus<'a> {
             }
             let start = u32::try_from(self.line_clock(self.advanced)).expect("one scanline");
             let end = u32::try_from(self.line_clock(time)).expect("one instruction");
-            self.requests |= self.devices.advance_dma(self.line, start, end, true);
             self.requests |= self
                 .devices
-                .memory
-                .cia
-                .get_mut()
-                .advance(self.advanced, time);
+                .advance_devices(self.line, self.advanced, start..end);
             self.advanced = time;
         }
     }

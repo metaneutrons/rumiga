@@ -95,7 +95,7 @@ impl CustomChipState {
 
     // FS-UAE custom.cpp, BPLCON0 and issyncstopped. Without a genlock
     // input ERSY holds CPU readback from its rising edge. The internal
-    // raster and CIA clocks continue to run.
+    // raster and E-clock continue, but CIA-A loses its TOD pulse.
     pub(crate) fn external_sync(&mut self, value: u16, colour_clocks: u64) {
         if value & 2 == 0 {
             self.sync_latch = None;

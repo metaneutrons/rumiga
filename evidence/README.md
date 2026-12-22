@@ -97,6 +97,10 @@ Agreement on control bits says nothing about current blitter status.
   FS-UAE 3.2.35 `src/cia.cpp` (`cia_wait_pre/post`, `CIA_calctimers`,
   `CIA_vsync_prehandler`, `CIA_update_check`, `RethinkICRA/B`) and
   `src/custom.cpp` (`dma_cycle`, `INT_PROCESSING_DELAY`, `VPOSR`, `VHPOSR`).
+  In the PAL TOD probe, two NOPs before the crossing read give D0 = 1 at
+  clock 2276. Three give D0 = 2 at 2286. Both reads start on line 4.
+  The NTSC edge and ERSY gate follow source inspection of
+  `hsync_handler_post` and `src/include/custom.h`.
   The first two Kickstart byte writes to CIA-A now take 30 CPU clocks each.
   In the STOP fixture the first handler instruction starts 418 clocks after
   the first dispatch. The fixture supplies the level-2 vector number at

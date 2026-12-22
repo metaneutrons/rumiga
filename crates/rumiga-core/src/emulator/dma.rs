@@ -23,7 +23,7 @@ impl CustomBus<'_> {
 
     // The leading clocks of a spilled instruction have already advanced
     // the blitter. Only its new line's raster work is still outstanding.
-    pub(crate) fn advance_dma(
+    pub(super) fn advance_dma(
         &mut self,
         line: &mut BitplaneLine,
         start: u32,
