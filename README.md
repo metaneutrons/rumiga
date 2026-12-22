@@ -81,7 +81,7 @@ Keep ROMs, disk images, traces and captures local.
 | Component | Role |
 | --- | --- |
 | [`rumiga-core`](crates/rumiga-core/src/) | Machine state, memory bus, chipset and scanline scheduling |
-| [`m68k`](crates/m68k/) | CPU used by the emulator |
+| [`m68k`](docs/m68k.md) | Runtime CPU pinned to a tested commit of the [fork](https://github.com/metaneutrons/m68k-rs/tree/next) |
 | [`m68000`](crates/m68000/) | Reference interpreter for differential tests |
 | [`rumiga-platform`](crates/rumiga-platform/) | Boundary between the machine and host services |
 | [`rumiga-desktop`](desktop/) | Optional local diagnostics, input replay and frame capture |

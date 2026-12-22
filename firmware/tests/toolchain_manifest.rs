@@ -165,10 +165,7 @@ fn assert_target_baseline(manifest: &toml::Value) {
         .iter()
         .find(|profile| profile["name"].as_str() == Some("stock-amiga-core"))
         .expect("stock-amiga-core portable profile must exist");
-    assert_eq!(
-        string_array(&stock_core["packages"]),
-        ["m68k", "rumiga-core"]
-    );
+    assert_eq!(string_array(&stock_core["packages"]), ["rumiga-core"]);
     assert_eq!(stock_core["release"].as_bool(), Some(true));
     assert_eq!(stock_core["default_features"].as_bool(), Some(false));
     assert_eq!(string_array(&stock_core["features"]), ["no_std"]);
@@ -182,7 +179,7 @@ fn assert_target_baseline(manifest: &toml::Value) {
     assert_eq!(
         string_array(&core_graph["crates"]),
         ["m68k", "rumiga-core", "rumiga-platform"],
-        "the portable core graph must contain exactly these three workspace crates"
+        "the portable core graph must contain exactly these three crates"
     );
 
     assert_eq!(

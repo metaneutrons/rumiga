@@ -62,7 +62,7 @@
     "PROJECT_STATUS.md",
     "README.md",
     "ROADMAP.md",
-    "crates/m68k/README.md",
+    "docs/m68k.md",
     "crates/rumiga-core/src/lib.rs",
     "docs/release-notes/unreleased/M1-001.md",
     "docs/adr/README.md"

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -455,11 +455,14 @@ fn run_lockfile_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
 
 fn run_host_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
     verify_host_tools(root, manifest, false)?;
-    let mut reports = Command::new("python3");
-    reports
-        .current_dir(root)
-        .args(["-B", "scripts/test_compatibility_report.py"]);
-    run_checked(&mut reports, "capture report tests")?;
+    for script in [
+        "scripts/test_compatibility_report.py",
+        "scripts/test_m68k_next.py",
+    ] {
+        let mut tests = Command::new("python3");
+        tests.current_dir(root).args(["-B", script]);
+        run_checked(&mut tests, script)?;
+    }
 
     run_cargo(
         root,
@@ -734,90 +737,94 @@ fn run_cargo(
     run_checked(&mut command, description)
 }
 
+fn m68k_manifest(root: &Path, manifest: &ToolchainManifest) -> Result<PathBuf> {
+    let toolchain = format!("+{}", manifest.host.rust);
+    let host = capture(root, "rustc", &[&toolchain, "--print", "host-tuple"])?;
+    let metadata = capture(
+        root,
+        "cargo",
+        &[
+            &toolchain,
+            "metadata",
+            "--locked",
+            "--format-version",
+            "1",
+            "--filter-platform",
+            host.trim(),
+        ],
+    )?;
+    let graph: serde_json::Value = serde_json::from_str(&metadata)?;
+    let packages = graph["packages"]
+        .as_array()
+        .context("missing Cargo packages")?;
+    let mut cpu = packages.iter().filter(|package| package["name"] == "m68k");
+    let package = cpu.next().context("missing m68k dependency")?;
+    ensure!(cpu.next().is_none(), "multiple m68k packages");
+    ensure!(
+        package["source"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("git+")),
+        "m68k must resolve from Git"
+    );
+    let path = package["manifest_path"]
+        .as_str()
+        .context("missing m68k manifest")?;
+    Ok(PathBuf::from(path))
+}
+
+// The fork is a locked Git dependency. Run its own targets from Cargo's
+// resolved checkout, leaving both that checkout and the user's clone untouched.
 fn verify_m68k_feature_model(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
-    run_cargo(
-        root,
-        manifest,
-        &[
-            "check",
-            "--locked",
-            "-p",
-            "m68k",
-            "--no-default-features",
-            "--features",
-            "std",
-        ],
-        "m68k stock std profile",
+    let path = m68k_manifest(root, manifest)?;
+    let target = root.join("target/m68k-ci");
+    let build = |subcommand: &str, args: &[&str]| {
+        let mut command = cargo_command(root, manifest, &[subcommand, "--locked"]);
+        command
+            .arg("--manifest-path")
+            .arg(&path)
+            .arg("--target-dir")
+            .arg(&target)
+            .args(args);
+        command
+    };
+    run_checked(&mut build("test", &[]), "m68k default tests")?;
+    run_checked(
+        &mut build("check", &["--no-default-features", "--features", "std"]),
+        "m68k std without FPU",
     )?;
-    run_cargo(
-        root,
-        manifest,
-        &[
-            "clippy",
-            "--locked",
-            "-p",
-            "m68k",
-            "--all-targets",
-            "--no-default-features",
-            "--features",
-            "no_std",
-            "--",
-            "-D",
-            "warnings",
-        ],
-        "m68k no_std Clippy",
-    )?;
-    run_cargo(
-        root,
-        manifest,
-        &[
-            "test",
-            "--locked",
-            "-p",
-            "m68k",
-            "--no-default-features",
-            "--features",
-            "no_std",
-        ],
+    for runtime in ["std,fpu", "no_std"] {
+        let args = ["--no-default-features", "--features", runtime];
+        run_checked(
+            build("clippy", &args).args(["--all-targets", "--", "-D", "warnings"]),
+            "m68k Clippy",
+        )?;
+    }
+    run_checked(
+        &mut build("test", &["--no-default-features", "--features", "no_std"]),
         "m68k no_std tests",
     )?;
-    run_cargo_expect_failure(
-        root,
-        manifest,
-        &["check", "--locked", "-p", "m68k", "--no-default-features"],
-        "m68k missing runtime feature rejection",
-        "select exactly one runtime feature: `std` or `no_std`",
-    )?;
-    run_cargo_expect_failure(
-        root,
-        manifest,
-        &[
-            "check",
-            "--locked",
-            "-p",
-            "m68k",
-            "--no-default-features",
-            "--features",
+    for (features, diagnostic) in [
+        ("", "select exactly one runtime feature: `std` or `no_std`"),
+        (
             "std,no_std",
-        ],
-        "m68k conflicting runtime feature rejection",
-        "features `std` and `no_std` are mutually exclusive",
-    )?;
-    run_cargo_expect_failure(
-        root,
-        manifest,
-        &[
-            "check",
-            "--locked",
-            "-p",
-            "m68k",
-            "--no-default-features",
-            "--features",
+            "features `std` and `no_std` are mutually exclusive",
+        ),
+        (
             "no_std,fpu",
-        ],
-        "m68k no_std FPU rejection",
-        "feature `fpu` requires the `std` runtime profile",
-    )
+            "feature `fpu` requires the `std` runtime profile",
+        ),
+    ] {
+        let mut command = build("check", &["--no-default-features"]);
+        if !features.is_empty() {
+            command.args(["--features", features]);
+        }
+        expect_failure(
+            command,
+            &format!("m68k rejected features {features:?}"),
+            diagnostic,
+        )?;
+    }
+    Ok(())
 }
 
 fn verify_core_feature_model(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
@@ -934,7 +941,18 @@ fn run_cargo_expect_failure(
     description: &str,
     expected_diagnostic: &str,
 ) -> Result<()> {
-    let mut command = cargo_command(root, manifest, arguments);
+    expect_failure(
+        cargo_command(root, manifest, arguments),
+        description,
+        expected_diagnostic,
+    )
+}
+
+fn expect_failure(
+    mut command: Command,
+    description: &str,
+    expected_diagnostic: &str,
+) -> Result<()> {
     command.env("CARGO_TERM_COLOR", "never");
     let output = command
         .output()

@@ -19,7 +19,9 @@ allowed_licenses = [
     "Zlib",
 ]
 
-git_sources = []
+git_sources = [
+    { package = "m68k", repository = "https://github.com/metaneutrons/m68k-rs.git", revision = "fa2d23d5ac55d48d5f3b51952d3b2e3c4a79a0c0" },
+]
 advisory_exceptions = []
 
 [[rust.duplicate_approvals]]

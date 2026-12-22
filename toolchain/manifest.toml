@@ -24,7 +24,7 @@ features = []
 
 [[portable_rust.profiles]]
 name = "stock-amiga-core"
-packages = ["m68k", "rumiga-core"]
+packages = ["rumiga-core"]
 release = true
 default_features = false
 features = ["no_std"]
