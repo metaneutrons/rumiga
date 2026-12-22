@@ -4,9 +4,10 @@ import argparse
 import subprocess
 from itertools import zip_longest
 
-from record import FRAMES, OUT, REFERENCE, ROM, ROOT, ROW, digest
+from record import ADF, FRAMES, ROM, ROOT, ROW, digest, profile
 
 REFERENCE_SHA256 = "f23001269799a9bf2d424e8e13c2d7d0b4fdc844c2fee2c930c19f2911e308fe"
+WORKBENCH_SHA256 = "7055bfa4599c571daeb4c268891f5396f32bf386c697bc2a1827b1d8aa2403f1"
 MISSING = 0xffffffff
 # FS-UAE caches BBUSY and BZERO on DMACONR reads. All other bits must agree.
 CACHED_BLITTER = 0x6000
@@ -113,19 +114,25 @@ def compare(reference, candidate, *, check_fields=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="require exact KS 1.3 execution and field timing")
-    args = parser.parse_args()
-    if not REFERENCE.is_file():
-        parser.error("run scripts/fsuae/record.py first")
-    if args.check and digest(REFERENCE) != REFERENCE_SHA256:
+    args, output = profile(parser)
+    reference = output / "fsuae-full.bin"
+    if not reference.is_file():
+        flag = " --workbench" if args.workbench else ""
+        parser.error(f"run scripts/fsuae/record.py{flag} first")
+    if args.workbench and digest(ADF) != (output / "adf.sha256").read_text().strip():
+        parser.error("different disk images, record a matching reference")
+    expected = WORKBENCH_SHA256 if args.workbench else REFERENCE_SHA256
+    if args.check and digest(reference) != expected:
         parser.error("reference differs from the pinned KS 1.3 run, omit --check for diagnosis")
-    if digest(ROM) != (OUT / "rom.sha256").read_text().strip():
+    if digest(ROM) != (output / "rom.sha256").read_text().strip():
         parser.error("different ROMs, record a matching reference")
-    candidate = OUT / "rumiga-full.bin"
+    candidate = output / "rumiga-full.bin"
     with candidate.open("wb") as stream:
         subprocess.run(["cargo", "run", "--release", "--locked", "-p", "rumiga-desktop",
-                        "--no-default-features", "--example", "uae_trace", "--", ROM],
+                        "--no-default-features", "--example", "uae_trace", "--", ROM,
+                        *([ADF] if args.workbench else [])],
                        cwd=ROOT, stdout=stream, check=True)
-    compare(REFERENCE, candidate, check_fields=args.check)
+    compare(reference, candidate, check_fields=args.check)
 
 
 if __name__ == "__main__":

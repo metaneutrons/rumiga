@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise the private comparison protocol without a ROM or either emulator."""
+import argparse
 import io
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 import compare
+import record
 
 
 def trace(path, *changes):
@@ -19,6 +21,42 @@ def trace(path, *changes):
     for index, field, value in changes:
         rows[index][compare.FIELDS.index(field)] = value
     path.write_bytes(b"".join(compare.ROW.pack(*row) for row in rows))
+
+
+class BootProfile(unittest.TestCase):
+    def test_workbench_requires_a_dd_image_and_keeps_empty_traces_separate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            disk = Path(directory) / "boot.adf"
+            with patch.object(record, "ADF", disk), patch("sys.argv", ["record.py"]):
+                _, empty = record.profile(argparse.ArgumentParser())
+                self.assertEqual(empty, record.OUT)
+                with patch("sys.argv", ["record.py", "--workbench"]):
+                    for invalid in (None, b"short"):
+                        if invalid is not None:
+                            disk.write_bytes(invalid)
+                        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                            record.profile(argparse.ArgumentParser())
+                    disk.write_bytes(bytes(901120))
+                    _, boot = record.profile(argparse.ArgumentParser())
+                    self.assertEqual(boot, empty / "workbench13")
+
+    def test_changed_disk_stops_comparison_before_launch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            disk = out / "boot.adf"
+            disk.write_bytes(bytes(901120))
+            (out / "adf.sha256").write_text(record.digest(disk))
+            trace(out / "fsuae-full.bin")
+            disk.write_bytes(b"X" + bytes(901119))
+            options = argparse.Namespace(workbench=True, check=False)
+            error = io.StringIO()
+            with (patch.object(compare, "ADF", disk),
+                  patch.object(compare, "profile", return_value=(options, out)),
+                  patch.object(compare.subprocess, "run") as run,
+                  redirect_stderr(error), self.assertRaises(SystemExit)):
+                compare.main()
+            self.assertIn("different disk images", error.getvalue())
+            run.assert_not_called()
 
 
 class Comparison(unittest.TestCase):

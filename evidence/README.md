@@ -14,6 +14,7 @@ a missing input an error.
 | Environment variable | Default under `assets/` |
 | --- | --- |
 | `RUMIGA_A500_KICK13_ROM` | `kick.a500.34.005.rom` |
+| `RUMIGA_WORKBENCH13_ADF` | `workbench13.adf` |
 | `RUMIGA_A1200_ROM` | `kick.a1200.40.068.rom` |
 | `RUMIGA_A1200_KICK314_ROM` | `kick.a1200.46.143.rom` |
 | `RUMIGA_A1200_HDF` | `workbench-314.hdf` |
@@ -26,7 +27,7 @@ cargo test --locked --release -p rumiga-core --test boot_test --test trace_test 
 
 Use a private Kickstart 1.3 revision 34.005 ROM as above. The comparison
 runs the same ROM on two separate processes with a 68000, PAL OCS, 512 KiB
-chip RAM, one empty drive and no expansions. FS-UAE runs with cycle-exact
+chip RAM, one drive (empty by default) and no expansions. FS-UAE runs with cycle-exact
 CPU and blitter timing. No emulator code is linked into Rumiga.
 
 Use Python 3.12+, Rust, a 64-bit little-endian build host, a graphical session
@@ -61,27 +62,70 @@ if the PCs diverge.
 `--check` pins the FS-UAE 3.2.35 reference by SHA-256. It requires the
 same PC, opcode, SR, D0–D7, A0–A7, relative clock, VPOS, interrupt enables
 and requests, DMA control bits, Copper list addresses and active Copper
-PC at all 13,482,178 dispatches, including reset. It checks field lengths,
+PC at every dispatch, including reset (13,482,178 with DF0 empty). It checks field lengths,
 cumulative dispatch counts, interrupt registers, DMA control and Copper
 pointers at each field boundary. Omit `--check` for exploratory comparisons.
 Both modes require complete traces from the same ROM.
 
 Field samples compare duration, DMA control, interrupt registers, Copper
 list addresses and active Copper PC. FS-UAE samples its frame callback,
-which may interrupt an instruction. Rumiga samples after the line wraps
-and arms the Copper restart, before the first fetch or VERTB request.
+which may interrupt an instruction. Rumiga samples the bus at the field
+edge before restarting the Copper. A CPU write that crosses the boundary
+can change INTENA after that sample and before the next dispatch.
 These observations can expose drift but cannot establish cycle accuracy
 or identify an IRQ fault alone.
 
 FS-UAE 3.2.35 `src/custom.cpp` stores the last `DMACONR` read's blitter
 status in `dmacon`. Rumiga stores status separately. The comparator keeps
 the raw sample and also compares the writable control bits ($07FF).
-The first raw difference occurs at dispatch 2,131,821 ($22D0 vs $02D0).
+With DF0 empty the first raw difference occurs at dispatch 2,131,821 ($22D0 vs $02D0).
 Only bits 13 and 14 may differ. Separate private probes of `DMACONR`
 and `CpuBus::sample_register` matched all 53,130 read clocks and values.
 Additional probes matched 8,342,320 bitplane words and 286 sprite words
 by beam position, address and data. These bus probes are separate from
 the instruction check. Agreement covers this boot input and time window.
+
+### Workbench 1.3 in DF0
+
+Use a private 901,120-byte ADF and the same build and ROM as above.
+The recorder mounts a temporary writable copy at 100% speed. The Rust
+observer mounts the image in memory before the first instruction.
+Both traces live under `target/uae/workbench13/`. The comparison checks
+the disk and ROM hashes against the recording.
+
+```sh
+export RUMIGA_WORKBENCH13_ADF=/path/to/workbench13.adf
+python3 -B scripts/fsuae/record.py --workbench
+python3 -B scripts/fsuae/compare.py --workbench --check
+```
+
+The pinned run uses German Workbench 1.3D (ADF SHA-256
+`16c8bc19850aa023d89ae4701637a2171a702e53b1c16821a82926ac971c13c7`).
+It covers 4,749,699 dispatches and 1,200 fields. For another edition
+or a modified disk, omit `--check` for diagnosis.
+
+- The original divergence was dispatch 2,102,351 in field 146, line 152.
+  After the CIA-A port read, D2 ended in $EC in FS-UAE and $E8 in Rumiga.
+  FS-UAE 3.2.35 `drive_reset` clears /CHNG for preloaded media. The
+  [drive tests](../crates/rumiga-core/tests/controller.rs) distinguish a
+  cold mount from a disk swap and check the CIA-B interrupt mask.
+- Separate local probes of `dmal_emu` and the Rumiga disk FIFO matched all
+  316,394 reads in 43 blocks by scanline, horizontal position, destination
+  and word. The first pair landed at $6B14 and $6B16 on line 63 in slots
+  9 and 11. The [DD tests](../crates/rumiga-core/src/floppy/read.rs) cover
+  rotational phase, word sync, bus grants and interrupt propagation.
+- The first raw DMACON difference was at dispatch 2,123,505 ($22D0 vs
+  $02D0). Separate probes matched all 12,105 guest DMACONR read times
+  and values. The binary dispatch comparison checks the same control
+  bits as the empty-drive run. It does not record individual DMA reads.
+- The [interrupt tests](../crates/rumiga-core/tests/cia_timing.rs) exercise
+  the final transfers of CLR.L, TST.L, MOVE.L and expired DBF across
+  VERTB. The vertical DIW comparator and the Copper retry at horizontal
+  position 225 follow `decide_line` and `copper_cant_read2` in
+  FS-UAE 3.2.35 `src/custom.cpp`.
+
+These measurements cover normal-speed reads during boot. Write timing,
+accelerated drives and interactive Workbench use are outside this run.
 
 ### Reference choices
 
