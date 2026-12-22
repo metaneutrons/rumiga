@@ -29,8 +29,11 @@ slow RAM as a separate configuration. Kickstart 1.3 is a private test input.
 
 ## Scope and verification
 
-- Work in `crates/rumiga-core` and `crates/m68k` first. `crates/m68000`
-  provides an independent test reference. Keep host time and I/O in adapters.
+- Work on Amiga hardware in `crates/rumiga-core`. Keep CPU changes on
+  separate branches in the [m68k fork](docs/m68k.md). Mirror upstream
+  `master` exactly and rebuild `next` from the topics. Never commit directly
+  to either branch. Pin a tested SHA in Rumiga. `crates/m68000` provides
+  an independent test reference. Keep host time and I/O in adapters.
 - Firmware, ESP, web/REST and networking are frozen. Limit maintenance to
   security, reproducibility or an explicitly approved scope change. Use the
   desktop for local diagnostics and captures. Archive files are historical.

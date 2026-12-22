@@ -13,6 +13,11 @@ Gate execution checks that the tracked worktree and index stay unchanged.
 | `supply-chain` | Dependency and license policy for all retained packages |
 | `portable` | Bare-metal RISC-V build and dependency boundary |
 
+The host gate locates the pinned m68k Git checkout through Cargo metadata.
+It tests the fork with its own lockfile in both runtime profiles, checks
+invalid feature combinations and keeps artifacts under `target/m68k-ci`.
+The portable gate builds m68k through rumiga-core's `no_std` dependency.
+
 The host and portable gates check the same closed set of core dependencies
 in `toolchain/manifest.toml`, including build dependencies. Test-only edges
 are separate. The host gate runs the desktop state codec and file tests with

@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 # The desktop, web integration and ESP firmware remain available explicitly.
-default-members = ["crates/rumiga-core", "crates/m68k", "crates/m68000", "crates/rumiga-platform"]
+default-members = ["crates/rumiga-core", "crates/m68000", "crates/rumiga-platform"]
 members = [
     "crates/esp-build-time",
     "crates/rumiga-core",
@@ -10,7 +10,6 @@ members = [
     "crates/rumiga-platform-esp",
     "crates/rumiga-api",
     "crates/m68000",
-    "crates/m68k",
     "desktop",
     "firmware",
     "xtask",
@@ -49,7 +48,7 @@ serde_bytes = "=0.11.19"
 embuild = "=0.33.8"
 esp-idf-svc = { version = "=0.54.2", default-features = false }
 m68000 = { path = "crates/m68000" }
-m68k = { path = "crates/m68k", default-features = false }
+m68k = { git = "https://github.com/metaneutrons/m68k-rs.git", rev = "7cb466a061da74c3f0001b7814a3f3295b1e1c65", default-features = false }
 minifb = "0.29"
 rumiga-api = { path = "crates/rumiga-api" }
 rumiga-core = { path = "crates/rumiga-core" }
