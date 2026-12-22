@@ -83,6 +83,14 @@ drift but cannot establish cycle accuracy or identify an IRQ fault alone.
   `memory.cpp`, confirms the mirrors. Its `dummy_get_safe` differs for ROM
   execution and instruction prefetch. The [bus regressions](../crates/rumiga-core/tests/a500_bus.rs)
   follow the executable FS-UAE reference. No WinUAE run is implied.
+- At dispatch 262,154 the relative clocks first differ after a byte write
+  to CIA-A DDRA (`$BFE201`). The instruction took 30 clocks in FS-UAE and
+  20 in Rumiga. See `cia_wait_pre` and `cia_wait_post` in FS-UAE `src/cia.cpp`.
+  At dispatch 1,268,863 the Z flag differs after a read-modify-write on
+  CIA-B CRB (`$BFDF00`). The reference implementations disagree on reset.
+  FS-UAE `CIA_reset` sets both timer control registers on each CIA to `$04`.
+  The WinUAE revision above clears them in `cia.cpp` and returns the stored
+  byte on read. Rumiga keeps the cleared value pending hardware evidence.
 - FS-UAE `src/custom.cpp` models 227 colour clocks per PAL line, the LOF
   latch in `VPOSW` and field alternation under `BPLCON0.LACE`. The
   [synthetic PAL tests](../crates/rumiga-core/tests/ocs_regressions.rs)
