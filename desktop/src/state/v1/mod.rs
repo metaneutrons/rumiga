@@ -73,6 +73,7 @@ pub(super) struct MachineStateV1 {
     trace_count: u64,
     frame_ready: bool,
     total_cycles: u64,
+    cpu_lead: u32,
     #[serde(with = "sequences::line")]
     first_video_scanline: Option<VideoScanlineSnapshot>,
     #[serde(with = "sequences::lines")]
@@ -118,6 +119,7 @@ struct ChipsetStateV1 {
     dmacon: u16,
     intena: u16,
     intreq: u16,
+    long_field: bool,
     vpos: u16,
     hpos: u16,
     color: [u16; 32],

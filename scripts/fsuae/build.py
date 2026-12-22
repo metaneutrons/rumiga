@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Build a local FS-UAE reference from a verified upstream tarball. No install."""
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+
+HERE = Path(__file__).resolve().parent
+OUT = HERE.parents[1] / "target/uae"
+VERSION = "3.2.35"
+SHA256 = "f3d3cb8d3df34b0b0125c45a5a3e187ff71050be5dc8455cc4505c0380269117"
+
+
+def insert(path, anchor, text):
+    source = path.read_text()
+    if source.count(anchor) != 1:
+        raise ValueError(f"Unexpected probe location in {path}")
+    path.write_text(source.replace(anchor, text + anchor))
+
+
+def build(archive):
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != SHA256:
+        raise ValueError(f"Expected FS-UAE {VERSION} archive with SHA-256 {SHA256}")
+    if sys.byteorder != "little":
+        raise RuntimeError("The reference writer requires a little-endian host")
+    OUT.mkdir(parents=True, exist_ok=True)
+    source = OUT / f"fs-uae-{VERSION}"
+    if source.exists():
+        raise FileExistsError(f"Move the previous reference build aside first: {source}")
+    with tarfile.open(archive) as release:
+        release.extractall(OUT, filter="data")
+    cpu = source / "src/newcpu.cpp"
+    shutil.copyfile(HERE / "probe.inc", source / "src/rumiga.inc")
+    insert(cpu, "#ifndef CPUEMU_11\n\nstatic void m68k_run_1 (void)", '#include "rumiga.inc"\n')
+    insert(cpu, "r->opcode = r->ir;\n\n#if DEBUG_CD32CDTVIO", "rumiga_dispatch();\n                ")
+    insert(source / "src/fs-uae/main.c", "fs_uae_record_frame(g_fs_uae_frame);", """
+    extern void rumiga_sample(unsigned int);
+    rumiga_sample(g_fs_uae_frame);
+    if (g_fs_uae_frame == 1200) fs_emu_quit();
+    """)
+    env = os.environ.copy()
+    make = ["make", "-j8"]
+    if sys.platform == "darwin":
+        def brew(package):
+            return subprocess.check_output(["brew", "--prefix", package], text=True).strip()
+        gettext, sdl = brew("gettext"), brew("sdl2")
+        env.update(PATH=f"{gettext}/bin:{env['PATH']}",
+                   CPPFLAGS=f"-I{gettext}/include", LDFLAGS=f"-L{gettext}/lib",
+                   CFLAGS="-O1", CXXFLAGS="-O1 -Wno-c++11-narrowing")
+        make.extend([f"CC=clang -I{sdl}/include/SDL2", f"CXX=clang++ -I{sdl}/include/SDL2"])
+    (source / "gen").mkdir(exist_ok=True)
+    for command in (["./configure", f"--prefix={OUT}/local", "--disable-jit", "--disable-jit-fpu"], make):
+        subprocess.run(command, cwd=source, env=env, check=True)
+
+
+if __name__ == "__main__":
+    build(Path(sys.argv[1]))

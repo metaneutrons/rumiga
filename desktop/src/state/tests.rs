@@ -9,7 +9,7 @@ fn v1_stock_image_has_a_stable_wire_layout() {
     let image = encode_state(Emulator::new(MemoryConfig::a500()).suspend().state()).unwrap();
     let (body, crc) = image.split_last_chunk::<4>().unwrap();
     assert_eq!(&body[..10], b"RUMIGAST\x01\x00");
-    assert_eq!(u32::from_le_bytes(*crc), 3_969_991_164);
+    assert_eq!(u32::from_le_bytes(*crc), 1_066_780_058);
 }
 
 #[test]
@@ -66,8 +66,8 @@ fn corrupted_or_incompatible_images_leave_the_original_resumable() {
 fn v1_populated_images_survive_restore_and_continued_execution() {
     use rumiga_core::{network::MacAddress, replay::InputRecorder};
     for (config, expected_crc) in [
-        (MemoryConfig::a500(), 4_250_824_889_u32),
-        (MemoryConfig::a1200(), 3_397_162_467_u32),
+        (MemoryConfig::a500(), 2_580_423_275_u32),
+        (MemoryConfig::a1200(), 4_287_958_216_u32),
     ] {
         let mut machine = Emulator::new(config);
         machine.enable_a2065(MacAddress::A2065_COMPATIBLE_DEFAULT);
@@ -174,4 +174,25 @@ fn translation_and_pipeline_state_survive_a_host_round_trip() {
         assert_eq!(cpu.timing_ext.overlap_tail, 2);
         assert_eq!(cpu.timing_ext.write_held, 1);
     }
+}
+
+#[test]
+fn host_round_trip_preserves_bus_value_and_scanline_overrun() {
+    use m68k::AddressBus;
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.memory.overlay = false;
+    machine.cpu.pc = 0x100;
+    machine.memory.write_word(0x100, 0x60fe); // BRA.S *
+    machine.run_scanline();
+    machine.dispatch_register_write(rumiga_core::custom::VPOSW, 0x8000);
+    machine.memory.write_word(0x200, 0x5678);
+    let bytes = encode_state(machine.suspend().state()).unwrap();
+    let mut restored = decode_state(&bytes).unwrap().resume();
+    assert_eq!(restored.memory.read_word(0xf0_0000), 0x5678);
+    assert_eq!(restored.chipset.vposr(), 0x8000);
+    let mut first = None;
+    restored.run_frame_observed(|_, clocks| {
+        first.get_or_insert(clocks);
+    });
+    assert_eq!(first, Some(460));
 }

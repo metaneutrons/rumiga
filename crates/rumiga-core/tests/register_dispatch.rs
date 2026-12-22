@@ -199,12 +199,9 @@ mod register_dispatch_golden_vectors {
         // bit 0. This machine is PAL, so the identification field contributes
         // nothing and only LOF and V8 are set.
         //
-        // The expected value gained bit 15 in M1-013. Before that, this direct
-        // read had its own VPOSR implementation that omitted LOF while the
-        // register shadow the guest actually reads included it, so the two
-        // disagreed. There is now one implementation and this vector matches what
-        // a guest sees.
+        // FS-UAE 3.2.35 starts with LOF clear. Set it through VPOSW.
         let mut emu = make_emulator();
+        emu.dispatch_register_write(custom::VPOSW, 0x8000);
         emu.chipset.vpos = 0x0100; // V8 set (line 256)
         assert_eq!(emu.chipset.read_register(custom::VPOSR), 0x8001);
     }
@@ -223,8 +220,8 @@ mod register_dispatch_golden_vectors {
         pal.chipset.vpos = 0;
         ntsc.chipset.vpos = 0;
 
-        assert_eq!(pal.chipset.read_register(custom::VPOSR), 0x8000);
-        assert_eq!(ntsc.chipset.read_register(custom::VPOSR), 0x9000);
+        assert_eq!(pal.chipset.read_register(custom::VPOSR), 0);
+        assert_eq!(ntsc.chipset.read_register(custom::VPOSR), 0x1000);
         assert_eq!(
             pal.chipset.read_register(custom::BEAMCON0),
             custom::BEAMCON0_PAL

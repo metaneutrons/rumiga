@@ -224,3 +224,19 @@ fn suspend_flushes_without_stepping_and_resume_keeps_the_sink() {
     let _detached = frozen.stop().unwrap();
     assert_eq!(sink.flushes(), 2);
 }
+
+#[test]
+fn tracing_does_not_drive_the_data_bus_or_replace_a_prefetched_opcode() {
+    use m68k::AddressBus;
+    let mut emu = nop_emulator(2);
+    let sink = RecordingSink::default();
+    emu.set_trace_sink(Box::new(sink.clone()), None);
+    emu.memory.write_word(0x200, 0x1234);
+    emu.write_trace_line();
+    assert_eq!(emu.memory.read_word(0xf0_0000), 0x1234);
+    emu.cpu.full_prefetch(&mut emu.memory);
+    emu.memory.write_word(PROGRAM_BASE, 0x7007);
+    emu.write_trace_line();
+    assert_eq!(emu.memory.read_word(0xf0_0000), 0x7007);
+    assert_eq!(sink.records(), vec![expected_nop_record(PROGRAM_BASE); 2]);
+}

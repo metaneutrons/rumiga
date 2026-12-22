@@ -26,7 +26,9 @@ crate::state::device_state! {
         pub intena: u16,
         /// Interrupt request register (active value, without set/clear bit).
         pub intreq: u16,
-        /// Vertical beam position (0–311 PAL, 0–261 NTSC).
+        /// The LOF latch adds one scanline to the current field.
+        pub(crate) long_field: bool,
+        /// Vertical beam position, including the optional long-field line.
         pub vpos: u16,
         /// Horizontal beam position (0–226 color clocks).
         pub hpos: u16,
@@ -55,6 +57,7 @@ impl CustomChipState {
             dmacon: 0,
             intena: 0,
             intreq: 0,
+            long_field: false,
             vpos: 0,
             hpos: 0,
             color: [0; PALETTE_SIZE],
@@ -79,7 +82,9 @@ impl CustomChipState {
     /// direct register read, so the two cannot disagree.
     #[must_use]
     pub const fn vposr(&self) -> u16 {
-        0x8000 | self.video_standard.vposr_standard_bits() | ((self.vpos >> 8) & 1)
+        ((self.long_field as u16) << 15)
+            | self.video_standard.vposr_standard_bits()
+            | ((self.vpos >> 8) & 1)
     }
 
     /// Check if a DMA channel is enabled (master enable + channel bit).
@@ -132,7 +137,7 @@ impl CustomChipState {
 
     pub(crate) fn advance_scanline(&mut self) -> bool {
         self.hpos = 0;
-        if self.vpos >= self.video_standard.last_line() {
+        if self.vpos >= self.video_standard.field_last_line(self.long_field) {
             self.vpos = 0;
             return true;
         }
@@ -161,6 +166,7 @@ impl CustomChipState {
     /// Write a custom chip register by offset (0x000–0x1FE).
     pub fn write_register(&mut self, offset: u16, value: u16) {
         match offset {
+            custom::VPOSW => self.long_field = value & 0x8000 != 0,
             custom::DMACON => apply_set_clear(&mut self.dmacon, value),
             custom::INTENA => apply_set_clear(&mut self.intena, value),
             custom::INTREQ => apply_set_clear(&mut self.intreq, value),

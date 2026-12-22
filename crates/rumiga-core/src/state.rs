@@ -80,6 +80,7 @@ pub struct MachineState {
     pub trace_count: u64,
     pub frame_ready: bool,
     pub total_cycles: u64,
+    pub cpu_lead: u32,
     pub first_video_scanline: Option<VideoScanlineSnapshot>,
     pub early_video_scanlines: Vec<VideoScanlineSnapshot>,
     pub last_video_scanline: Option<VideoScanlineSnapshot>,
@@ -140,7 +141,11 @@ impl MachineState {
     fn validate_video(&self) -> Result<(), StateError> {
         if self.framebuffer.len() != emulator::FRAMEBUFFER_SIZE
             || self.chipset.hpos > crate::chipset::HPOS_MAX
-            || self.chipset.vpos > self.chipset.video_standard.last_line()
+            || self.chipset.vpos
+                > self
+                    .chipset
+                    .video_standard
+                    .field_last_line(self.chipset.long_field)
             || self.early_video_scanlines.len() > emulator::EARLY_VIDEO_SCANLINE_DUMP
         {
             return Err(StateError("video"));

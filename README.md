@@ -6,9 +6,10 @@ a **PAL Amiga 500 with a Motorola 68000, the Original Chip Set (OCS) and
 slow RAM is a separate test configuration.
 
 The goal is to reproduce the same observable hardware behavior as a matching
-WinUAE or FS-UAE configuration. Today the CPU runs on a scanline budget.
-CPU accesses, DMA and interrupts still need a shared bus schedule. Cycle
-accuracy and runtime compatibility with UAE remain unverified.
+WinUAE or FS-UAE configuration. The [private FS-UAE comparison](evidence/README.md#a500-differential-run-with-fs-uae)
+checks the A500 boot instruction by instruction and samples 1,200 PAL fields.
+The CPU runs on a scanline budget. CPU accesses, DMA and interrupts still
+need a shared bus schedule for cycle accuracy.
 
 ## Run a first experiment
 

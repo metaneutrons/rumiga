@@ -22,6 +22,72 @@ a missing input an error.
 cargo test --locked --release -p rumiga-core --test boot_test --test trace_test -- --ignored --test-threads=1
 ```
 
+## A500 differential run with FS-UAE
+
+Use a private Kickstart 1.3 revision 34.005 ROM as above. The comparison
+runs the same ROM on two separate processes with a 68000, PAL OCS, 512 KiB
+chip RAM, one empty drive and no expansions. FS-UAE runs with cycle-exact
+CPU and blitter timing. No emulator code is linked into Rumiga.
+
+Use Python 3.12+, Rust, a 64-bit little-endian build host, a graphical session
+and the native dependencies for building FS-UAE. Tested on Apple Silicon with
+Xcode and Homebrew (including SDL2, gettext, GLib, libmpeg2 and pkg-config).
+Download the [FS-UAE 3.2.35 source release](https://github.com/FrodeSolheim/fs-uae/releases/download/v3.2.35/fs-uae-3.2.35.tar.xz).
+The build verifies its SHA-256, adds two observation points and builds locally
+with JIT disabled. Run the build once, using the path to your archive.
+
+```sh
+python3 -B scripts/fsuae/build.py /path/to/fs-uae-3.2.35.tar.xz
+python3 -B scripts/fsuae/record.py
+python3 -B scripts/fsuae/compare.py --check
+```
+
+Recording opens a temporary window. Leave it untouched until it closes.
+The recorder verifies the effective configuration in `debug.uae`. Keep the
+ROM, both binary traces, settings and hashes private. Generated files stay
+under `target/uae/`. Rebuild in a fresh directory after changing the probe.
+Run `python3 -B scripts/fsuae/test_compare.py` to test the comparator without
+any private inputs.
+
+[The reference probe](../scripts/fsuae/probe.inc) and the
+[Rust observer](../desktop/examples/uae_trace.rs) sample the first 1,300,000
+CPU dispatches before execution and 1,200 field boundaries. Each record
+contains 29 little-endian 32-bit words in the order listed by
+[the comparator](../scripts/fsuae/compare.py). Dispatch indices start at zero.
+Clocks are relative to the first dispatch. The tool reports the first
+difference per field and stops aligning instructions once the PCs diverge.
+
+`--check` pins the reference trace by SHA-256 and rejects shorter matching
+prefixes for PC (1,269,133), CPU registers and opcodes (1,268,863) and
+relative clocks (262,154). The CPU check covers PC, D0–D7, A0–A7, opcode
+and SR. At reset Rumiga has no queued opcode and its Z flag differs for two
+dispatches. Only these initial opcode and SR samples are excluded from the
+CPU threshold. The output still reports the reset differences. Omit
+`--check` for exploratory comparisons. Both modes require complete traces
+from the same ROM.
+
+Field samples compare duration, DMA control, interrupt registers, Copper
+list addresses and active Copper PC. FS-UAE samples its frame callback,
+which may interrupt an instruction. Rumiga samples after the line wraps,
+VBlank is raised and the Copper restarts. These observations can expose
+drift but cannot establish cycle accuracy or identify an IRQ fault alone.
+
+### Reference choices
+
+- FS-UAE 3.2.35 `src/memory.cpp` maps custom banks at `C0–D7` and `DE–DF`
+  where slow RAM is absent. Its `dummy_get_safe` and `src/newcpu.cpp`
+  `mem_access_delay_*` routines use the last CPU transfer for floating reads
+  on this configuration. The first failing register probe was at `$C3F01C`.
+  An unclaimed read at `$F00000` returned `$6604` instead of Rumiga's `$FFFF`.
+- Source inspection of WinUAE `ab97b12f2be269bda443e1fe1faa374669be711a`,
+  `memory.cpp`, confirms the mirrors. Its `dummy_get_safe` differs for ROM
+  execution and instruction prefetch. The [bus regressions](../crates/rumiga-core/tests/a500_bus.rs)
+  follow the executable FS-UAE reference. No WinUAE run is implied.
+- FS-UAE `src/custom.cpp` models 227 colour clocks per PAL line, the LOF
+  latch in `VPOSW` and field alternation under `BPLCON0.LACE`. The
+  [synthetic PAL tests](../crates/rumiga-core/tests/ocs_regressions.rs)
+  cover instruction overrun, field length and resuming on the extra line.
+
 ## Local A500 capture
 
 The optional desktop embeds `web/out`. With [the toolchain](../TOOLCHAIN.md)

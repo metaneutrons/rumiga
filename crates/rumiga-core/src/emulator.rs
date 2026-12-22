@@ -12,7 +12,6 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
-use m68k::AddressBus;
 use m68k::CpuCore;
 use m68k::NoOpHleHandler;
 use rumiga_platform::TraceSink;
@@ -191,8 +190,10 @@ pub struct Emulator {
     trace_count: u64,
     /// Whether a complete frame has been rendered.
     pub frame_ready: bool,
-    /// Total CPU cycles executed since start.
+    /// Elapsed raster time in CPU clocks, including idle time.
     pub total_cycles: u64,
+    // Instructions retire atomically and can cross a scanline boundary.
+    cpu_lead: u32,
     /// First scanline in the current frame that rendered active bitplanes.
     pub first_video_scanline: Option<VideoScanlineSnapshot>,
     /// First active bitplane scanlines in the current frame.
@@ -284,6 +285,7 @@ impl Emulator {
             trace_count: 0,
             frame_ready: false,
             total_cycles: 0,
+            cpu_lead: 0,
             first_video_scanline: None,
             early_video_scanlines: Vec::new(),
             last_video_scanline: None,
@@ -495,8 +497,15 @@ impl Emulator {
 
     /// Run one full frame of the selected video standard.
     ///
-    /// 312 scanlines under PAL, 262 under NTSC.
+    /// Short fields last 312 PAL or 262 NTSC lines. LOF adds one line.
     pub fn run_frame(&mut self) {
+        self.run_frame_observed(|_, _| {});
+    }
+
+    /// Run one frame and sample the machine immediately before each CPU step.
+    /// The second argument is the elapsed CPU clock count including work in
+    /// the current scanline. Observers should never perform device accesses.
+    pub fn run_frame_observed(&mut self, mut observe: impl FnMut(&Self, u64)) {
         // Replayed input is applied here rather than by the caller, so the ordering
         // between input and emulation is a property of the machine. A shell that
         // applied it itself could get the order wrong and would produce a different
@@ -505,8 +514,20 @@ impl Emulator {
         self.frame_ready = false;
         self.first_video_scanline = None;
         self.early_video_scanlines.clear();
-        for _ in 0..self.chipset.video_standard().scanlines() {
-            self.run_scanline();
+        // A guest can change LOF while the field is running. Follow the
+        // actual wrap, then return to the starting line for mid-field runs.
+        let start = self.chipset.vpos;
+        loop {
+            self.run_scanline_observed(&mut observe);
+            if self.chipset.vpos == 0 {
+                break;
+            }
+        }
+        let last = self
+            .video_standard()
+            .field_last_line(self.chipset.long_field);
+        for _ in 0..start.min(last) {
+            self.run_scanline_observed(&mut observe);
         }
         self.frames_run = self.frames_run.saturating_add(1);
     }
@@ -643,8 +664,11 @@ impl Emulator {
             }
 
             let pc = self.cpu.pc;
-            // Safely read the opcode word at PC
-            let opcode = AddressBus::read_word(&mut self.memory, pc);
+            let opcode = if self.cpu.prefetch_count > 0 {
+                self.cpu.prefetch_queue[0]
+            } else {
+                self.memory.read_word_internal(pc)
+            };
             let (disasm, _) = m68k::dasm::disassemble(pc, opcode, self.cpu.cpu_type);
             let dar = self.cpu.dar;
             let sr = self.cpu.get_sr();
@@ -747,6 +771,10 @@ impl Emulator {
     #[allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
     pub fn dispatch_register_write(&mut self, offset: u16, value: u16) {
         match offset {
+            custom::VPOSW => {
+                self.chipset.write_register(offset, value);
+                self.memory.custom_regs[(custom::VPOSR / 2) as usize] = self.chipset.vposr();
+            }
             custom::BPLCON0 => self.playfield.bplcon0 = value,
             custom::BPLCON1 => self.playfield.bplcon1 = value,
             custom::BPLCON2 => self.playfield.bplcon2 = value,
@@ -956,15 +984,13 @@ impl Emulator {
         &self.framebuffer
     }
 
-    /// Duration of one emulated frame under the selected video standard.
-    ///
-    /// Derived from the colour clock and the scanline count rather than from a
-    /// rounded frame rate, so a PAL frame is 19.968 ms and an NTSC frame 16.615 ms.
-    /// This is emulated time, not host time: the core never reads a host clock. A
-    /// shell that paces against this value follows the standard automatically.
+    /// Duration of the current field at the selected colour clock and LOF setting.
     #[must_use]
     pub const fn frame_period(&self) -> Duration {
-        Duration::from_nanos(self.chipset.video_standard().frame_period_nanos())
+        Duration::from_nanos(
+            self.video_standard()
+                .field_period_nanos(self.chipset.long_field),
+        )
     }
 
     /// Video standard the chipset runs at.
@@ -1011,10 +1037,13 @@ impl Emulator {
             digest.write_u32(register);
         }
         digest.write_u64(self.total_cycles);
+        digest.write_u32(self.cpu_lead);
+        digest.write_u16(self.memory.data_bus);
         digest.write_u16_slice(&self.memory.custom_regs);
         digest.write_u16(self.chipset.intreq);
         digest.write_u16(self.chipset.intena);
         digest.write_u16(self.chipset.dmacon);
+        digest.write_u16(self.chipset.vposr());
         digest.write_u16(self.chipset.vpos);
         digest.write_u16(self.chipset.hpos);
         digest.write_u16(self.chipset.video_standard().digest_tag());
@@ -1350,11 +1379,9 @@ mod tests {
     /// Both runtime profiles must reach this exact value, so the portable and
     /// desktop blitter paths cannot diverge silently.
     ///
-    /// The state digest moves whenever a field joins the digest, which has happened
-    /// twice: M1-013 added the video standard, and M1-009 added the frame counter,
-    /// pending input, CIA state, slow and fast RAM, and per-drive metadata. The frame
-    /// digest has not moved, because the fixture renders no frame.
-    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0xa0f3_bdef_f8fc_a20f, 0x42a5_a130_53f1_6d25);
+    /// The state digest includes LOF, the data bus and CPU lead at the boundary.
+    /// The frame digest stays constant because the fixture renders no frame.
+    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0x7d7f_4463_f362_6ff1, 0x42a5_a130_53f1_6d25);
 
     #[test]
     fn both_runtime_profiles_reach_the_pinned_state() {

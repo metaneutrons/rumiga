@@ -40,6 +40,7 @@ struct MemoryConfigV1 {
 pub(super) struct MemoryStateV1 {
     #[serde(with = "MemoryConfigV1")]
     config: MemoryConfig,
+    data_bus: u16,
     #[serde(with = "serde_bytes")]
     chip_ram: Vec<u8>,
     #[serde(with = "serde_bytes")]

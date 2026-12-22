@@ -14,7 +14,7 @@
 //!
 //! | Value | `WinUAE` symbol | PAL | NTSC |
 //! | --- | --- | --- | --- |
-//! | Total scanlines | `MAXVPOS_PAL` / `MAXVPOS_NTSC` | 312 | 262 |
+//! | Short-field scanlines | `MAXVPOS_PAL` / `MAXVPOS_NTSC` | 312 | 262 |
 //! | Colour clocks per line | `MAXHPOS_PAL` / `MAXHPOS_NTSC` | 227 | 227 |
 //! | Colour clock | `CHIPSET_CLOCK_PAL` / `CHIPSET_CLOCK_NTSC` | 3 546 895 Hz | 3 579 545 Hz |
 //! | Active buffer height | `AMIGA_HEIGHT_MAX_PAL` / `AMIGA_HEIGHT_MAX_NTSC` | 576/2 = 288 | 486/2 = 243 |
@@ -90,7 +90,7 @@ const NTSC_LAST_LINE: u16 = {
 };
 
 impl VideoStandard {
-    /// Total scanlines per frame, including vertical blanking.
+    /// Scanlines per short field, including vertical blanking.
     #[must_use]
     pub const fn scanlines(self) -> u64 {
         match self {
@@ -170,13 +170,21 @@ impl VideoStandard {
         }
     }
 
-    /// Duration of one emulated frame in nanoseconds.
+    pub(crate) const fn field_last_line(self, long: bool) -> u16 {
+        self.last_line() + long as u16
+    }
+
+    /// Duration of one emulated short field in nanoseconds.
     ///
     /// Derived from the line count and the colour clock rather than from a
     /// rounded frame rate, for the reasons ADR-0011 records.
     #[must_use]
     pub const fn frame_period_nanos(self) -> u64 {
-        let cycles = events::CYCLES_PER_SCANLINE * self.scanlines();
+        self.field_period_nanos(false)
+    }
+
+    pub(crate) const fn field_period_nanos(self, long: bool) -> u64 {
+        let cycles = events::CYCLES_PER_SCANLINE * (self.scanlines() + long as u64);
         cycles * 1_000_000_000 / self.colour_clock_hz()
     }
 

@@ -28,6 +28,8 @@ use crate::ide::AtaController;
 use crate::network::MacAddress;
 use crate::video::VideoStandard;
 
+const SLOW_RAM_BASE: u32 = 0x00C0_0000;
+
 /// Custom chip register address range.
 const CUSTOM_BASE: u32 = 0x00DF_F000;
 const CUSTOM_END: u32 = 0x00E0_0000;
@@ -154,6 +156,8 @@ const CUSTOM_REG_COUNT: usize = 256;
 #[allow(clippy::struct_excessive_bools)]
 pub struct AmigaMemory {
     config: MemoryConfig,
+    // Last CPU transfer on the 68000 data bus, including instruction fetches.
+    pub(crate) data_bus: u16,
     /// Amiga chip RAM buffer.
     pub chip_ram: Vec<u8>,
     /// Optional slow RAM at $C00000.
@@ -201,6 +205,7 @@ pub struct AmigaMemory {
 #[allow(clippy::struct_excessive_bools)]
 pub struct MemoryState {
     pub config: MemoryConfig,
+    pub data_bus: u16,
     pub chip_ram: Vec<u8>,
     pub slow_ram: Vec<u8>,
     pub fast_ram: Vec<u8>,
@@ -228,6 +233,7 @@ impl AmigaMemory {
     pub(crate) fn into_state(self) -> MemoryState {
         MemoryState {
             config: self.config,
+            data_bus: self.data_bus,
             chip_ram: self.chip_ram,
             slow_ram: self.slow_ram,
             fast_ram: self.fast_ram,
@@ -257,6 +263,7 @@ impl MemoryState {
     pub(crate) fn into_memory(self) -> AmigaMemory {
         AmigaMemory {
             config: self.config,
+            data_bus: self.data_bus,
             chip_ram: self.chip_ram,
             slow_ram: self.slow_ram,
             fast_ram: self.fast_ram,
@@ -315,6 +322,7 @@ impl AmigaMemory {
 
         Self {
             config,
+            data_bus: u16::MAX,
             chip_ram,
             slow_ram,
             fast_ram,
@@ -603,9 +611,44 @@ impl AmigaMemory {
         }
     }
 
+    fn slow_ram_offset(&self, addr: u32) -> Option<usize> {
+        let offset = addr.checked_sub(SLOW_RAM_BASE)?;
+        (addr < GAYLE_LOW_START && offset < self.config.slow_ram_size).then_some(offset as usize)
+    }
+
+    // A500/A500+ Gary decode. Slow RAM overlays the low custom banks.
+    // FS-UAE 3.2.35 src/memory.cpp maps C0..DF, then removes D8..DD.
+    // Decode before both byte and word dispatch, including the DE bank.
+    fn decode_address(&self, addr: u32) -> u32 {
+        if !self.config.gayle_cia_decode
+            && (((SLOW_RAM_BASE..GAYLE_LOW_START).contains(&addr)
+                && self.slow_ram_offset(addr).is_none())
+                || (0x00de_0000..CUSTOM_END).contains(&addr))
+        {
+            CUSTOM_BASE | (addr & 0x1ff)
+        } else {
+            addr
+        }
+    }
+
+    // FS-UAE 3.2.35 dummy_get_safe selects the previous transfer's byte
+    // lane. A word read samples both lanes before changing the latch.
+    fn floating_byte(&self, addr: u32) -> u8 {
+        if !self.config.gayle_cia_decode
+            && matches!(
+                self.config.cpu_type,
+                m68k::CpuType::M68000 | m68k::CpuType::M68010
+            )
+        {
+            self.data_bus.to_be_bytes()[(addr & 1) as usize]
+        } else {
+            0xff
+        }
+    }
+
     /// Read a byte from the memory map.
     fn read_byte_internal(&mut self, addr: u32) -> u8 {
-        let addr = addr; // 32-bit logical address bus
+        let addr = self.decode_address(addr);
 
         // Overlay: ROM mapped at 0x000000 after reset
         if self.overlay && addr < self.config.rom_size {
@@ -633,7 +676,7 @@ impl AmigaMemory {
 
         // PCMCIA common: 0x00600000–0x009FFFFF
         if (PCMCIA_COMMON_START..PCMCIA_COMMON_END).contains(&addr) {
-            return 0xFF;
+            return self.floating_byte(addr);
         }
 
         // PCMCIA attribute: 0x00A00000–0x00A7FFFF
@@ -654,16 +697,12 @@ impl AmigaMemory {
             return 0xFF;
         }
 
-        // Slow RAM: 0xC00000–0xC80000
-        if self.config.slow_ram_size > 0 && (0x00C0_0000..0x00C8_0000).contains(&addr) {
-            let offset = addr - 0x00C0_0000;
-            if offset < self.config.slow_ram_size {
-                return self.slow_ram[offset as usize];
-            }
+        if let Some(offset) = self.slow_ram_offset(addr) {
+            return self.slow_ram[offset];
         }
 
         // Gayle Low Space: 0x00D80000–0x00DCFFFF
-        if (GAYLE_LOW_START..GAYLE_LOW_END).contains(&addr) {
+        if self.config.gayle_cia_decode && (GAYLE_LOW_START..GAYLE_LOW_END).contains(&addr) {
             match addr {
                 GAYLE_CS_ADDR => return self.read_gayle_status(),
                 GAYLE_IRQ_ADDR => return self.gayle_irq,
@@ -679,7 +718,7 @@ impl AmigaMemory {
         }
 
         // Gayle High Space: 0x00DD0000–0x00DEFFFF
-        if (GAYLE_HIGH_START..GAYLE_HIGH_END).contains(&addr) {
+        if self.config.gayle_cia_decode && (GAYLE_HIGH_START..GAYLE_HIGH_END).contains(&addr) {
             let offset = addr & 0xFFFF;
             if offset == 0x1000 {
                 let cnt = self.gayle_id_cnt.get();
@@ -729,13 +768,13 @@ impl AmigaMemory {
             }
         }
 
-        // Unmapped — return open bus (0xFF) like real hardware
-        0xFF
+        // Includes the Zorro II configuration window when no board responds.
+        self.floating_byte(addr)
     }
 
     /// Write a byte to the memory map.
     fn write_byte_internal(&mut self, addr: u32, value: u8) {
-        let addr = addr; // 32-bit logical address bus
+        let addr = self.decode_address(addr);
 
         // Chip RAM
         if addr < self.config.chip_ram_size {
@@ -790,17 +829,13 @@ impl AmigaMemory {
             return;
         }
 
-        // Slow RAM
-        if self.config.slow_ram_size > 0 && (0x00C0_0000..0x00C8_0000).contains(&addr) {
-            let offset = addr - 0x00C0_0000;
-            if offset < self.config.slow_ram_size {
-                self.slow_ram[offset as usize] = value;
-                return;
-            }
+        if let Some(offset) = self.slow_ram_offset(addr) {
+            self.slow_ram[offset] = value;
+            return;
         }
 
         // Gayle Low Space: 0x00D80000–0x00DCFFFF
-        if (GAYLE_LOW_START..GAYLE_LOW_END).contains(&addr) {
+        if self.config.gayle_cia_decode && (GAYLE_LOW_START..GAYLE_LOW_END).contains(&addr) {
             match addr {
                 GAYLE_CS_ADDR => {
                     self.gayle_status = value;
@@ -824,7 +859,7 @@ impl AmigaMemory {
         }
 
         // Gayle High Space: 0x00DD0000–0x00DEFFFF
-        if (GAYLE_HIGH_START..GAYLE_HIGH_END).contains(&addr) {
+        if self.config.gayle_cia_decode && (GAYLE_HIGH_START..GAYLE_HIGH_END).contains(&addr) {
             self.gayle_id_cnt.set(0);
             return;
         }
@@ -855,6 +890,7 @@ impl AmigaMemory {
 impl AmigaMemory {
     /// Copy the state of another `AmigaMemory` instance.
     pub fn copy_from(&mut self, other: &Self) {
+        self.data_bus = other.data_bus;
         self.chip_ram.copy_from_slice(&other.chip_ram);
         self.slow_ram.copy_from_slice(&other.slow_ram);
         self.fast_ram.copy_from_slice(&other.fast_ram);
@@ -877,15 +913,12 @@ impl AmigaMemory {
     }
 }
 
-impl AddressBus for AmigaMemory {
-    fn read_byte(&mut self, addr: u32) -> u8 {
-        self.read_byte_internal(addr)
-    }
-
-    fn read_word(&mut self, addr: u32) -> u16 {
-        let masked = addr;
+impl AmigaMemory {
+    // Diagnostic reads must not replace the word driven by the CPU.
+    pub(crate) fn read_word_internal(&mut self, addr: u32) -> u16 {
+        let masked = self.decode_address(addr);
         // IDE Data Register read: all Gayle data-port aliases map to register 0.
-        if Self::gayle_ide_register(masked) == Some(IDE_DATA_REG) {
+        if self.config.gayle_cia_decode && Self::gayle_ide_register(masked) == Some(IDE_DATA_REG) {
             return self.ide.borrow_mut().read_data_word();
         }
         if let Some(value) = self.read_cia_word(masked) {
@@ -915,6 +948,19 @@ impl AddressBus for AmigaMemory {
         let lo = self.read_byte_internal(addr.wrapping_add(1));
         (u16::from(hi) << 8) | u16::from(lo)
     }
+}
+
+impl AddressBus for AmigaMemory {
+    fn read_byte(&mut self, addr: u32) -> u8 {
+        let value = self.read_byte_internal(addr);
+        self.data_bus = u16::from_be_bytes([value; 2]);
+        value
+    }
+
+    fn read_word(&mut self, addr: u32) -> u16 {
+        self.data_bus = self.read_word_internal(addr);
+        self.data_bus
+    }
 
     fn read_long(&mut self, addr: u32) -> u32 {
         let hi = self.read_word(addr);
@@ -923,13 +969,15 @@ impl AddressBus for AmigaMemory {
     }
 
     fn write_byte(&mut self, addr: u32, value: u8) {
+        self.data_bus = u16::from_be_bytes([value; 2]);
         self.write_byte_internal(addr, value);
     }
 
     fn write_word(&mut self, addr: u32, value: u16) {
-        let masked = addr;
+        self.data_bus = value;
+        let masked = self.decode_address(addr);
         // IDE Data Register write: all Gayle data-port aliases map to register 0.
-        if Self::gayle_ide_register(masked) == Some(IDE_DATA_REG) {
+        if self.config.gayle_cia_decode && Self::gayle_ide_register(masked) == Some(IDE_DATA_REG) {
             self.ide.borrow_mut().write_data_word(value);
             return;
         }

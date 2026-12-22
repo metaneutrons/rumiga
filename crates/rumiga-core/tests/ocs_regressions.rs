@@ -175,3 +175,59 @@ fn scanline_modulos_alternate_only_across_enabled_planes() {
     expected[2] = expected[2].wrapping_add(2);
     assert_eq!(pointers(2, 0xfffc), expected);
 }
+
+// FS-UAE 3.2.35 A500/512K cycle-exact PAL. Trace dispatches 0..262153
+// show constant instruction costs across line boundaries. See also
+// src/custom.cpp (maxhpos_short), 227 color clocks per PAL line.
+#[test]
+fn pal_scanlines_charge_instruction_overrun_exactly_once() {
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.memory.overlay = false;
+    machine.cpu.pc = 0x100;
+    machine.memory.chip_ram_mut()[0x100..0x102].copy_from_slice(&0x60fe_u16.to_be_bytes());
+    // Each BRA.S * takes ten clocks. The next line has six clocks
+    // prepaid by the 46th branch.
+    machine.run_scanline();
+    assert_eq!(machine.total_cycles, 454);
+    let mut resumed = Emulator::restore(machine.suspend().snapshot()).unwrap();
+    let mut first = None;
+    let mut count = 0_u64;
+    resumed.run_frame_observed(|e, clocks| {
+        first.get_or_insert((clocks, e.chipset.hpos));
+        assert_eq!(clocks, 460 + count * 10);
+        count += 1;
+    });
+    assert_eq!(first, Some((460, 3)));
+    assert_eq!(resumed.total_cycles, 313 * 454);
+    assert_eq!(count, (313_u64 * 454).div_ceil(10) - 46);
+}
+
+// FS-UAE 3.2.35 src/custom.cpp: VPOSW, lof_store after reset,
+// maxvpos + lof_store at wrap, and BPLCON0 bit 2 at vertical sync.
+// The reference switches from 141648 to 142102 clocks per PAL field.
+#[test]
+fn pal_field_length_follows_vposw_and_lace() {
+    let mut emu = machine(&[(custom::VPOSW, 0x8000)], &[]);
+    assert_eq!(emu.chipset.vposr(), 0);
+    emu.run_frame();
+    assert_eq!(emu.chipset.vpos, 0);
+    assert_eq!(emu.total_cycles, 313 * 454);
+    assert_eq!(emu.chipset.vposr(), 0x8000);
+    emu.dispatch_register_write(custom::VPOSW, 0);
+    emu.run_frame();
+    assert_eq!(emu.total_cycles, (313 + 312) * 454);
+
+    let mut lace = machine(&[(custom::BPLCON0, 4)], &[]);
+    lace.run_frame();
+    assert_eq!(lace.chipset.vposr(), 0x8000);
+    assert_eq!(lace.total_cycles, 312 * 454);
+    for _ in 0..312 {
+        lace.run_scanline();
+    }
+    assert_eq!(lace.chipset.vpos, 312);
+    let mut resumed = Emulator::restore(lace.suspend().snapshot()).unwrap();
+    resumed.run_scanline();
+    assert_eq!(resumed.chipset.vposr(), 0);
+    assert_eq!(resumed.chipset.vpos, 0);
+    assert_eq!(resumed.total_cycles, (312 + 313) * 454);
+}

@@ -6,9 +6,22 @@
 updates interrupt state and advances devices. `playfield.rs` renders the
 line using the palette changes recorded for it.
 
-The CPU currently runs against a scanline budget. Copper, DMA, interrupts
-and CPU accesses do not yet share a cycle-accurate bus scheduler. Compare
-observable events against a reference before replacing this loop.
+On the A500 the CPU bus retains the last word transferred, including
+prefetches. Byte transfers drive both lanes. An unclaimed read samples this
+value. Installed slow RAM shadows the corresponding custom register mirrors,
+and an active Zorro board takes precedence over a floating slot.
+
+The CPU runs against a scanline budget. Each PAL line advances raster time
+by 454 CPU clocks. An instruction can finish beyond that boundary. The
+machine charges those clocks to the next line before issuing another
+instruction. The LOF latch adds one line to a field. It starts clear and
+changes on writes to `VPOSW` or at wrap when `BPLCON0.LACE` is set.
+`run_frame_observed` lets the host sample the CPU before each step without
+performing a bus transfer.
+
+Copper, DMA, interrupts and CPU accesses do not yet share a cycle-accurate
+bus scheduler. Compare observable events against a reference before
+replacing this loop.
 `step_instruction` is useful for CPU tests. It cannot certify machine timing.
 
 `rumiga-platform` defines the platform boundary. The stock core builds
@@ -162,7 +175,8 @@ payload must fit in 4 GiB minus one byte, including mounted images.
 The v1 layout targets the m68k 0.19 interpreter. The host saves the two-word
 prefetch queue, pending bus and exception state, raw 80-bit FP registers,
 address translation caches and pipeline timing at instruction boundaries.
-The earlier development layout for m68k 0.1.5 also used version 1. Its CPU
-record is incompatible and the reader rejects it. Tests pin the stock A500
+Version 1 now also includes the data bus, CPU clocks carried into the next
+scanline and the long-field latch. Earlier development images, including the
+m68k 0.1.5 layout, are incompatible. Tests pin the stock A500
 layout and populated A500 and A1200 images.
 This is a Rumiga-specific format and cannot import UAE save states.

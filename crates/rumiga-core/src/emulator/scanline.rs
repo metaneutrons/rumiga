@@ -10,15 +10,28 @@ use super::{
 use crate::{chipset::HPOS_MAX, copper::CopperAction, custom, playfield, sprites::SpriteEngine};
 use m68k::{NoOpHleHandler, StepResult};
 
-const CYCLES_PER_LINE: usize = crate::events::LINE_CLOCKS as usize * 2;
+const CYCLES_PER_LINE: u32 = crate::events::LINE_CLOCKS as u32 * 2;
+
+fn horizontal_position(clocks: u32) -> u16 {
+    u16::try_from(clocks / 2).unwrap_or(HPOS_MAX).min(HPOS_MAX)
+}
 
 impl Emulator {
     /// Execute one scanline worth of emulation.
     pub fn run_scanline(&mut self) {
+        self.run_scanline_observed(&mut |_, _| {});
+    }
+
+    pub(super) fn run_scanline_observed(&mut self, observe: &mut impl FnMut(&Self, u64)) {
         self.audio.filter_active = (self.memory.cia_a_pra & 2) != 0;
+        self.chipset.hpos = horizontal_position(self.cpu_lead);
         self.sync_readable_regs();
-        self.run_cpu_budget();
+        self.run_cpu_budget(observe);
         let vertical_blank = self.chipset.advance_scanline();
+        // Sample LACE before the Copper can change BPLCON0 on line zero.
+        if vertical_blank && self.playfield.bplcon0 & 4 != 0 {
+            self.chipset.long_field = !self.chipset.long_field;
+        }
         let vpos = self.chipset.vpos;
         self.run_copper(vpos);
         self.sync_playfield();
@@ -51,8 +64,8 @@ impl Emulator {
         }
     }
 
-    fn run_cpu_budget(&mut self) {
-        let mut cycles_used: usize = 0;
+    fn run_cpu_budget(&mut self, observe: &mut impl FnMut(&Self, u64)) {
+        let mut cycles_used = self.cpu_lead;
         let mut handler = NoOpHleHandler;
         while cycles_used < CYCLES_PER_LINE {
             self.process_gayle_ide_interrupts();
@@ -63,6 +76,7 @@ impl Emulator {
 
             self.update_interrupt_level();
 
+            observe(self, self.total_cycles + u64::from(cycles_used));
             self.write_trace_line();
             let step_res = self
                 .cpu
@@ -71,21 +85,26 @@ impl Emulator {
                 StepResult::Ok { cycles } => cycles,
                 _ => 0,
             };
-            if cycles <= 0 || self.cpu.is_stopped() {
+            if cycles <= 0 {
                 cycles_used = CYCLES_PER_LINE;
                 break;
             }
-            cycles_used += cycles as usize;
+            cycles_used += cycles.unsigned_abs();
+            if self.cpu.is_stopped() {
+                cycles_used = cycles_used.max(CYCLES_PER_LINE);
+                break;
+            }
             // Update HPOS based on cycles consumed (2 CPU cycles = 1 color clock)
-            self.chipset.hpos = u16::try_from(cycles_used / 2)
-                .unwrap_or(HPOS_MAX)
-                .min(HPOS_MAX);
+            self.chipset.hpos = horizontal_position(cycles_used);
             // Sync beam position so CPU reads of VHPOSR see advancing hpos
             self.memory.custom_regs[(custom::VHPOSR / 2) as usize] =
                 (self.chipset.vpos << 8) | (self.chipset.hpos & 0xFF);
             self.dispatch_guest_writes();
         }
-        self.total_cycles += cycles_used as u64;
+        // The beam advances one line even if the last instruction spilled
+        // into the next. Charge the spill before issuing another instruction.
+        self.cpu_lead = cycles_used - CYCLES_PER_LINE;
+        self.total_cycles += u64::from(CYCLES_PER_LINE);
     }
 
     fn dispatch_guest_writes(&mut self) {
