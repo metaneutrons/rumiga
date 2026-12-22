@@ -48,7 +48,7 @@ serde_bytes = "=0.11.19"
 embuild = "=0.33.8"
 esp-idf-svc = { version = "=0.54.2", default-features = false }
 m68000 = { path = "crates/m68000" }
-m68k = { git = "https://github.com/metaneutrons/m68k-rs.git", rev = "7cb466a061da74c3f0001b7814a3f3295b1e1c65", default-features = false }
+m68k = { git = "https://github.com/metaneutrons/m68k-rs.git", rev = "fa2d23d5ac55d48d5f3b51952d3b2e3c4a79a0c0", default-features = false }
 minifb = "0.29"
 rumiga-api = { path = "crates/rumiga-api" }
 rumiga-core = { path = "crates/rumiga-core" }

@@ -12,6 +12,7 @@ import tempfile
 TOPICS = {
     "fix/68000-jsr-prefetch": None,
     "fix/step-interrupt-entry": None,
+    "fix/68060-halt": "fix/step-interrupt-entry",
     "feat/sampled-ipl": "fix/step-interrupt-entry",
     "feat/68000-bus-timing": None,
     "fork/portable-interpreter": "feat/sampled-ipl",
