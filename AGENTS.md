@@ -31,8 +31,9 @@ slow RAM as a separate configuration. Kickstart 1.3 is a private test input.
 
 - Work on Amiga hardware in `crates/rumiga-core`. Keep CPU changes on
   separate branches in the [m68k fork](docs/m68k.md). Mirror upstream
-  `master` exactly and rebuild `next` from the topics. Never commit directly
-  to either branch. Pin a tested SHA in Rumiga. `crates/m68000` provides
+  `master` by fast-forward only. Build `next` exclusively from topic merges.
+  If a merge conflicts, rebase the affected topic and rebuild `next`.
+  Pin a tested SHA in Rumiga. `crates/m68000` provides
   an independent test reference. Keep host time and I/O in adapters.
 - Firmware, ESP, web/REST and networking are frozen. Limit maintenance to
   security, reproducibility or an explicitly approved scope change. Use the

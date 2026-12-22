@@ -455,15 +455,24 @@ fn run_lockfile_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
 
 fn run_host_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
     verify_host_tools(root, manifest, false)?;
-    for script in [
-        "scripts/test_compatibility_report.py",
-        "scripts/test_m68k_next.py",
-    ] {
-        let mut tests = Command::new("python3");
-        tests.current_dir(root).args(["-B", script]);
-        run_checked(&mut tests, script)?;
-    }
-
+    let mut reports = Command::new("python3");
+    reports
+        .current_dir(root)
+        .args(["-B", "scripts/test_compatibility_report.py"]);
+    run_checked(&mut reports, "capture report tests")?;
+    run_cargo(
+        root,
+        manifest,
+        &[
+            "test",
+            "--locked",
+            "-p",
+            "rumiga-xtask",
+            "--",
+            "m68k_next::tests",
+        ],
+        "m68k fork rebuild tests",
+    )?;
     run_cargo(
         root,
         manifest,
