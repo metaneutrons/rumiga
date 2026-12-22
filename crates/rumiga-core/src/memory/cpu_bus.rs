@@ -121,6 +121,7 @@ impl<'a> CpuBus<'a> {
     // With BLITPRI clear the CPU wins after three contested slots.
     fn chip_wait(&mut self, begin: u64) -> u32 {
         let mut wait = 0;
+        let mut contested = 0;
         let dma = self.devices.blitter.active() && self.devices.chipset.dmaen(custom::DMA_BLITTER);
         loop {
             let time = begin + u64::from(wait);
@@ -134,17 +135,25 @@ impl<'a> CpuBus<'a> {
                 self.advance_to(time);
             }
             let next_line = line_clock >= u64::from(LINE_CLOCKS) * 2;
+            let requested = dma && self.devices.blitter.wants_bus();
             if !self.devices.reserved_slot(self.line, h, next_line) {
                 // FS-UAE dma_cycle grants the fourth slot before running
                 // the blitter, even when it would have been an idle phase.
-                let yield_cpu = wait >= 6 && self.devices.chipset.dmacon & custom::DMA_BLITPRI == 0;
+                let yield_cpu =
+                    contested >= 3 && self.devices.chipset.dmacon & custom::DMA_BLITPRI == 0;
                 if dma && yield_cpu && self.devices.blitter.needs_free_slot() {
                     self.devices.blitter.defer_slot();
                     break;
                 }
-                if !dma || !self.devices.blitter.wants_bus() {
+                if !requested {
                     break;
                 }
+            }
+            // FS-UAE decide_blitter counts a blocked area transfer,
+            // but not an idle phase stalled by another DMA owner.
+            // decide_blitter_line counts both kinds of stall.
+            if requested || (dma && self.devices.blitter.line_mode()) {
+                contested += 1;
             }
             wait += 2;
         }

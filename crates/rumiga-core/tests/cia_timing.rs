@@ -480,6 +480,30 @@ fn pending_final_destination_survives_suspend_at_hsync() {
     assert!(emu.suspend().snapshot().blitter.pending_d.is_none());
 }
 
+// FS-UAE 3.2.35 dma_cycle and decide_blitter. Shift the BCD blit
+// by two slots while keeping the JSR at clock 440. Only the first
+// alignment stalls an idle blitter phase on the end-of-line strobe.
+#[test]
+fn area_blit_idle_stall_does_not_count_towards_a_forced_cpu_slot() {
+    for (padding, expected) in [(0, 474), (1, 466)] {
+        let mut code = blitter_program(0x071a);
+        code.extend([0x207c, 0xdf, 0xf058, 0x7040]); // BLTSIZE, one row of 64 words
+        code.extend(vec![0x4e71; padding]);
+        code.push(0x3080);
+        code.extend(vec![0x4e71; 75 - padding]);
+        code.extend([0x4eb9, 0xfc, 0x0200]); // JSR $FC0200
+        code.resize((0x200 - 8) / 2, 0x4e71);
+        code.push(0x4e71);
+        let mut calls = Vec::new();
+        machine(&code).run_frame_observed(|e, t| {
+            if matches!(e.cpu.pc, 0xfc_00ce | 0xfc_0200) {
+                calls.push((t, e.cpu.dar[15]));
+            }
+        });
+        assert_eq!(calls, [(440, 0x40000), (expected, 0x3fffc)]);
+    }
+}
+
 // FS-UAE 3.2.35 decide_blitter_line and dma_cycle. Refresh and
 // the CPU grant after three waits both displace the line sequencer.
 #[test]

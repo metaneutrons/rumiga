@@ -121,6 +121,11 @@ Agreement on control bits says nothing about current blitter status.
   The word read at 198 contends with the last D slot and ends at 208
   (`blit_cycle_diagram_finald`). In line mode the reads at 456 and 482
   finish at 470 and 490 (`decide_blitter_line`, `dma_cycle`).
+  In the BCD area probe a JSR starts at 440. The strobe at slot 226
+  blocks an idle phase without incrementing `blitter_nasty`. The two
+  stack writes take slots 0 and 6 on the next line, so the target starts
+  at 474. Delaying BLTSIZE by one NOP with the JSR still at 440 gives
+  466 instead (`decide_blitter`, `dma_cycle`).
 - FS-UAE `src/custom.cpp` (`update_copper`, `COP_start_delay`,
   `COP_strobe_delay1/2`) fetches one word per four CPU clocks.
   The fourth MOVE of the synthetic list raises COPER at clock 268.

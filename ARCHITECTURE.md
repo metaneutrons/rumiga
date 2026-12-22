@@ -56,6 +56,8 @@ BLTSIZE arms an operation. Both blitter and master DMA must be enabled
 for it to advance. The blitter processes one area word or line pixel at
 a time and preserves its pipeline when DMA is paused. The CPU and
 blitter share the same strobe, refresh, bitplane and Copper reservations.
+For CPU priority, a reserved slot counts against an area blit only
+when it blocks a transfer. In line mode a blocked idle phase also counts.
 Area blits with a destination keep the final write pending for an idle
 slot and a D slot after BUSY clears. The busy and zero flags feed
 DMACONR. Desktop v1 stores the pending write, shifter and

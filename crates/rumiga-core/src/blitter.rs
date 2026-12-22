@@ -273,10 +273,14 @@ impl BlitterState {
         self.bltbold = value;
     }
 
+    pub(crate) fn line_mode(&self) -> bool {
+        self.bltcon1 & 1 != 0
+    }
+
     // FS-UAE 3.2.35 blitter.cpp blit_cycle_diagram. B requires a
     // separate slot, as do C and D together. Fill can add an idle slot.
     fn word_cost(&self) -> u8 {
-        if self.bltcon1 & 1 != 0 {
+        if self.line_mode() {
             return 8;
         }
         let b = self.bltcon0 & USE_B != 0;
@@ -301,7 +305,7 @@ impl BlitterState {
             return false;
         }
         let slot = (cost - self.word_clocks) / 2;
-        if self.bltcon1 & 1 != 0 {
+        if self.line_mode() {
             return slot % 2 == 1 && self.bltcon0 & USE_C != 0;
         }
         let b = self.bltcon0 & USE_B != 0;
@@ -393,7 +397,7 @@ impl BlitterState {
     }
 
     fn step_word(&mut self, chip_ram: &mut [u8]) {
-        if self.bltcon1 & 1 != 0 {
+        if self.line_mode() {
             self.line_pixel(chip_ram);
             self.row += 1;
         } else {
