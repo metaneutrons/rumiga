@@ -14,10 +14,11 @@
 //!
 //! | Value | `WinUAE` symbol | PAL | NTSC |
 //! | --- | --- | --- | --- |
-//! | Total scanlines | `MAXVPOS_PAL` / `MAXVPOS_NTSC` | 312 | 262 |
+//! | Short-field scanlines | `MAXVPOS_PAL` / `MAXVPOS_NTSC` | 312 | 262 |
 //! | Colour clocks per line | `MAXHPOS_PAL` / `MAXHPOS_NTSC` | 227 | 227 |
 //! | Colour clock | `CHIPSET_CLOCK_PAL` / `CHIPSET_CLOCK_NTSC` | 3 546 895 Hz | 3 579 545 Hz |
 //! | Active buffer height | `AMIGA_HEIGHT_MAX_PAL` / `AMIGA_HEIGHT_MAX_NTSC` | 576/2 = 288 | 486/2 = 243 |
+//! | End of vertical sync | `VSYNC_ENDLINE_PAL` / `VSYNC_ENDLINE_NTSC` | 5 | 6 |
 //! | First line after vertical blank | `VBLANK_ENDLINE_PAL` / `VBLANK_ENDLINE_NTSC` | 26 | 21 |
 //! | `BEAMCON0` reset value | `BEAMCON0_PAL` | `0x0020` | `0x0000` |
 //! | `VPOSR` standard bit | `csbit` in `VPOSR()` | clear | `0x1000` |
@@ -90,7 +91,15 @@ const NTSC_LAST_LINE: u16 = {
 };
 
 impl VideoStandard {
-    /// Total scanlines per frame, including vertical blanking.
+    /// Line where the vertical sync pulse ends and clocks CIA-A TOD.
+    pub(crate) const fn vsync_end_line(self) -> u16 {
+        match self {
+            Self::Pal => 5,
+            Self::Ntsc => 6,
+        }
+    }
+
+    /// Scanlines per short field, including vertical blanking.
     #[must_use]
     pub const fn scanlines(self) -> u64 {
         match self {
@@ -136,14 +145,25 @@ impl VideoStandard {
 
     /// First line after vertical blanking.
     ///
-    /// Recorded for conformance rather than used by the renderer, which derives
-    /// the vertical window from `DIWSTRT` as the hardware does.
+    /// The framebuffer starts here regardless of the programmed `DIWSTRT`.
+    /// FS-UAE 3.2.35 drawing.cpp uses minfirstline as the raster origin.
     #[must_use]
     pub const fn first_visible_line(self) -> u16 {
         match self {
             Self::Pal => 26,
             Self::Ntsc => 21,
         }
+    }
+
+    /// Clip a half-open range of beam lines to active framebuffer rows.
+    #[must_use]
+    pub fn framebuffer_rows(self, lines: core::ops::Range<u16>) -> core::ops::Range<u16> {
+        let row = |line: u16| {
+            line.saturating_sub(self.first_visible_line())
+                .min(self.active_height())
+        };
+        let start = row(lines.start);
+        start..row(lines.end).max(start)
     }
 
     /// Value the chipset reports in `BEAMCON0`.
@@ -170,13 +190,21 @@ impl VideoStandard {
         }
     }
 
-    /// Duration of one emulated frame in nanoseconds.
+    pub(crate) const fn field_last_line(self, long: bool) -> u16 {
+        self.last_line() + long as u16
+    }
+
+    /// Duration of one emulated short field in nanoseconds.
     ///
     /// Derived from the line count and the colour clock rather than from a
     /// rounded frame rate, for the reasons ADR-0011 records.
     #[must_use]
     pub const fn frame_period_nanos(self) -> u64 {
-        let cycles = events::CYCLES_PER_SCANLINE * self.scanlines();
+        self.field_period_nanos(false)
+    }
+
+    pub(crate) const fn field_period_nanos(self, long: bool) -> u64 {
+        let cycles = events::CYCLES_PER_SCANLINE * (self.scanlines() + long as u64);
         cycles * 1_000_000_000 / self.colour_clock_hz()
     }
 
@@ -241,6 +269,15 @@ mod tests {
                 "the beam must wrap exactly at the end of a frame"
             );
         }
+    }
+
+    #[test]
+    fn framebuffer_rows_clip_at_both_edges_of_each_standard() {
+        assert_eq!(VideoStandard::Pal.framebuffer_rows(44..300), 18..274);
+        assert_eq!(VideoStandard::Pal.framebuffer_rows(5..320), 0..288);
+        assert_eq!(VideoStandard::Ntsc.framebuffer_rows(44..300), 23..243);
+        assert!(VideoStandard::Ntsc.framebuffer_rows(0..21).is_empty());
+        assert!(VideoStandard::Pal.framebuffer_rows(320..340).is_empty());
     }
 
     #[test]

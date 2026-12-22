@@ -12,6 +12,9 @@ export const API_PATHS = {
   machineResume: '/api/machine/resume',
   machineStart: '/api/machine/start',
   machineStop: '/api/machine/stop',
+  machineStates: '/api/machine/states',
+  machineStateSave: '/api/machine/state/save',
+  machineStateLoad: '/api/machine/state/load',
   machineFloppyInsert: '/api/machine/floppy/insert',
   machineFloppyEject: '/api/machine/floppy/eject',
   machineAudioSeparation: '/api/machine/audio/separation',
@@ -40,6 +43,21 @@ export interface FileListResponse {
 
 export interface FormatRequest {
   confirm_token: string;
+}
+
+export interface SaveStateRequest {
+  name: string;
+  overwrite?: boolean;
+}
+
+export interface LoadStateRequest {
+  name: string;
+}
+
+export interface SavedState {
+  name: string;
+  size: number;
+  modified_unix_ms: number;
 }
 
 export interface FloppyInsertRequest {
@@ -156,7 +174,10 @@ export interface MachineConfig {
   network: NetworkConfig;
 }
 
+export type MachineLifecycle = 'Running' | 'Suspended' | 'Stopped';
+
 export interface MachineStatus {
+  lifecycle: MachineLifecycle;
   running: boolean;
   fps: number;
   model: AmigaModel;
@@ -220,6 +241,9 @@ export const API_ENDPOINTS = [
   { method: 'POST', path: '/api/machine/resume', response_format: 'Json' },
   { method: 'POST', path: '/api/machine/start', response_format: 'Json' },
   { method: 'POST', path: '/api/machine/stop', response_format: 'Json' },
+  { method: 'GET', path: '/api/machine/states', response_format: 'Json' },
+  { method: 'POST', path: '/api/machine/state/save', response_format: 'Json' },
+  { method: 'POST', path: '/api/machine/state/load', response_format: 'Json' },
   { method: 'POST', path: '/api/machine/floppy/insert', response_format: 'Json' },
   { method: 'POST', path: '/api/machine/floppy/eject', response_format: 'Json' },
   { method: 'POST', path: '/api/machine/audio/separation', response_format: 'Json' },
@@ -320,6 +344,18 @@ export function getMachineConfig(): Promise<ApiResponse<MachineConfig>> {
 
 export function updateMachineConfig(config: MachineConfig): Promise<ApiResponse<null>> {
   return request(API_PATHS.machineConfig, json(config, 'PUT'));
+}
+
+export function listMachineStates(): Promise<ApiResponse<SavedState[]>> {
+  return request(API_PATHS.machineStates, { cache: 'no-store' });
+}
+
+export function saveMachineState(body: SaveStateRequest): Promise<ApiResponse<null>> {
+  return request(API_PATHS.machineStateSave, json(body));
+}
+
+export function loadMachineState(body: LoadStateRequest): Promise<ApiResponse<null>> {
+  return request(API_PATHS.machineStateLoad, json(body));
 }
 
 export function startMachine(): Promise<ApiResponse<null>> {

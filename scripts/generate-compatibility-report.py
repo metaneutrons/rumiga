@@ -698,7 +698,7 @@ def render_report(
         "",
         "## Status Rules",
         "",
-        "- `measured` records a validated local capture. Compatibility with UAE has not been tested.",
+        "- `measured` records a validated local capture. The capture alone does not establish UAE compatibility.",
         "- `partial` records limited evidence such as a static interface check.",
         "- `fail`: schema, viewport edge, boot workaround, RDB, or required network contract failed.",
         "- `skipped-missing-assets`: cataloged scenario was not run because local ROM/media inputs were not supplied.",

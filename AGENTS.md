@@ -34,6 +34,9 @@ slow RAM as a separate configuration. Kickstart 1.3 is a private test input.
 - Firmware, ESP, web/REST and networking are frozen. Limit maintenance to
   security, reproducibility or an explicitly approved scope change. Use the
   desktop for local diagnostics and captures. Archive files are historical.
+- Keep the workspace MSRV four minor releases behind pinned stable Rust,
+  with patch zero. All crates inherit `rust-version.workspace = true`.
+  Follow [the toolchain policy](TOOLCHAIN.md) when updating Rust.
 - Run the focused regression, then `cargo test --locked`,
   `cargo clippy --locked --all-targets -- -D warnings`,
   `cargo fmt --all -- --check` and `python3 -B scripts/test_compatibility_report.py`.

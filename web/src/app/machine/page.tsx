@@ -1,10 +1,12 @@
 'use client';
 
+import MachineStates from '../MachineStates';
 import { useEffect, useState } from 'react';
 import {
   getMachineConfig,
   updateMachineConfig,
   startMachine,
+  resumeMachine,
   stopMachine,
   getMachineStatus,
   getSupportBundle,
@@ -12,7 +14,6 @@ import {
   ejectFloppy,
   type MachineConfig,
   type MachineStatus,
-  type AmigaModel,
   type ScalingMode,
   type ViewportMode,
   type ViewportPreset,
@@ -34,7 +35,7 @@ const DEFAULT_FLOPPY_SPEED_PERCENT: FloppySpeedPercent = 100;
 const FLOPPY_SPEED_OPTIONS: FloppySpeedPercent[] = [100, 200, 400, 800, 0];
 const HDF_WRITE_POLICIES: { value: HdfWritePolicy; label: string }[] = [
   { value: 'ReadOnly', label: 'Read-only session' },
-  { value: 'Writeback', label: 'Writeback on exit' },
+  { value: 'Writeback', label: 'Writeback on stop or exit' },
 ];
 const NETWORK_BACKENDS: { value: NetworkBackend; label: string }[] = [
   { value: 'Disabled', label: 'Disabled' },
@@ -152,9 +153,10 @@ export default function MachinePage() {
     }
   }
 
-  async function handleStart() {
+  async function handleStartOrResume() {
+    setError(null);
     try {
-      const r = await startMachine();
+      const r = await (status?.lifecycle === 'Suspended' ? resumeMachine() : startMachine());
       if (!r.success) setError(r.error ?? 'Start failed');
       else await refreshConfigAndStatus();
     } catch (err: unknown) {
@@ -163,6 +165,7 @@ export default function MachinePage() {
   }
 
   async function handleStop() {
+    setError(null);
     try {
       const r = await stopMachine();
       if (!r.success) setError(r.error ?? 'Stop failed');
@@ -240,35 +243,44 @@ export default function MachinePage() {
           >
             {supportBusy ? 'Bundling' : 'Support JSON'}
           </button>
-          {status?.running ? (
+          {status && <span className="self-center text-sm text-zinc-400">{status.lifecycle}</span>}
+          {status && status.lifecycle !== 'Stopped' && (
             <button
               onClick={handleStop}
               className="rounded bg-red-700 px-3 py-1.5 text-sm font-medium hover:bg-red-600"
             >
               Stop
             </button>
-          ) : (
+          )}
+          {status && status.lifecycle !== 'Running' && (
             <button
-              onClick={handleStart}
+              onClick={handleStartOrResume}
               className="rounded bg-green-700 px-3 py-1.5 text-sm font-medium hover:bg-green-600"
             >
-              Start
+              {status.lifecycle === 'Suspended' ? 'Resume' : 'Start'}
             </button>
           )}
         </div>
       </div>
 
       {error && <p className="text-red-400">{error}</p>}
+      {status?.lifecycle === 'Suspended' && (
+        <p className="text-sm text-amber-300">
+          Changes take effect on resume. Stop ends the session and discards pending changes.
+        </p>
+      )}
+
+      <MachineStates lifecycle={status?.lifecycle} onLoaded={refreshConfigAndStatus} />
 
       <form onSubmit={handleSave} className="space-y-4 max-w-lg">
-        <fieldset className="space-y-3">
+        <fieldset disabled className="space-y-3">
           <legend className="text-lg font-semibold">Hardware</legend>
+          <p className="text-sm text-zinc-400">Configured at desktop launch.</p>
 
           <label className="block">
             <span className="text-sm text-zinc-400">Model</span>
             <select
               value={config.model}
-              onChange={(e) => { setConfig({ ...config, model: e.target.value as AmigaModel }); }}
               className="mt-1 block w-full rounded border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm"
             >
               <option value="A500">A500</option>
@@ -283,7 +295,6 @@ export default function MachinePage() {
               <input
                 type="number"
                 value={config.chip_ram_kb}
-                onChange={(e) => { setConfig({ ...config, chip_ram_kb: Number(e.target.value) }); }}
                 className="mt-1 block w-full rounded border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm"
               />
             </label>
@@ -292,7 +303,6 @@ export default function MachinePage() {
               <input
                 type="number"
                 value={config.slow_ram_kb}
-                onChange={(e) => { setConfig({ ...config, slow_ram_kb: Number(e.target.value) }); }}
                 className="mt-1 block w-full rounded border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm"
               />
             </label>
@@ -301,7 +311,6 @@ export default function MachinePage() {
               <input
                 type="number"
                 value={config.fast_ram_kb}
-                onChange={(e) => { setConfig({ ...config, fast_ram_kb: Number(e.target.value) }); }}
                 className="mt-1 block w-full rounded border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm"
               />
             </label>
@@ -312,7 +321,6 @@ export default function MachinePage() {
             <input
               type="text"
               value={config.rom_file}
-              onChange={(e) => { setConfig({ ...config, rom_file: e.target.value }); }}
               className="mt-1 block w-full rounded border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm"
             />
           </label>
@@ -373,14 +381,14 @@ export default function MachinePage() {
           ))}
         </fieldset>
 
-        <fieldset className="space-y-3">
+        <fieldset disabled className="space-y-3">
           <legend className="text-lg font-semibold">Hard Drive</legend>
+          <p className="text-sm text-zinc-400">Configured at desktop launch.</p>
           <label className="block">
             <span className="text-sm text-zinc-400">Gayle IDE HDF</span>
             <input
               type="text"
               value={config.hdf_path ?? ''}
-              onChange={(e) => { setConfig({ ...config, hdf_path: e.target.value || null }); }}
               placeholder="(empty)"
               className="mt-1 block w-full rounded border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm"
             />
@@ -389,8 +397,6 @@ export default function MachinePage() {
             <span className="text-sm text-zinc-400">Write policy</span>
             <select
               value={config.hdf_write_policy}
-              onChange={(e) => { setConfig({ ...config, hdf_write_policy: e.target.value as HdfWritePolicy }); }
-              }
               className="mt-1 block w-full rounded border border-zinc-700 bg-zinc-800 px-3 py-2 text-sm"
             >
               {HDF_WRITE_POLICIES.map((policy) => (

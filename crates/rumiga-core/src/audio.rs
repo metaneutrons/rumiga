@@ -17,7 +17,7 @@
 pub const NUM_CHANNELS: usize = 4;
 
 /// PAL color clock frequency in Hz.
-pub const AMIGA_CLOCK_PAL: u32 = 3_546_895;
+pub const AMIGA_CLOCK_PAL: u32 = crate::events::PAL_CLOCK_HZ;
 
 /// Output sample rate in Hz.
 pub const OUTPUT_SAMPLE_RATE: u32 = 44_100;
@@ -79,23 +79,26 @@ impl Default for AudioChannel {
     }
 }
 
-/// Paula audio state for all four channels.
-#[derive(Clone, Debug)]
-pub struct AudioState {
-    /// The four audio channels.
-    pub channels: [AudioChannel; NUM_CHANNELS],
-    /// Per-channel stereo mix configuration.
-    pub channel_mix: [ChannelMix; NUM_CHANNELS],
-    /// Fractional accumulator for sample generation (clock ticks carried over).
-    frac_accum: u32,
-    /// Left filter state for digital low-pass filtering.
-    pub filter_state_l: f32,
-    /// Right filter state for digital low-pass filtering.
-    pub filter_state_r: f32,
-    /// Whether the low-pass audio filter (LED filter) is active.
-    pub filter_active: bool,
-    /// Whether the IIR filter state has been initialized with the first sample.
-    pub filter_initialized: bool,
+crate::state::device_state! {
+    AudioSnapshot;
+    /// Paula audio state for all four channels.
+    #[derive(Clone, Debug)]
+    pub struct AudioState {
+        /// The four audio channels.
+        pub channels: [AudioChannel; NUM_CHANNELS],
+        /// Per-channel stereo mix configuration.
+        pub channel_mix: [ChannelMix; NUM_CHANNELS],
+        /// Fractional accumulator for sample generation (clock ticks carried over).
+        frac_accum: u32,
+        /// Left filter state for digital low-pass filtering.
+        pub filter_state_l: f32,
+        /// Right filter state for digital low-pass filtering.
+        pub filter_state_r: f32,
+        /// Whether the low-pass audio filter (LED filter) is active.
+        pub filter_active: bool,
+        /// Whether the IIR filter state has been initialized with the first sample.
+        pub filter_initialized: bool,
+    }
 }
 
 impl AudioState {

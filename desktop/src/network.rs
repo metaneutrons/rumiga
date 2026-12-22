@@ -54,6 +54,17 @@ impl DesktopNetworkBackend {
         Ok(())
     }
 
+    /// Release guest connections on power-off. The capture belongs to the host.
+    pub fn disconnect(&mut self) {
+        self.slirp = None;
+    }
+
+    /// Recreate only the host transport. Restoring the saved A2065 registers
+    /// and packet queues is the core's responsibility.
+    pub fn reconnect(&mut self, config: &rumiga_api::NetworkConfig) {
+        self.slirp = config.enabled().then(SlirpBackend::new);
+    }
+
     /// Apply the selected host-network backend to the emulator.
     ///
     /// # Errors

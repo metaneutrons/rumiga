@@ -424,6 +424,16 @@ mod winuae_register_offset_golden_vectors {
 mod winuae_cia_timer_golden_vectors {
     use rumiga_core::cia::CiaState;
 
+    // FS-UAE 3.2.35 cia.cpp, CIASTARTCYCLESCRA. The N+1 countdown
+    // starts after two E-clock edges when CR.START rises.
+    fn wait_for_start(cia: &mut CiaState) {
+        let counters = (cia.timer_a, cia.timer_b);
+        for _ in 0..2 {
+            assert!(!cia.tick());
+            assert_eq!((cia.timer_a, cia.timer_b), counters);
+        }
+    }
+
     /// WinUAE cia.cpp: Timer loaded with N, underflows after N+1 ticks.
     #[test]
     fn test_cia_timer_a_underflows_after_n_plus_1_ticks() {
@@ -436,6 +446,7 @@ mod winuae_cia_timer_golden_vectors {
         // Start timer
         cia.write(0xE, 0x01); // CRA: START
 
+        wait_for_start(&mut cia);
         // Ticks 1..5: no underflow
         for i in 1..=5 {
             assert!(!cia.tick(), "unexpected underflow at tick {i}");
@@ -453,6 +464,7 @@ mod winuae_cia_timer_golden_vectors {
         // Start in one-shot mode (bit 3 = RUNMODE, bit 0 = START)
         cia.write(0xE, 0x09);
 
+        wait_for_start(&mut cia);
         cia.tick(); // 2 -> 1
         cia.tick(); // 1 -> 0
         cia.tick(); // 0 -> underflow, stop
@@ -475,6 +487,7 @@ mod winuae_cia_timer_golden_vectors {
         cia.write(0x5, 0); // TAHI = 0
         cia.write(0xE, 0x01); // CRA: START, continuous
 
+        wait_for_start(&mut cia);
         // First underflow after 4 ticks
         for _ in 0..3 {
             cia.tick();
@@ -531,6 +544,7 @@ mod winuae_cia_timer_golden_vectors {
         cia.write(0x7, 0); // TBHI = 0
         cia.write(0xD, 0x82); // ICR: set TB mask
         cia.write(0xF, 0x01); // CRB: START
+        wait_for_start(&mut cia);
 
         for _ in 0..4 {
             assert!(!cia.tick());
@@ -680,7 +694,7 @@ mod winuae_copper_execution_golden_vectors {
         assert_eq!(copper.pc, pc_before + 4, "SKIP should advance PC by 4");
     }
 
-    /// WinUAE copper.cpp: Danger bit protection blocks writes to $00-$3F.
+    /// FS-UAE 3.2.35 custom.cpp test_copper_dangerous, OCS.
     #[test]
     fn test_copper_danger_bit_blocks_writes_below_0x40() {
         // MOVE to COPCON ($02E) without danger bit
@@ -692,10 +706,10 @@ mod winuae_copper_execution_golden_vectors {
         assert_eq!(action, None, "write below $40 should be blocked");
     }
 
-    /// WinUAE copper.cpp: Danger bit allows writes to $00-$3F when set.
+    /// FS-UAE 3.2.35 custom.cpp test_copper_dangerous, OCS.
     #[test]
-    fn test_copper_danger_bit_allows_writes_below_0x40_when_set() {
-        let (mut copper, ram) = enabled_copper(&[(0x002E, 0x0002)]);
+    fn test_copper_danger_bit_permits_blitter_writes_when_set() {
+        let (mut copper, ram) = enabled_copper(&[(0x0040, 0x0002)]);
         copper.danger = true;
 
         copper.cycle(&ram, 0, 0);
@@ -704,7 +718,7 @@ mod winuae_copper_execution_golden_vectors {
         assert_eq!(
             action,
             Some(CopperAction::WriteRegister {
-                offset: 0x002E,
+                offset: 0x0040,
                 value: 0x0002,
             })
         );

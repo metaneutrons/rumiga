@@ -60,6 +60,9 @@ pub(crate) struct PaletteWrite {
     pub bplcon3: u16,
 }
 
+mod dma;
+pub(crate) use dma::BitplaneLine;
+
 /// Playfield state holding all registers and data needed for bitplane rendering.
 #[derive(Debug, Clone)]
 pub struct PlayfieldState {
@@ -77,6 +80,8 @@ pub struct PlayfieldState {
     pub diwstrt: u16,
     /// Display window stop (lower-right).
     pub diwstop: u16,
+    /// Vertical DIW comparator latch, retained across register writes.
+    pub diw_active: bool,
     /// Display window high bits (ECS).
     pub diwhigh: u16,
     /// Bitplane control register 3 (AGA bank select / LOCT).
@@ -110,6 +115,7 @@ impl PlayfieldState {
             ddfstop: 0,
             diwstrt: 0,
             diwstop: 0,
+            diw_active: false,
             diwhigh: 0,
             bplpt: [0; MAX_PLANES],
             bpldat: [0; MAX_PLANES],
@@ -188,7 +194,12 @@ impl PlayfieldState {
     /// For each pixel position, bitplane bits are combined (plane 0 = LSB) to
     /// form a palette index. Pixels outside the display window use `color[0]`.
     pub fn render_scanline(&mut self, line: u16, chip_ram: &[u8], line_buffer: &mut [u16]) {
-        self.render_with_palette(line, chip_ram, line_buffer, &[]);
+        let (_, _, start, stop) = self.display_window();
+        let mut fetched = BitplaneLine::new();
+        if (start..stop).contains(&line) {
+            fetched.fetch_untimed(self, chip_ram);
+        }
+        self.render_with_palette(&fetched, line_buffer, &[]);
     }
 
     pub(crate) fn apply_palette_write(&mut self, write: PaletteWrite) {
@@ -215,22 +226,17 @@ impl PlayfieldState {
 
     pub(crate) fn render_with_palette(
         &mut self,
-        line: u16,
-        chip_ram: &[u8],
+        fetched: &BitplaneLine,
         line_buffer: &mut [u16],
         mut writes: &[PaletteWrite],
     ) {
-        let (hstart, hstop, vstart, vstop) = self.display_window();
+        let (hstart, hstop, _, _) = self.display_window();
         let bg_color = self.background();
         let mut bg = rgb888_to_rgb565(bg_color);
 
-        let num_planes = self.num_planes().min(MAX_PLANES);
+        let num_planes = fetched.planes;
         let hires = self.bplcon0 & 0x8000 != 0;
         let ham = (self.bplcon0 & 0x0800) != 0;
-        let fetch_words = self.data_fetch_words(hires);
-        let mut words_fetched = 0usize;
-        let mut current_word = None;
-        let line_visible = line >= vstart && line < vstop;
         let source_pixel_offset = self.horizontal_source_pixel_offset(hires, hstart);
 
         let mut hold_r = ((bg_color >> 16) & 0xFF) as u8;
@@ -248,7 +254,7 @@ impl PlayfieldState {
                 writes = rest;
                 bg = rgb888_to_rgb565(self.background());
             }
-            if !line_visible || num_planes == 0 || raster_hpos < hstart || raster_hpos >= hstop {
+            if num_planes == 0 || raster_hpos < hstart || raster_hpos >= hstop {
                 if let Some(dest) = line_buffer.get_mut(usize::from(px)) {
                     *dest = bg;
                 }
@@ -265,23 +271,16 @@ impl PlayfieldState {
             };
 
             let source_word = usize::from(source_px / PIXELS_PER_WORD);
-            if source_word >= fetch_words {
+            if source_word >= fetched.len {
                 if let Some(dest) = line_buffer.get_mut(usize::from(px)) {
                     *dest = bg;
                 }
                 continue;
             }
-            while current_word != Some(source_word) && words_fetched <= source_word {
-                for plane in 0..num_planes {
-                    self.fetch_bitplane_word(plane, chip_ram);
-                }
-                current_word = Some(words_fetched);
-                words_fetched += 1;
-            }
-
             // Combine bits from each plane (bit 15 = leftmost pixel).
             let bit_index = 15 - (source_px % PIXELS_PER_WORD);
-            let color_index = self.color_index_at_bit(num_planes, bit_index);
+            let color_index =
+                Self::color_index_at_bit(&fetched.words[source_word][..num_planes], bit_index);
 
             let rgb = if ham {
                 if num_planes == 8 {
@@ -352,12 +351,6 @@ impl PlayfieldState {
         for write in writes {
             self.apply_palette_write(*write);
         }
-        while line_visible && words_fetched < fetch_words {
-            for plane in 0..num_planes {
-                self.fetch_bitplane_word(plane, chip_ram);
-            }
-            words_fetched += 1;
-        }
     }
 
     const fn horizontal_source_pixel_offset(&self, hires: bool, hstart: u16) -> u16 {
@@ -376,12 +369,12 @@ impl PlayfieldState {
         }
     }
 
-    fn color_index_at_bit(&self, num_planes: usize, bit_index: u16) -> u16 {
-        let mut color_index: u16 = 0;
-        for plane in 0..num_planes {
-            color_index |= ((self.bpldat[plane] >> bit_index) & 1) << plane;
+    fn color_index_at_bit(words: &[u16], bit_index: u16) -> u16 {
+        let mut index = 0;
+        for (plane, word) in words.iter().enumerate() {
+            index |= ((word >> bit_index) & 1) << plane;
         }
-        color_index
+        index
     }
 
     fn data_fetch_words(&self, hires: bool) -> usize {
@@ -395,11 +388,12 @@ impl PlayfieldState {
             return 0;
         }
 
-        if hires {
-            usize::from(((stop - start) / 4) + 2)
-        } else {
-            usize::from(((stop - start) / 8) + 1)
-        }
+        usize::from(Self::fetch_groups(start, stop)) * if hires { 2 } else { 1 }
+    }
+
+    fn fetch_groups(start: u16, stop: u16) -> u16 {
+        // DDFSTOP arms one last whole eight-clock fetch unit.
+        (stop - start).div_ceil(8) + 1
     }
 }
 

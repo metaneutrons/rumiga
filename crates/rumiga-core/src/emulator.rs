@@ -12,9 +12,8 @@
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
-use m68k::AddressBus;
 use m68k::CpuCore;
-use m68k::{NoOpHleHandler, StepResult};
+use m68k::NoOpHleHandler;
 use rumiga_platform::TraceSink;
 
 use core::time::Duration;
@@ -24,7 +23,7 @@ use crate::digest::StateDigest;
 use crate::audio::AudioState;
 use crate::blitter::BlitterState;
 use crate::chipset::CustomChipState;
-use crate::copper::{CopperAction, CopperState};
+use crate::copper::CopperState;
 use crate::custom;
 use crate::events::{EventScheduler, EventType};
 use crate::floppy::FloppyController;
@@ -37,21 +36,25 @@ use rumiga_platform::{BoundedQueue, OverflowPolicy, QueueAdmission};
 
 use crate::replay::{InputEvent, InputRecorder, InputRecording, ReplayError};
 
-/// CPU cycles per scanline (227 color clocks × 2).
-const CYCLES_PER_LINE: usize = 227 * 2;
+mod dma;
+mod scanline;
+mod suspend;
+
+pub use crate::state::{MachineState, StateError};
+pub use suspend::SuspendedMachine;
 
 /// Display width in pixels.
 const DISPLAY_WIDTH: usize = playfield::DISPLAY_WIDTH as usize;
 
 /// Framebuffer size in pixels.
-const FRAMEBUFFER_SIZE: usize = DISPLAY_WIDTH * playfield::DISPLAY_HEIGHT as usize;
+pub(crate) const FRAMEBUFFER_SIZE: usize = DISPLAY_WIDTH * playfield::DISPLAY_HEIGHT as usize;
 
 /// Capacity of the guest keyboard queue.
 ///
 /// The queue drains one event every three frames, so about 17 events per second under
 /// PAL. A burst longer than this capacity loses events, which is what the queue's
 /// counters exist to make visible.
-const MAX_KEY_EVENTS: usize = 16;
+pub const MAX_KEY_EVENTS: usize = 16;
 
 /// Overflow policy for the guest keyboard queue.
 ///
@@ -59,7 +62,7 @@ const MAX_KEY_EVENTS: usize = 16;
 /// a full keyboard buffer does on real hardware: the keystrokes are lost at the source
 /// rather than reordered. This matches the behaviour the previous unnamed bound had, so
 /// the policy makes an existing decision explicit rather than changing it.
-const KEY_EVENT_OVERFLOW: OverflowPolicy = OverflowPolicy::RejectNewest;
+pub const KEY_EVENT_OVERFLOW: OverflowPolicy = OverflowPolicy::RejectNewest;
 
 /// Number of words dumped per bitplane in scanline capture manifests.
 pub const VIDEO_SCANLINE_WORD_DUMP: usize = 48;
@@ -94,38 +97,12 @@ pub struct VideoScanlineSnapshot {
     pub bpl1mod: u16,
     /// Even bitplane modulo.
     pub bpl2mod: u16,
-    /// Bitplane pointers at the start of this scanline.
+    /// Address of the first word fetched on this line for each active plane.
     pub bplpt: [u32; playfield::MAX_PLANES],
-    /// Chip RAM words sampled from each bitplane pointer at the start of this scanline.
+    /// Words actually fetched per plane, padded with zeroes.
     pub bitplane_words: [[u16; VIDEO_SCANLINE_WORD_DUMP]; playfield::MAX_PLANES],
     /// Active plane count.
     pub num_planes: usize,
-}
-
-fn snapshot_bitplane_words(
-    chip_ram: &[u8],
-    bplpt: [u32; playfield::MAX_PLANES],
-    num_planes: usize,
-) -> [[u16; VIDEO_SCANLINE_WORD_DUMP]; playfield::MAX_PLANES] {
-    let mut words = [[0; VIDEO_SCANLINE_WORD_DUMP]; playfield::MAX_PLANES];
-    if chip_ram.is_empty() {
-        return words;
-    }
-
-    for (plane, plane_words) in words
-        .iter_mut()
-        .enumerate()
-        .take(num_planes.min(playfield::MAX_PLANES))
-    {
-        let base = bplpt[plane] as usize;
-        for (word_index, word) in plane_words.iter_mut().enumerate() {
-            let addr = (base + word_index * 2) % chip_ram.len();
-            if addr + 1 < chip_ram.len() {
-                *word = u16::from_be_bytes([chip_ram[addr], chip_ram[addr + 1]]);
-            }
-        }
-    }
-    words
 }
 
 /// Helper to translate raw Amiga keycodes to the required CIA-A SDR register format.
@@ -162,8 +139,6 @@ pub struct Emulator {
     /// PAL is taller than NTSC, so this buffer holds either. Under NTSC the
     /// lines beyond the active height are never written.
     pub framebuffer: Vec<u16>,
-    /// Video standard the chipset runs at.
-    video_standard: VideoStandard,
     /// Frames completed since construction.
     ///
     /// This is the replay clock. It lives in the machine rather than in a shell so
@@ -190,8 +165,10 @@ pub struct Emulator {
     trace_count: u64,
     /// Whether a complete frame has been rendered.
     pub frame_ready: bool,
-    /// Total CPU cycles executed since start.
+    /// Elapsed raster time in CPU clocks, including idle time.
     pub total_cycles: u64,
+    // Instructions retire atomically and can cross a scanline boundary.
+    cpu_lead: u32,
     /// First scanline in the current frame that rendered active bitplanes.
     pub first_video_scanline: Option<VideoScanlineSnapshot>,
     /// First active bitplane scanlines in the current frame.
@@ -212,8 +189,21 @@ pub struct Emulator {
     mouse_x_counter: u8,
     /// Mouse Y hardware quadrature counter.
     mouse_y_counter: u8,
-    /// Keyboard transmission delay counter (in frames).
-    keyboard_delay: u8,
+}
+
+/// Raster registers at the field edge, before a crossing instruction retires.
+#[derive(Clone, Copy, Debug)]
+pub struct FieldBoundary {
+    /// Interrupt enables at the last bus strobe before VSYNC.
+    pub intena: u16,
+    /// Interrupt requests latched at the edge.
+    pub intreq: u16,
+    /// DMA channel enables.
+    pub dmacon: u16,
+    /// Copper list bases.
+    pub lists: [u32; 2],
+    /// Copper instruction address before restart.
+    pub copper_pc: u32,
 }
 
 impl Emulator {
@@ -235,13 +225,18 @@ impl Emulator {
                 st &= !0x04;
             }
 
-            // DSKRDY (bit 5, active low)
-            if d.motor {
-                if d.dskready {
-                    st &= !0x20; // Ready (motor on + finished spin-up)
-                }
-            } else if self.floppy.drive_id_bit() != 0 {
-                st &= !0x20; // Active-low drive ID bit
+            // An empty drive asserts /WPRO. The internal A500 drive
+            // reports /RDY directly even when its motor is off.
+            if d.data.is_none() {
+                st &= !0x08;
+            }
+            let ready = if d.motor || (dr == 0 && self.memory.timed_cpu_bus()) {
+                d.dskready
+            } else {
+                self.floppy.drive_id_bit() != 0
+            };
+            if ready {
+                st &= !0x20;
             }
         }
         self.memory.disk_status = st;
@@ -252,7 +247,7 @@ impl Emulator {
     #[must_use]
     pub fn new(config: MemoryConfig) -> Self {
         let mut events = EventScheduler::new();
-        events.schedule(EventType::HSync, 227);
+        events.schedule(EventType::HSync, crate::events::CYCLES_PER_SCANLINE);
 
         let cpu_type = config.cpu_type;
         let video_standard = config.video_standard;
@@ -266,14 +261,16 @@ impl Emulator {
             memory,
             chipset: CustomChipState::new(video_standard),
             events,
-            copper: CopperState::new(),
+            copper: CopperState {
+                state: crate::copper::CopperExecState::Restart,
+                ..CopperState::new()
+            },
             playfield: PlayfieldState::new(),
             blitter: BlitterState::new(),
             floppy: FloppyController::new(),
             audio: AudioState::new(),
             sprites: SpriteEngine::new(),
             framebuffer: vec![0; FRAMEBUFFER_SIZE],
-            video_standard,
             frames_run: 0,
             input_recorder: None,
             replay: None,
@@ -284,6 +281,7 @@ impl Emulator {
             trace_count: 0,
             frame_ready: false,
             total_cycles: 0,
+            cpu_lead: 0,
             first_video_scanline: None,
             early_video_scanlines: Vec::new(),
             last_video_scanline: None,
@@ -294,7 +292,6 @@ impl Emulator {
             mouse_right: false,
             mouse_x_counter: 0,
             mouse_y_counter: 0,
-            keyboard_delay: 0,
         }
     }
 
@@ -304,6 +301,12 @@ impl Emulator {
     pub fn load_rom(&mut self, data: &[u8]) {
         self.memory.load_rom(data);
         self.cpu.reset(&mut self.memory);
+        if self.memory.timed_cpu_bus() {
+            // FS-UAE cold reset starts with cleared condition codes and
+            // both IR and IRC loaded before the first instruction.
+            self.cpu.set_ccr(0);
+            self.cpu.full_prefetch(&mut self.memory);
+        }
     }
 
     /// Enable an A2065-compatible Zorro II Ethernet card.
@@ -316,9 +319,31 @@ impl Emulator {
         self.memory.disable_a2065();
     }
 
+    /// Mount media already present at power-on. For runtime changes use
+    /// [`Self::insert_floppy`], which leaves /CHNG asserted until a step.
+    pub fn mount_boot_floppy(&mut self, drive: usize, data: Vec<u8>) {
+        self.floppy.insert_disk(drive, data);
+        if let Some(disk) = self.floppy.drives.get_mut(drive) {
+            disk.disk_changed = false;
+            self.update_disk_status();
+        }
+    }
+
     /// Insert an ADF disk image into the specified floppy drive (0–3).
     pub fn insert_floppy(&mut self, drive: usize, data: Vec<u8>) {
         self.floppy.insert_disk(drive, data);
+        if self.floppy.any_drive_selected() {
+            self.update_disk_status();
+        }
+    }
+
+    /// Detach the mounted image without copying. The host must handle any
+    /// dirty data before discarding the returned buffer.
+    #[must_use]
+    pub fn eject_floppy(&mut self, drive: usize) -> Option<Vec<u8>> {
+        let image = self.floppy.eject_disk(drive)?;
+        self.update_disk_status();
+        Some(image)
     }
 
     /// Returns whether the specified floppy drive (0–3) has dirty data.
@@ -483,8 +508,16 @@ impl Emulator {
 
     /// Run one full frame of the selected video standard.
     ///
-    /// 312 scanlines under PAL, 262 under NTSC.
+    /// Short fields last 312 PAL or 262 NTSC lines. LOF adds one line.
     pub fn run_frame(&mut self) {
+        self.run_frame_observed(|_, _| {});
+    }
+
+    /// Run one frame and sample the machine immediately before each CPU step.
+    /// The second argument is the elapsed CPU clock count including work in
+    /// the current scanline. Observers should never perform device accesses.
+    /// Returns the raster sample at VSYNC, which may fall inside a CPU step.
+    pub fn run_frame_observed(&mut self, mut observe: impl FnMut(&Self, u64)) -> FieldBoundary {
         // Replayed input is applied here rather than by the caller, so the ordering
         // between input and emulation is a property of the machine. A shell that
         // applied it itself could get the order wrong and would produce a different
@@ -493,10 +526,23 @@ impl Emulator {
         self.frame_ready = false;
         self.first_video_scanline = None;
         self.early_video_scanlines.clear();
-        for _ in 0..self.video_standard.scanlines() {
-            self.run_scanline();
+        // A guest can change LOF while the field is running. Follow the
+        // actual wrap, then return to the starting line for mid-field runs.
+        let start = self.chipset.vpos;
+        let boundary = loop {
+            let sample = self.run_scanline_observed(&mut observe);
+            if self.chipset.vpos == 0 {
+                break sample.unwrap_or_else(|| self.split_bus().1.field_boundary());
+            }
+        };
+        let last = self
+            .video_standard()
+            .field_last_line(self.chipset.long_field);
+        for _ in 0..start.min(last) {
+            self.run_scanline_observed(&mut observe);
         }
         self.frames_run = self.frames_run.saturating_add(1);
+        boundary
     }
 
     /// Deliver every recorded event scheduled for the current frame.
@@ -624,15 +670,18 @@ impl Emulator {
     /// Does nothing when no sink is attached or the trace limit is reached.
     pub fn write_trace_line(&mut self) {
         if let Some(sink) = self.trace_sink.as_mut() {
-            if let Some(limit) = self.trace_limit {
-                if self.trace_count >= limit {
-                    return;
-                }
+            if let Some(limit) = self.trace_limit
+                && self.trace_count >= limit
+            {
+                return;
             }
 
             let pc = self.cpu.pc;
-            // Safely read the opcode word at PC
-            let opcode = AddressBus::read_word(&mut self.memory, pc);
+            let opcode = if self.cpu.prefetch_count > 0 {
+                self.cpu.prefetch_queue[0]
+            } else {
+                self.memory.read_word_internal(pc)
+            };
             let (disasm, _) = m68k::dasm::disassemble(pc, opcode, self.cpu.cpu_type);
             let dar = self.cpu.dar;
             let sr = self.cpu.get_sr();
@@ -666,343 +715,6 @@ impl Emulator {
             .step_with_hle_handler(&mut self.memory, &mut handler);
     }
 
-    /// Execute one scanline worth of emulation.
-    #[allow(clippy::too_many_lines, clippy::cognitive_complexity)]
-    pub fn run_scanline(&mut self) {
-        // Update audio filter state based on CIA-A PRA bit 1 (LED state)
-        self.audio.filter_active = (self.memory.cia_a_pra & 2) != 0;
-
-        // Sync readable registers into memory so CPU reads correct values
-        self.sync_readable_regs();
-
-        // Execute CPU instructions for this scanline
-        let mut cycles_used: usize = 0;
-        let mut handler = NoOpHleHandler;
-        while cycles_used < CYCLES_PER_LINE {
-            self.process_gayle_ide_interrupts();
-
-            // Sync interrupt registers so CPU reads see current state
-            self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq & 0x7FFF;
-            self.memory.custom_regs[(custom::INTENAR / 2) as usize] = self.chipset.intena & 0x7FFF;
-
-            // Update interrupt level for CpuCore
-            let pending = self.chipset.intreq & self.chipset.intena & 0x3FFF;
-            if pending != 0 && (self.chipset.intena & custom::INT_SETCLR) != 0 {
-                self.cpu.int_level = u32::from(self.chipset.interrupt_level());
-            } else {
-                self.cpu.int_level = 0;
-            }
-
-            self.write_trace_line();
-            let step_res = self
-                .cpu
-                .step_with_hle_handler(&mut self.memory, &mut handler);
-            let cycles = match step_res {
-                StepResult::Ok { cycles } => cycles,
-                _ => 0,
-            };
-            if cycles <= 0 || self.cpu.is_stopped() {
-                cycles_used = CYCLES_PER_LINE;
-                break;
-            }
-            cycles_used += cycles as usize;
-            // Update HPOS based on cycles consumed (2 CPU cycles = 1 color clock)
-            self.chipset.hpos = u16::try_from((cycles_used / 2).min(226)).unwrap_or(226);
-            // Sync beam position so CPU reads of VHPOSR see advancing hpos
-            self.memory.custom_regs[(custom::VHPOSR / 2) as usize] =
-                (self.chipset.vpos << 8) | (self.chipset.hpos & 0xFF);
-            // Dispatch register writes immediately. The buffer is moved out so the drain
-            // of the memory log does not overlap the dispatch calls, then put back with
-            // its capacity, which is what keeps this loop allocation-free.
-            let mut writes = core::mem::take(&mut self.guest_reg_writes);
-            writes.clear();
-            writes.extend(self.memory.drain_reg_writes());
-            #[allow(
-                clippy::iter_with_drain,
-                reason = "into_iter would consume the buffer and reintroduce the per-scanline allocation this retains"
-            )]
-            for (offset, value) in writes.drain(..) {
-                self.dispatch_register_write(offset, value);
-            }
-            self.guest_reg_writes = writes;
-            // Handle CIA-B PRB writes (disk drive selection/motor/step)
-            if self.memory.cia_b_prb_dirty {
-                self.memory.cia_b_prb_dirty = false;
-                let prb = self.memory.cia.borrow().cia_b.prb;
-                self.floppy.disk_select(prb);
-                self.update_disk_status();
-            }
-        }
-        self.total_cycles += cycles_used as u64;
-
-        // Advance chipset beam by one full scanline
-        self.chipset.hpos = 0;
-        if self.chipset.vpos >= self.video_standard.last_line() {
-            self.chipset.vpos = 0;
-        } else {
-            self.chipset.vpos += 1;
-        }
-        let vpos = self.chipset.vpos;
-
-        // A Copper MOVE takes effect at its beam position. Keep the colour
-        // changes for the pixel loop, including the bank selected at the MOVE.
-        self.copper_writes.clear();
-        if self.copper.enabled {
-            for h in 0u16..227 {
-                let Some(CopperAction::WriteRegister { offset, value }) =
-                    self.copper.cycle(self.memory.chip_ram(), vpos, h)
-                else {
-                    continue;
-                };
-                self.memory.custom_regs[usize::from(offset / 2)] = value;
-                if (custom::COLOR00..=custom::COLOR31).contains(&offset) {
-                    self.chipset.write_register(offset, value);
-                    self.copper_writes.push(playfield::PaletteWrite {
-                        hpos: h,
-                        index: usize::from((offset - custom::COLOR00) / 2),
-                        value,
-                        bplcon3: self.playfield.bplcon3,
-                    });
-                } else {
-                    self.dispatch_register_write(offset, value);
-                }
-            }
-        }
-
-        // Sync playfield state from shadow registers (copper has updated them)
-        let regs = &self.memory.custom_regs;
-        self.playfield.bplcon0 = regs[(custom::BPLCON0 / 2) as usize];
-        self.playfield.bplcon1 = regs[(0x102 / 2) as usize];
-        self.playfield.bplcon2 = regs[(0x104 / 2) as usize];
-        self.playfield.diwstrt = regs[(0x08E / 2) as usize];
-        self.playfield.diwstop = regs[(0x090 / 2) as usize];
-        self.playfield.diwhigh = regs[(custom::DIWHIGH / 2) as usize];
-        self.playfield.ddfstrt = regs[(0x092 / 2) as usize];
-        self.playfield.ddfstop = regs[(0x094 / 2) as usize];
-
-        // Render this scanline AFTER copper sets up registers for this line.
-        let (_, _, vstart, vstop) = self.playfield.display_window();
-        let active_height = self.video_standard.active_height();
-        let framebuffer_line = vpos
-            .checked_sub(vstart)
-            .filter(|line| *line < active_height);
-        if let Some(framebuffer_line) = framebuffer_line {
-            let bitplane_dma = self.chipset.dmaen(custom::DMA_BITPLANE);
-            let saved_bplcon0 = self.playfield.bplcon0;
-            let num_planes = self.playfield.num_planes();
-            let chip_ram = self.memory.chip_ram();
-            if bitplane_dma && num_planes > 0 {
-                let (hstart, hstop, vstart, vstop) = self.playfield.display_window();
-                let bplpt = self.playfield.bplpt;
-                let snapshot = VideoScanlineSnapshot {
-                    vpos,
-                    framebuffer_line,
-                    hstart,
-                    hstop,
-                    vstart,
-                    vstop,
-                    bplcon0: self.playfield.bplcon0,
-                    bplcon1: self.playfield.bplcon1,
-                    ddfstrt: self.playfield.ddfstrt,
-                    ddfstop: self.playfield.ddfstop,
-                    bpl1mod: self.memory.custom_regs[(custom::BPL1MOD / 2) as usize],
-                    bpl2mod: self.memory.custom_regs[(custom::BPL2MOD / 2) as usize],
-                    bplpt,
-                    bitplane_words: snapshot_bitplane_words(chip_ram, bplpt, num_planes),
-                    num_planes,
-                };
-                if self.early_video_scanlines.len() < EARLY_VIDEO_SCANLINE_DUMP {
-                    self.early_video_scanlines.push(snapshot);
-                }
-                self.first_video_scanline.get_or_insert(snapshot);
-                self.last_video_scanline = Some(snapshot);
-            }
-            if !bitplane_dma {
-                self.playfield.bplcon0 = 0;
-            }
-
-            let mut line_buffer = [0u16; DISPLAY_WIDTH];
-            self.playfield.render_with_palette(
-                vpos,
-                chip_ram,
-                &mut line_buffer,
-                &self.copper_writes,
-            );
-            self.playfield.bplcon0 = saved_bplcon0;
-
-            // Sprite DMA and rendering
-            let sprite_dma = self.chipset.dmaen(custom::DMA_SPRITE);
-            for i in 0..8 {
-                if !sprite_dma {
-                    continue;
-                }
-                if self.sprites.sprites[i].active {
-                    // Active: fetch image data, then render
-                    self.sprites.fetch_data(i, chip_ram, self.playfield.fmode);
-                    self.sprites.render_into_line(
-                        &mut line_buffer,
-                        &self.playfield.color_aga,
-                        &self.playfield.color,
-                        i,
-                        playfield::DISPLAY_LEFT_HPOS,
-                        2,
-                        self.playfield.bplcon4,
-                        self.playfield.fmode,
-                    );
-                    // Deactivate at vstop
-                    if vpos + 1 == SpriteEngine::vstop(&self.sprites.sprites[i]) {
-                        self.sprites.sprites[i].active = false;
-                        self.sprites.sprites[i].armed = false;
-                    }
-                } else if !self.sprites.sprites[i].armed {
-                    // Not yet armed: fetch pos/ctl to learn vstart/vstop
-                    self.sprites.fetch_data(i, chip_ram, self.playfield.fmode);
-                    self.sprites.sprites[i].armed = true;
-                } else if vpos == SpriteEngine::vstart(&self.sprites.sprites[i]) {
-                    // Armed and vstart matches: activate
-                    self.sprites.sprites[i].active = true;
-                    // Fetch first line of data immediately
-                    self.sprites.fetch_data(i, chip_ram, self.playfield.fmode);
-                    self.sprites.render_into_line(
-                        &mut line_buffer,
-                        &self.playfield.color_aga,
-                        &self.playfield.color,
-                        i,
-                        playfield::DISPLAY_LEFT_HPOS,
-                        2,
-                        self.playfield.bplcon4,
-                        self.playfield.fmode,
-                    );
-                }
-            }
-            // Add modulo to bitplane pointers at end of line
-            #[allow(clippy::cast_possible_wrap)]
-            if bitplane_dma
-                && vpos >= vstart
-                && vpos < vstop
-                && self.playfield.num_planes().min(6) > 0
-            {
-                let bpl1mod = self.memory.custom_regs[(0x108 / 2) as usize] as i16;
-                let bpl2mod = self.memory.custom_regs[(0x10A / 2) as usize] as i16;
-                let num_planes = self.playfield.num_planes().min(6);
-                for (i, pointer) in self.playfield.bplpt[..num_planes].iter_mut().enumerate() {
-                    let modulo = if i % 2 == 0 { bpl1mod } else { bpl2mod };
-                    *pointer = pointer.wrapping_add_signed(i32::from(modulo));
-                }
-            }
-            let offset = usize::from(framebuffer_line) * DISPLAY_WIDTH;
-            self.framebuffer[offset..offset + DISPLAY_WIDTH].copy_from_slice(&line_buffer);
-        } else {
-            for write in &self.copper_writes {
-                self.playfield.apply_palette_write(*write);
-            }
-        }
-
-        // CIA E-clock: ~45 ticks per scanline (709379 Hz / 15625 Hz)
-        for _ in 0..45 {
-            let mut cia = self.memory.cia.borrow_mut();
-            if cia.cia_a.tick() {
-                self.chipset.intreq |= custom::INT_PORTS;
-            }
-            if cia.cia_b.tick() {
-                self.chipset.intreq |= custom::INT_EXTER;
-            }
-        }
-        // Also fire INT_PORTS / INT_EXTER if CIA-A/B has any masked interrupt pending
-        {
-            let cia = self.memory.cia.borrow();
-            if cia.cia_a.icr_ir {
-                self.chipset.intreq |= custom::INT_PORTS;
-            }
-            if cia.cia_b.icr_ir {
-                self.chipset.intreq |= custom::INT_EXTER;
-            }
-        }
-        self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
-
-        // CIA-B TOD clocked by HSync (every scanline)
-        self.memory.cia.borrow_mut().cia_b.tick_tod();
-
-        // Tick floppy drive spin-up delays and update status
-        self.floppy.tick_scanline();
-        self.update_disk_status();
-
-        // Approximate the index pulse once per frame for a spinning disk.
-        if self.floppy.any_drive_selected()
-            && self.floppy.motor_on()
-            && self.floppy.has_disk()
-            && self.chipset.vpos == 0
-        {
-            let mut cia = self.memory.cia.borrow_mut();
-            if cia.cia_b.set_flag() {
-                self.chipset.intreq |= custom::INT_EXTER;
-                self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
-            }
-        }
-
-        // Process pending key events into CIA-A serial data register
-        if self.keyboard_delay == 0 && !self.memory.cia.borrow().cia_a.icr_ir {
-            if let Some((keycode, pressed)) = self.key_events.peek().copied() {
-                // Amiga keyboard protocol: bit 7 = 0 for press, 1 for release
-                let code = if pressed { keycode } else { keycode | 0x80 };
-                let sdr_val = translate_amiga_keycode(code);
-                {
-                    let mut cia_ref = self.memory.cia.borrow_mut();
-                    let cia_a = &mut cia_ref.cia_a;
-                    cia_a.sdr = sdr_val;
-                    cia_a.icr_data |= 0x08; // Set Serial Port interrupt bit (ICR_SP)
-                    if (cia_a.icr_mask & 0x08) != 0 {
-                        cia_a.icr_ir = true;
-                    }
-                }
-                self.key_events.pop();
-                self.keyboard_delay = 3; // Enforce a 3-frame delay between key events
-            }
-        }
-
-        // Floppy DMA: advance the selected drive according to the configured speed.
-        if self.chipset.dmaen(crate::custom::DMA_DISK) {
-            let cycles = self.floppy.dma_word_cycles_for_scanline();
-            self.run_floppy_dma_cycles(cycles);
-        }
-
-        // VBlank handling
-        if vpos == 0 {
-            if self.keyboard_delay > 0 {
-                self.keyboard_delay -= 1;
-            }
-            {
-                self.chipset.intreq |= custom::INT_VERTB;
-                self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
-            }
-
-            self.copper.restart_vertical_blank();
-            self.frame_ready = true;
-            // Reset sprites for new frame — they re-fetch pos/ctl from DMA
-            for sprite in &mut self.sprites.sprites {
-                sprite.active = false;
-                sprite.armed = false;
-            }
-            // CIA-A TOD clocked by VSync (once per frame)
-            self.memory.cia.borrow_mut().cia_a.tick_tod();
-            // Reset mouse deltas at frame boundary
-            self.mouse_dx = 0;
-            self.mouse_dy = 0;
-        }
-
-        // Sync INTREQR/INTENAR so the CPU reads correct values in interrupt handlers
-        self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
-        self.memory.custom_regs[(custom::INTENAR / 2) as usize] = self.chipset.intena;
-
-        // Update interrupt level for next scanline
-        let pending = self.chipset.intreq & self.chipset.intena & 0x3FFF;
-        if pending != 0 && (self.chipset.intena & custom::INT_SETCLR) != 0 {
-            self.cpu.int_level = u32::from(self.chipset.interrupt_level());
-        } else {
-            self.cpu.int_level = 0;
-        }
-    }
-
     fn run_floppy_dma_cycles(&mut self, cycles: usize) {
         for _ in 0..cycles {
             {
@@ -1012,20 +724,7 @@ impl Emulator {
             self.memory.dskbytr.set(self.floppy.dskbytr_val);
         }
 
-        self.deliver_floppy_interrupts();
-    }
-
-    fn deliver_floppy_interrupts(&mut self) {
-        if self.floppy.pending_sync_irq {
-            self.floppy.pending_sync_irq = false;
-            self.chipset.intreq |= 0x1000; // DSKSYNC
-            self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
-        }
-        if self.floppy.pending_blk_irq {
-            self.floppy.pending_blk_irq = false;
-            self.chipset.intreq |= custom::INT_DSKBLK;
-            self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
-        }
+        self.chipset.intreq |= self.floppy.take_interrupts();
     }
 
     fn process_gayle_ide_interrupts(&mut self) {
@@ -1043,22 +742,23 @@ impl Emulator {
     fn sync_readable_regs(&mut self) {
         let regs = &mut self.memory.custom_regs;
         regs[(custom::VPOSR / 2) as usize] = self.chipset.vposr();
-        regs[(custom::VHPOSR / 2) as usize] = (self.chipset.vpos << 8) | (self.chipset.hpos & 0xFF);
+        regs[(custom::VHPOSR / 2) as usize] = self.chipset.read_register(custom::VHPOSR);
 
-        // BBUSY stays clear: a blit completes within the write that starts it,
-        // so no emulated time passes while the blitter is busy.
-        regs[(custom::DMACONR / 2) as usize] = self.chipset.dmacon & 0x7FFF;
+        regs[(custom::DMACONR / 2) as usize] = self.blitter.status(self.chipset.dmacon);
         regs[(custom::INTENAR / 2) as usize] = self.chipset.intena & 0x7FFF;
         regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq & 0x7FFF;
-        regs[(custom::BEAMCON0 / 2) as usize] = self.video_standard.beamcon0();
+        regs[(custom::BEAMCON0 / 2) as usize] = self.chipset.video_standard().beamcon0();
         // SERDATR ($018): TBE (bit 13) + TSRE (bit 12) = transmit buffer empty
         regs[(0x018 / 2) as usize] = 0x3000;
-        // POTGOR ($016): active-high button state (bits 8-15 = all buttons released)
-        let mut potgor: u16 = 0xFF00;
+        // POTGOR exposes the four data pins, not the direction bits.
+        // The mouse pulls its two inputs high. The other port is floating.
+        let potgo = regs[usize::from(custom::POTGO / 2)];
+        let outputs = (potgo >> 1) & 0x5500;
+        let mut pins = (potgo & outputs) | (0x0500 & !outputs);
         if self.mouse_right {
-            potgor &= !(1 << 10); // Clear bit 10 (Port 1 Pin 9 Right Mouse Button pressed, active-low)
+            pins &= !(1 << 10);
         }
-        regs[(0x016 / 2) as usize] = potgor;
+        regs[usize::from(custom::POTGOR / 2)] = pins;
         // JOY0DAT ($00A): Port 1 mouse quadrature counters
         regs[(0x00A / 2) as usize] =
             (u16::from(self.mouse_y_counter) << 8) | u16::from(self.mouse_x_counter);
@@ -1069,10 +769,56 @@ impl Emulator {
     }
 
     /// Dispatch a single custom chip register write to the appropriate subsystem.
-    #[allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
     pub fn dispatch_register_write(&mut self, offset: u16, value: u16) {
+        self.split_bus().1.dispatch_register_write(offset, value);
+    }
+
+    fn split_bus(&mut self) -> (&mut CpuCore, CustomBus<'_>) {
+        (
+            &mut self.cpu,
+            CustomBus {
+                memory: &mut self.memory,
+                chipset: &mut self.chipset,
+                copper: &mut self.copper,
+                playfield: &mut self.playfield,
+                blitter: &mut self.blitter,
+                floppy: &mut self.floppy,
+                audio: &mut self.audio,
+                sprites: &mut self.sprites,
+                copper_writes: &mut self.copper_writes,
+            },
+        )
+    }
+}
+
+/// Devices that can progress while the CPU owns an instruction.
+pub(crate) struct CustomBus<'a> {
+    pub(crate) memory: &'a mut AmigaMemory,
+    pub(crate) chipset: &'a mut CustomChipState,
+    pub(crate) copper: &'a mut CopperState,
+    pub(crate) playfield: &'a mut PlayfieldState,
+    pub(crate) blitter: &'a mut BlitterState,
+    pub(crate) floppy: &'a mut FloppyController,
+    audio: &'a mut AudioState,
+    sprites: &'a mut SpriteEngine,
+    copper_writes: &'a mut Vec<playfield::PaletteWrite>,
+}
+
+impl CustomBus<'_> {
+    #[allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
+    pub(crate) fn dispatch_register_write(&mut self, offset: u16, value: u16) {
         match offset {
-            custom::BPLCON0 => self.playfield.bplcon0 = value,
+            custom::VPOSW => {
+                self.chipset.write_register(offset, value);
+                self.memory.custom_regs[(custom::VPOSR / 2) as usize] = self.chipset.vposr();
+            }
+            custom::BPLCON0 => {
+                // Timed writes capture the edge at the bus transfer. Direct
+                // register dispatch uses the current beam position.
+                self.chipset
+                    .external_sync(value, u64::from(self.chipset.hpos));
+                self.playfield.bplcon0 = value;
+            }
             custom::BPLCON1 => self.playfield.bplcon1 = value,
             custom::BPLCON2 => self.playfield.bplcon2 = value,
             custom::BPLCON3 => self.playfield.bplcon3 = value,
@@ -1086,12 +832,20 @@ impl Emulator {
             custom::DMACON => {
                 self.chipset.write_register(offset, value);
                 self.copper.enabled = self.chipset.dmaen(custom::DMA_COPPER);
+                if self.copper.enabled
+                    && self.copper.state == crate::copper::CopperExecState::Restart
+                {
+                    self.copper.reset();
+                }
+                self.memory.custom_regs[usize::from(custom::DMACONR / 2)] =
+                    self.blitter.status(self.chipset.dmacon);
             }
             custom::INTENA | custom::INTREQ => {
                 self.chipset.write_register(offset, value);
                 self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
                 self.memory.custom_regs[(custom::INTENAR / 2) as usize] = self.chipset.intena;
             }
+            custom::COPCON => self.copper.danger = value & 2 != 0,
             custom::COP1LCH => {
                 self.copper.cop1lc = (self.copper.cop1lc & 0x0000_FFFF) | (u32::from(value) << 16);
                 self.copper.cop1lc &= (self.memory.chip_ram().len() as u32).wrapping_sub(1);
@@ -1161,8 +915,8 @@ impl Emulator {
                             & 0xFFFF_0000)
                             | u32::from(value & 0xFFFE);
                     }
-                    // Writing PTL re-arms the sprite for pos/ctl fetch
-                    if reg_idx & 1 == 1 {
+                    // Only the untimed renderer uses PTL to trigger a control fetch.
+                    if reg_idx & 1 == 1 && !self.memory.timed_cpu_bus() {
                         self.sprites.sprites[sprite].armed = false;
                         self.sprites.sprites[sprite].active = false;
                     }
@@ -1263,39 +1017,33 @@ impl Emulator {
         }
     }
 
-    /// Execute a started blit to completion and signal it.
-    ///
-    /// The emulator owns its state for the whole operation, so the result is
-    /// visible to the next access and independent of host scheduling. A blit
-    /// therefore takes no emulated time, which is why the guest-visible BBUSY bit
-    /// never reads set; cycle-accurate blitter timing is separate work.
     fn start_blitter_execution(&mut self) {
-        self.blitter.execute_blit(&mut self.memory.chip_ram);
-        self.chipset.intreq |= custom::INT_BLIT;
-        self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
+        self.blitter.arm_dma();
+        self.memory.custom_regs[usize::from(custom::DMACONR / 2)] =
+            self.blitter.status(self.chipset.dmacon);
     }
+}
 
+impl Emulator {
     /// Get the current framebuffer contents.
     #[must_use]
     pub fn framebuffer(&self) -> &[u16] {
         &self.framebuffer
     }
 
-    /// Duration of one emulated frame under the selected video standard.
-    ///
-    /// Derived from the colour clock and the scanline count rather than from a
-    /// rounded frame rate, so a PAL frame is 19.968 ms and an NTSC frame 16.615 ms.
-    /// This is emulated time, not host time: the core never reads a host clock. A
-    /// shell that paces against this value follows the standard automatically.
+    /// Duration of the current field at the selected colour clock and LOF setting.
     #[must_use]
     pub const fn frame_period(&self) -> Duration {
-        Duration::from_nanos(self.video_standard.frame_period_nanos())
+        Duration::from_nanos(
+            self.video_standard()
+                .field_period_nanos(self.chipset.long_field),
+        )
     }
 
     /// Video standard the chipset runs at.
     #[must_use]
     pub const fn video_standard(&self) -> VideoStandard {
-        self.video_standard
+        self.chipset.video_standard()
     }
 
     /// Active picture height in framebuffer lines under the selected standard.
@@ -1305,7 +1053,7 @@ impl Emulator {
     /// never-written padding at the bottom.
     #[must_use]
     pub const fn active_height(&self) -> u16 {
-        self.video_standard.active_height()
+        self.chipset.video_standard().active_height()
     }
 
     /// Digest of the rendered frame.
@@ -1336,13 +1084,24 @@ impl Emulator {
             digest.write_u32(register);
         }
         digest.write_u64(self.total_cycles);
+        digest.write_u32(self.cpu_lead);
+        if self.events.is_pending(EventType::VSync) {
+            digest.write_u16(custom::INT_VERTB);
+        }
+        digest.write_u16(self.memory.data_bus);
         digest.write_u16_slice(&self.memory.custom_regs);
         digest.write_u16(self.chipset.intreq);
         digest.write_u16(self.chipset.intena);
         digest.write_u16(self.chipset.dmacon);
+        self.blitter.write_digest(&mut digest);
+        if let Some((high, low)) = self.chipset.sync_latch {
+            digest.write_u16(high);
+            digest.write_u16(low);
+        }
+        digest.write_u16(self.chipset.vposr());
         digest.write_u16(self.chipset.vpos);
         digest.write_u16(self.chipset.hpos);
-        digest.write_u16(self.video_standard.digest_tag());
+        digest.write_u16(self.chipset.video_standard().digest_tag());
         digest.write_u64(self.frames_run);
         // Pending input is machine state. Without it two runs that differ only in a
         // queued keystroke would be reported as identical, which would make the
@@ -1362,6 +1121,8 @@ impl Emulator {
         digest.write_u16(u16::from(self.mouse_right));
         {
             let cia = self.memory.cia.borrow();
+            digest.write_u16(u16::from(cia.bus_phase));
+            digest.write_bytes(&[cia.keyboard_startup, cia.keyboard_retry, cia.keyboard_byte]);
             cia.cia_a.write_digest(&mut digest);
             cia.cia_b.write_digest(&mut digest);
         }
@@ -1495,6 +1256,36 @@ mod tests {
         assert_eq!(emu.floppy.dskpt, 0x0004_567A);
     }
 
+    // FS-UAE 3.2.35 DISK_status_ciaa, internal non-ID DF0.
+    #[test]
+    fn empty_internal_drive_is_write_protected_and_not_ready() {
+        let mut emu = Emulator::new(MemoryConfig::a500());
+        emu.floppy.disk_select(0xf7);
+        emu.update_disk_status();
+        assert_eq!(emu.memory.disk_status, 0x20);
+        emu.floppy.drives[0].cyl = 1;
+        emu.update_disk_status();
+        assert_eq!(emu.memory.disk_status, 0x30);
+        emu.insert_floppy(0, Vec::new());
+        assert_eq!(emu.memory.disk_status, 0x38);
+    }
+
+    // FS-UAE 3.2.35 inputdevice.cpp POTGOR, mouse and unused port.
+    #[test]
+    fn potgor_returns_only_data_pins_and_respects_output_direction() {
+        let mut emu = Emulator::new(MemoryConfig::a500());
+        for (potgo, pressed, expected) in [
+            (0, false, 0x0500),
+            (0, true, 0x0100),
+            (0x3200, false, 0x1400),
+        ] {
+            emu.mouse_right = pressed;
+            emu.memory.write_custom_reg(custom::POTGO, potgo);
+            emu.sync_readable_regs();
+            assert_eq!(emu.memory.read_custom_reg(custom::POTGOR), expected);
+        }
+    }
+
     #[test]
     fn disk_status_reports_active_low_drive_id_bit() {
         let mut emu = Emulator::new(MemoryConfig::a500_plus());
@@ -1528,6 +1319,16 @@ mod tests {
         assert_eq!(emu_a1200.blitter.bltapt, 0x001F_0000);
     }
 
+    fn finish_blit(emu: &mut Emulator) {
+        assert!(emu.blitter.busy);
+        emu.dispatch_register_write(custom::DMACON, 0x8240);
+        // Keep the host fixture independent of CPU and scanline side effects.
+        let requests = emu.split_bus().1.advance_blitter(4096);
+        emu.chipset.intreq |= requests;
+        emu.sync_readable_regs();
+        assert!(emu.blitter.done);
+    }
+
     #[test]
     fn blitter_execution_completes_and_syncs_state() {
         let mut emu = Emulator::new(MemoryConfig::a500());
@@ -1551,6 +1352,7 @@ mod tests {
 
         // Trigger blit: 1 row, 2 words wide
         emu.dispatch_register_write(custom::BLTSIZE, (1 << 6) | 2);
+        finish_blit(&mut emu);
 
         // Reading the destination observes the completed blit in either runtime mode.
         let val1 = emu.memory.read_byte(0x2000);
@@ -1563,7 +1365,6 @@ mod tests {
         assert_eq!(val3, 0xCC);
         assert_eq!(val4, 0xDD);
 
-        // The blit completed inside the write that started it.
         assert!(!emu.blitter.busy);
         assert!(emu.blitter.done);
         assert_eq!(emu.blitter.bltapt, 0x1004);
@@ -1588,8 +1389,10 @@ mod tests {
         emu.dispatch_register_write(custom::BLTDPTH, 0x0000);
         emu.dispatch_register_write(custom::BLTDPTL, 0x2000);
         emu.dispatch_register_write(custom::BLTSIZE, (1 << 6) | 2);
+        finish_blit(&mut emu);
 
         emu.dispatch_register_write(custom::BLTSIZE, (1 << 6) | 2);
+        finish_blit(&mut emu);
 
         assert_eq!(emu.memory.read_byte(0x2004), 0x12);
         assert_eq!(emu.memory.read_byte(0x2005), 0x34);
@@ -1627,6 +1430,7 @@ mod tests {
 
         emu.dispatch_register_write(custom::BLTSIZV, 1);
         emu.dispatch_register_write(custom::BLTSIZH, 2);
+        finish_blit(&mut emu);
 
         assert_eq!(emu.memory.read_byte(0x2000), 0x12);
         assert_eq!(emu.memory.read_byte(0x2001), 0x34);
@@ -1661,10 +1465,7 @@ mod tests {
             emu.dispatch_register_write(custom::BLTAMOD, 0);
             emu.dispatch_register_write(custom::BLTDMOD, 0);
             emu.dispatch_register_write(custom::BLTSIZE, (height << 6) | width_words);
-
-            // Observe immediately. This is where host scheduling used to leak
-            // into the guest-visible BBUSY bit.
-            let _ = emu.memory.read_custom_reg(custom::DMACONR);
+            finish_blit(&mut emu);
         }
 
         (emu.state_digest(), emu.frame_digest())
@@ -1675,11 +1476,9 @@ mod tests {
     /// Both runtime profiles must reach this exact value, so the portable and
     /// desktop blitter paths cannot diverge silently.
     ///
-    /// The state digest moves whenever a field joins the digest, which has happened
-    /// twice: M1-013 added the video standard, and M1-009 added the frame counter,
-    /// pending input, CIA state, slow and fast RAM, and per-drive metadata. The frame
-    /// digest has not moved, because the fixture renders no frame.
-    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0xa0f3_bdef_f8fc_a20f, 0x42a5_a130_53f1_6d25);
+    /// The state digest includes CIA timing, LOF, the data bus and CPU lead at the boundary.
+    /// The frame digest stays constant because the fixture renders no frame.
+    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0x8e27_f5dd_c6cc_7024, 0x42a5_a130_53f1_6d25);
 
     #[test]
     fn both_runtime_profiles_reach_the_pinned_state() {
@@ -1712,6 +1511,7 @@ mod tests {
         emu.dispatch_register_write(custom::BLTDPTH, 0x0000);
         emu.dispatch_register_write(custom::BLTDPTL, 0x2000);
         emu.dispatch_register_write(custom::BLTSIZE, (1 << 6) | 1);
+        finish_blit(&mut emu);
 
         assert!(
             emu.chipset.intreq & custom::INT_BLIT != 0,
@@ -1737,11 +1537,10 @@ mod tests {
         emu.dispatch_register_write(custom::BLTDPTH, 0x0000);
         emu.dispatch_register_write(custom::BLTDPTL, 0x2000);
         emu.dispatch_register_write(custom::BLTSIZE, (32 << 6) | 16);
+        finish_blit(&mut emu);
 
         emu.sync_readable_regs();
 
-        // Blits are instantaneous in emulated time, so the guest wait idiom must
-        // observe BBUSY clear rather than a host scheduling artifact.
         assert_eq!(
             emu.memory.read_custom_reg(custom::DMACONR) & 0x4000,
             0,
@@ -2089,6 +1888,8 @@ mod tests {
     fn test_mouse_and_keyboard_handling() {
         let mut emu = Emulator::new(MemoryConfig::a500());
 
+        // Test a normal key once the three startup bytes have been acknowledged.
+        emu.memory.cia.get_mut().keyboard_startup = 3;
         // 1. Verify keyboard event triggers interrupt on serial port (bit 3)
         // Enable Serial Port interrupt in CIA-A ICR mask (0x08)
         emu.memory.cia.borrow_mut().cia_a.write(0xD, 0x88); // Set bit 7 (SET) and bit 3 (SP)

@@ -125,10 +125,13 @@ impl fmt::Display for ReplayError {
 
 impl core::error::Error for ReplayError {}
 
-/// An ordered sequence of input events with their frames.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct InputRecording {
-    events: Vec<RecordedInput>,
+crate::state::device_state! {
+    RecordingState;
+    /// An ordered sequence of input events with their frames.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct InputRecording {
+        events: Vec<RecordedInput>,
+    }
 }
 
 impl InputRecording {
@@ -138,6 +141,11 @@ impl InputRecording {
     ///
     /// Returns [`ReplayError::FramesOutOfOrder`] if a frame index decreases.
     pub fn from_events(events: Vec<RecordedInput>) -> Result<Self, ReplayError> {
+        Self::validate_order(&events)?;
+        Ok(Self { events })
+    }
+
+    pub(crate) fn validate_order(events: &[RecordedInput]) -> Result<(), ReplayError> {
         let mut previous = 0_u64;
         for (index, recorded) in events.iter().enumerate() {
             if recorded.frame < previous {
@@ -147,7 +155,7 @@ impl InputRecording {
             }
             previous = recorded.frame;
         }
-        Ok(Self { events })
+        Ok(())
     }
 
     /// Events in recording order.
@@ -323,14 +331,17 @@ fn parse_flag(field: Option<&str>, line: u32) -> Result<bool, ReplayError> {
     }
 }
 
-/// Collects input as it is delivered to the machine.
-///
-/// Button state is stored only when it changes, because it is state rather than an
-/// event and is delivered every frame by at least one shell.
-#[derive(Clone, Debug, Default)]
-pub struct InputRecorder {
-    events: Vec<RecordedInput>,
-    last_buttons: Option<(bool, bool)>,
+crate::state::device_state! {
+    RecorderState;
+    /// Collects input as it is delivered to the machine.
+    ///
+    /// Button state is stored only when it changes, because it is state rather than an
+    /// event and is delivered every frame by at least one shell.
+    #[derive(Clone, Debug, Default)]
+    pub struct InputRecorder {
+        events: Vec<RecordedInput>,
+        last_buttons: Option<(bool, bool)>,
+    }
 }
 
 impl InputRecorder {

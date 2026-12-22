@@ -6,9 +6,15 @@ a **PAL Amiga 500 with a Motorola 68000, the Original Chip Set (OCS) and
 slow RAM is a separate test configuration.
 
 The goal is to reproduce the same observable hardware behavior as a matching
-WinUAE or FS-UAE configuration. Today the CPU runs on a scanline budget.
-CPU accesses, DMA and interrupts still need a shared bus schedule. Cycle
-accuracy and runtime compatibility with UAE remain unverified.
+WinUAE or FS-UAE configuration. The [private FS-UAE comparison](evidence/README.md#a500-differential-run-with-fs-uae)
+checks all 13,482,178 instruction starts in a 1,200-field Kickstart 1.3
+boot with one empty drive. It compares timing, CPU registers, interrupts,
+DMA control and Copper pointers against FS-UAE 3.2.35.
+The CPU runs on a scanline budget. [Timing tests](crates/rumiga-core/tests/cia_timing.rs)
+cover CIA waits, the keyboard startup handshake, timer interrupts, STOP,
+chip RAM refresh, beam reads and contention between OCS bitplane DMA,
+the CPU, Copper and blitter. Mid-line register changes and transfers
+spanning scanlines still limit cycle accuracy.
 
 ## Run a first experiment
 

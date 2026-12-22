@@ -7,18 +7,31 @@ use super::memory::AddressBus;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(u32)]
 pub enum CpuType {
+    /// Sentinel used before a concrete processor model is selected.
     Invalid = 0,
+    /// Original 16/32-bit M68000.
     #[default]
     M68000 = 1,
+    /// M68010 with VBR, restartable faults, and loop mode.
     M68010 = 2,
+    /// Embedded 68020 variant with a 24-bit external address bus.
     M68EC020 = 3,
+    /// Full M68020.
     M68020 = 4,
+    /// M68030 without an on-chip PMMU.
     M68EC030 = 5,
+    /// Full M68030 with PMMU.
     M68030 = 6,
+    /// M68040 without an MMU or FPU.
     M68EC040 = 7,
+    /// M68040 with an MMU but without an FPU.
     M68LC040 = 8,
+    /// Full M68040 with MMU and FPU.
     M68040 = 9,
+    /// Philips SCC68070 system-controller CPU.
     SCC68070 = 10,
+    /// Full superscalar M68060.
+    M68060 = 11,
 }
 
 /// Trap handler with CPU and bus access for HLE.
@@ -84,7 +97,10 @@ pub trait HleHandler {
     }
 }
 
-/// A no-op HLE handler that takes all exceptions (default behavior).
+/// HLE handler that declines every interception.
+///
+/// Passing this handler to [`CpuCore::step_with_hle_handler`] causes each trap
+/// to fall back to its architectural hardware exception.
 #[derive(Default, Clone, Copy)]
 pub struct NoOpHleHandler;
 
@@ -93,13 +109,17 @@ impl HleHandler for NoOpHleHandler {}
 /// Operand size for instructions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Size {
+    /// Eight-bit operand.
     Byte,
+    /// Sixteen-bit operand.
     Word,
+    /// Thirty-two-bit operand.
     Long,
 }
 
 impl Size {
     #[inline]
+    /// Return the operand width in bytes.
     pub const fn bytes(self) -> u32 {
         match self {
             Size::Byte => 1,
@@ -109,6 +129,7 @@ impl Size {
     }
 
     #[inline]
+    /// Return the operand width in bits.
     pub const fn bits(self) -> u8 {
         match self {
             Size::Byte => 8,
@@ -118,6 +139,7 @@ impl Size {
     }
 
     #[inline]
+    /// Return a low-bit mask covering the operand width.
     pub const fn mask(self) -> u32 {
         match self {
             Size::Byte => 0xFF,
@@ -127,6 +149,7 @@ impl Size {
     }
 
     #[inline]
+    /// Return the most-significant-bit mask for the operand width.
     pub const fn msb_mask(self) -> u32 {
         match self {
             Size::Byte => 0x80,
@@ -139,8 +162,8 @@ impl Size {
 /// Internal result from instruction dispatch.
 ///
 /// This is used internally by `dispatch_instruction` and `step_with_hle_handler`.
-/// It includes trap variants for internal handling - the public `StepResult`
-/// doesn't expose these since traps are handled via callbacks.
+/// It includes trap variants that [`CpuCore::step`] exposes to its caller and
+/// that [`CpuCore::step_with_hle_handler`] routes through callbacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InternalStepResult {
     /// Instruction executed normally.
@@ -159,8 +182,10 @@ pub(crate) enum InternalStepResult {
 
 /// Result from executing a single CPU instruction.
 ///
-/// This enum is simplified - traps are handled internally via `step_with_hle_handler()`.
-/// For HLE interception, implement `HleHandler` and use `step_with_hle_handler()`.
+/// [`CpuCore::step`] returns trap variants without taking their hardware
+/// exceptions. [`CpuCore::step_with_hle_handler`] instead offers those traps to
+/// an [`HleHandler`] and returns [`StepResult::Ok`] after either interception or
+/// architectural exception delivery.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepResult {
     /// Instruction executed normally.
@@ -169,15 +194,30 @@ pub enum StepResult {
         cycles: i32,
     },
     /// A-line trap (0xAxxx opcode).
-    AlineTrap { opcode: u16 },
+    AlineTrap {
+        /// Trapping opcode word.
+        opcode: u16,
+    },
     /// F-line trap (0xFxxx opcode).
-    FlineTrap { opcode: u16 },
+    FlineTrap {
+        /// Trapping opcode word.
+        opcode: u16,
+    },
     /// TRAP #n instruction.
-    TrapInstruction { trap_num: u8 },
+    TrapInstruction {
+        /// Trap number from 0 through 15.
+        trap_num: u8,
+    },
     /// BKPT #n instruction.
-    Breakpoint { bp_num: u8 },
+    Breakpoint {
+        /// Breakpoint number encoded by the instruction.
+        bp_num: u8,
+    },
     /// Illegal instruction.
-    IllegalInstruction { opcode: u16 },
+    IllegalInstruction {
+        /// Illegal opcode word.
+        opcode: u16,
+    },
     /// CPU is stopped (STOP instruction executed).
     Stopped,
 }
@@ -197,4 +237,100 @@ impl StepResult {
     pub fn is_stopped(&self) -> bool {
         matches!(self, StepResult::Stopped)
     }
+}
+
+/// Boundary reported by
+/// [`CpuCore::run_for_cycles_with_boundary_hook`](crate::CpuCore::run_for_cycles_with_boundary_hook).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CycleBoundaryEvent {
+    /// A normally completed instruction retired.
+    Instruction {
+        /// Cycles consumed by the instruction, including any internally
+        /// taken synchronous exception.
+        cycles: i32,
+    },
+    /// Interrupt entry completed without retiring an instruction.
+    InterruptEntry {
+        /// Cycles consumed by interrupt entry.
+        cycles: i32,
+    },
+}
+
+/// Control returned by a cycle-boundary hook passed to
+/// [`CpuCore::run_for_cycles_with_hook`](crate::CpuCore::run_for_cycles_with_hook)
+/// or
+/// [`CpuCore::run_for_cycles_with_boundary_hook`](crate::CpuCore::run_for_cycles_with_boundary_hook).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CycleBatchControl {
+    /// Continue execution after applying the hook's CPU and bus updates.
+    Continue,
+    /// Return from the runner before another instruction is fetched.
+    Return,
+}
+
+/// Reason a [`CpuCore::run_for_cycles`](crate::CpuCore::run_for_cycles),
+/// [`CpuCore::run_for_cycles_with_hook`](crate::CpuCore::run_for_cycles_with_hook),
+/// or
+/// [`CpuCore::run_for_cycles_with_boundary_hook`](crate::CpuCore::run_for_cycles_with_boundary_hook)
+/// call returned.
+///
+/// Trap variants have exactly the same CPU/PC state as [`StepResult`]: the
+/// trapping opcode has been fetched and `pc` points past it, but no hardware
+/// exception entry has been performed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CycleBatchExit {
+    /// The requested cycle budget was met or crossed at an instruction or
+    /// interrupt boundary.
+    BudgetExhausted,
+    /// The address bus or a cycle-boundary hook requested a return after a
+    /// completed instruction or interrupt entry.
+    ///
+    /// Completed work is included in the result. Interrupt entry contributes
+    /// cycles but no retired instruction. This exit takes precedence when the
+    /// completed work also meets or crosses the cycle budget.
+    BoundaryRequested,
+    /// The CPU executed STOP, or was already stopped with no serviceable
+    /// interrupt on entry.
+    Stopped,
+    /// A-line trap (0xAxxx opcode).
+    AlineTrap {
+        /// Trapping opcode word.
+        opcode: u16,
+    },
+    /// F-line trap (0xFxxx opcode).
+    FlineTrap {
+        /// Trapping opcode word.
+        opcode: u16,
+    },
+    /// TRAP #n instruction.
+    TrapInstruction {
+        /// Trap number from 0 through 15.
+        trap_num: u8,
+    },
+    /// BKPT #n instruction.
+    Breakpoint {
+        /// Breakpoint number encoded by the instruction.
+        bp_num: u8,
+    },
+    /// Illegal instruction.
+    IllegalInstruction {
+        /// Illegal opcode word.
+        opcode: u16,
+    },
+}
+
+/// Result of [`CpuCore::run_for_cycles`](crate::CpuCore::run_for_cycles) or
+/// one of its hook-enabled variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CycleBatchResult {
+    /// Actual CPU cycles consumed. This may exceed the requested budget
+    /// because instructions and interrupt entry are never split.
+    pub cycles: i32,
+    /// Number of instructions that fully retired.
+    ///
+    /// A surfaced trapping instruction is excluded. RESET and internally
+    /// taken exceptions count as instructions; interrupt entry does not.
+    pub instructions: u32,
+    /// Why execution returned.
+    pub exit: CycleBatchExit,
 }

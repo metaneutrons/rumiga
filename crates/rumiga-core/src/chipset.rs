@@ -13,25 +13,32 @@ use crate::video::VideoStandard;
 const PALETTE_SIZE: usize = 32;
 
 /// Maximum horizontal position (color clocks per line, 0-indexed).
-const HPOS_MAX: u16 = 226;
+pub(crate) const HPOS_MAX: u16 = crate::events::LINE_CLOCKS - 1;
 
-/// Custom chip register state.
-#[derive(Clone, Debug)]
-pub struct CustomChipState {
-    /// DMA control register (active value, without set/clear bit).
-    pub dmacon: u16,
-    /// Interrupt enable register (active value, without set/clear bit).
-    pub intena: u16,
-    /// Interrupt request register (active value, without set/clear bit).
-    pub intreq: u16,
-    /// Vertical beam position (0–311 PAL, 0–261 NTSC).
-    pub vpos: u16,
-    /// Horizontal beam position (0–226 color clocks).
-    pub hpos: u16,
-    /// Color palette registers.
-    pub color: [u16; PALETTE_SIZE],
-    /// Video standard that fixes the beam geometry.
-    video_standard: VideoStandard,
+crate::state::device_state! {
+    ChipsetState;
+    /// Custom chip register state.
+    #[derive(Clone, Debug)]
+    pub struct CustomChipState {
+        /// DMA control register (active value, without set/clear bit).
+        pub dmacon: u16,
+        /// Interrupt enable register (active value, without set/clear bit).
+        pub intena: u16,
+        /// Interrupt request register (active value, without set/clear bit).
+        pub intreq: u16,
+        /// The LOF latch adds one scanline to the current field.
+        pub(crate) long_field: bool,
+        /// VPOSR and VHPOSR held while waiting for external sync.
+        pub(crate) sync_latch: Option<(u16, u16)>,
+        /// Vertical beam position, including the optional long-field line.
+        pub vpos: u16,
+        /// Horizontal beam position (0–226 color clocks).
+        pub hpos: u16,
+        /// Color palette registers.
+        pub color: [u16; PALETTE_SIZE],
+        /// Video standard that fixes the beam geometry.
+        video_standard: VideoStandard,
+    }
 }
 
 impl Default for CustomChipState {
@@ -52,6 +59,8 @@ impl CustomChipState {
             dmacon: 0,
             intena: 0,
             intreq: 0,
+            long_field: false,
+            sync_latch: None,
             vpos: 0,
             hpos: 0,
             color: [0; PALETTE_SIZE],
@@ -76,7 +85,46 @@ impl CustomChipState {
     /// direct register read, so the two cannot disagree.
     #[must_use]
     pub const fn vposr(&self) -> u16 {
-        0x8000 | self.video_standard.vposr_standard_bits() | ((self.vpos >> 8) & 1)
+        if let Some((high, _)) = self.sync_latch {
+            return high;
+        }
+        ((self.long_field as u16) << 15)
+            | self.video_standard.vposr_standard_bits()
+            | ((self.vpos >> 8) & 1)
+    }
+
+    // FS-UAE custom.cpp, BPLCON0 and issyncstopped. Without a genlock
+    // input ERSY holds CPU readback from its rising edge. The internal
+    // raster and E-clock continue, but CIA-A loses its TOD pulse.
+    pub(crate) fn external_sync(&mut self, value: u16, colour_clocks: u64) {
+        if value & 2 == 0 {
+            self.sync_latch = None;
+        } else if self.sync_latch.is_none() {
+            self.sync_latch = Some((
+                self.beam_sample(custom::VPOSR, colour_clocks),
+                self.beam_sample(custom::VHPOSR, colour_clocks),
+            ));
+        }
+    }
+
+    // FS-UAE custom.cpp, HPOS_SHIFT and VPOS_INC_DELAY. The CPU sees
+    // horizontal position one colour clock ahead of the shifted beam.
+    // The vertical counter advances when the shifted position reaches 1.
+    pub(crate) fn beam_sample(&self, offset: u16, colour_clocks: u64) -> u16 {
+        if let Some((high, low)) = self.sync_latch {
+            return if offset == custom::VPOSR { high } else { low };
+        }
+        let line = u64::from(crate::events::LINE_CLOCKS);
+        let shifted = colour_clocks + 3;
+        let lines = u64::from(self.video_standard.field_last_line(self.long_field)) + 1;
+        let v = (u64::from(self.vpos) + (shifted - 1) / line) % lines;
+        let v = u16::try_from(v).expect("field fits in u16");
+        if offset == custom::VPOSR {
+            (self.vposr() & !1) | ((v >> 8) & 1)
+        } else {
+            let h = u16::try_from((shifted + 1) % line).expect("line fits in u16");
+            (v << 8) | h
+        }
     }
 
     /// Check if a DMA channel is enabled (master enable + channel bit).
@@ -96,7 +144,38 @@ impl CustomChipState {
     /// - Level 6: EXTER (CIA-B)
     #[must_use]
     pub const fn interrupt_level(&self) -> u8 {
-        let pending = self.intreq & self.intena;
+        Self::level_for(self.intreq & self.intena)
+    }
+
+    // A transfer can cross the field boundary before vpos advances.
+    pub(crate) fn vertb_clock(&self) -> Option<u32> {
+        if self.vpos == 0 {
+            Some(2)
+        } else if self.last_field_line() {
+            Some(u32::from(crate::events::LINE_CLOCKS) * 2 + 2)
+        } else {
+            None
+        }
+    }
+
+    // Paula latches VERTB one colour clock into line zero. IPL follows
+    // three colour clocks later, independently of the CIA outputs.
+    pub(crate) fn cpu_level(&self, requests: u16, mut delayed: u16, line_clock: u64) -> u32 {
+        if self.intena & custom::INT_SETCLR == 0 {
+            return 0;
+        }
+        if let Some(edge) = self.vertb_clock()
+            && (u64::from(edge)..u64::from(edge) + u64::from(crate::cia::PAULA_DELAY))
+                .contains(&line_clock)
+        {
+            delayed |= custom::INT_VERTB;
+        }
+        u32::from(Self::level_for(
+            (self.intreq | requests) & self.intena & 0x3fff & !delayed,
+        ))
+    }
+
+    const fn level_for(pending: u16) -> u8 {
         if pending == 0 {
             return 0;
         }
@@ -121,15 +200,23 @@ impl CustomChipState {
     /// Advance beam position by one color clock. Returns true on vertical wrap.
     pub fn advance_beam(&mut self) -> bool {
         if self.hpos >= HPOS_MAX {
-            self.hpos = 0;
-            if self.vpos >= self.video_standard.last_line() {
-                self.vpos = 0;
-                return true;
-            }
-            self.vpos += 1;
-        } else {
-            self.hpos += 1;
+            return self.advance_scanline();
         }
+        self.hpos += 1;
+        false
+    }
+
+    pub(crate) fn last_field_line(&self) -> bool {
+        self.vpos >= self.video_standard.field_last_line(self.long_field)
+    }
+
+    pub(crate) fn advance_scanline(&mut self) -> bool {
+        self.hpos = 0;
+        if self.last_field_line() {
+            self.vpos = 0;
+            return true;
+        }
+        self.vpos += 1;
         false
     }
 
@@ -139,7 +226,9 @@ impl CustomChipState {
         match offset {
             custom::DMACONR => self.dmacon,
             custom::VPOSR => self.vposr(),
-            custom::VHPOSR => (self.vpos << 8) | (self.hpos & 0xFF),
+            custom::VHPOSR => self
+                .sync_latch
+                .map_or((self.vpos << 8) | (self.hpos & 0xff), |(_, low)| low),
             custom::BEAMCON0 => self.video_standard.beamcon0(),
             custom::INTENAR => self.intena,
             custom::INTREQR => self.intreq,
@@ -154,7 +243,8 @@ impl CustomChipState {
     /// Write a custom chip register by offset (0x000–0x1FE).
     pub fn write_register(&mut self, offset: u16, value: u16) {
         match offset {
-            custom::DMACON => apply_set_clear(&mut self.dmacon, value),
+            custom::VPOSW => self.long_field = value & 0x8000 != 0,
+            custom::DMACON => apply_set_clear(&mut self.dmacon, value & 0x87ff),
             custom::INTENA => apply_set_clear(&mut self.intena, value),
             custom::INTREQ => apply_set_clear(&mut self.intreq, value),
             o if (custom::COLOR00..=custom::COLOR31).contains(&o) => {

@@ -6,7 +6,7 @@ and check the notices on individual files before reusing them.
 
 | Component | Origin and first Rumiga import | Terms and use |
 | --- | --- | --- |
-| [m68k](crates/m68k/) | Ben Letchford, [m68k-rs](https://github.com/benletchford/m68k-rs), local version 0.1.5, [0d2a939](https://github.com/metaneutrons/rumiga/commit/0d2a9399f42a81f2f07d9329720afc8f8f28da45) | [MIT notice](crates/m68k/LICENSE). Modified CPU implementation used at runtime. |
+| [m68k](crates/m68k/) | Ben Letchford, [m68k-rs](https://github.com/benletchford/m68k-rs), 0.19.0, [ff2b674](https://github.com/benletchford/m68k-rs/commit/ff2b67496f2b58185633ce32e6f45386f2519edc) | [MIT notice](crates/m68k/LICENSE). Modified interpreter used at runtime. See the [local changes](crates/m68k/README.md). |
 | [m68000](crates/m68000/) | Stovent, [m68000](https://github.com/Stovent/m68000), local version 0.2.3, [5d523fe](https://github.com/metaneutrons/rumiga/commit/5d523fe52b5deef47e3946ee801c5555daeaa485) | [MPL-2.0](https://mozilla.org/MPL/2.0/). Modified for `no_std` and used for differential tests. The [crate root](crates/m68000/src/lib.rs) additionally identifies GPL-3.0-only for that file. |
 
 The linked commits identify imports into Rumiga. The exact upstream revisions

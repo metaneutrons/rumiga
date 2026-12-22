@@ -4,6 +4,8 @@
 //! Rumiga desktop binary — development and debugging target.
 
 mod network;
+mod session;
+mod slots;
 mod storage;
 
 use std::fmt::Write as _;
@@ -29,6 +31,7 @@ use rumiga_core::memory::MemoryConfig;
 use rumiga_core::playfield::{DISPLAY_HEIGHT, DISPLAY_LEFT_HPOS, DISPLAY_WIDTH, PlayfieldState};
 use rumiga_core::replay::InputRecording;
 use rumiga_core::video::VideoStandard;
+use rumiga_core::{MachineController, MachineStatus};
 use rumiga_platform::Clock;
 use rumiga_platform::{CapabilityReport, FramePresentation, VideoOutput};
 use rumiga_platform_desktop::{DesktopBackend, DesktopClock, DesktopVideo, FileTraceSink};
@@ -44,8 +47,15 @@ use storage::{
 #[cfg_attr(not(test), folder = "../web/out/")]
 struct Asset;
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug)]
 enum ApiCommand {
+    Start,
+    Stop,
+    SaveState {
+        slot: slots::Slot,
+        overwrite: bool,
+    },
+    LoadState(slots::Slot),
     Reset,
     Pause,
     Resume,
@@ -60,23 +70,33 @@ enum ApiCommand {
     UpdateAudioSeparation {
         separation: u8,
     },
-    UpdateFloppySpeed {
-        percent: u16,
-    },
-    UpdateNetwork {
-        config: rumiga_api::NetworkConfig,
-    },
+    Configure(Box<rumiga_api::MachineConfig>),
+}
+
+#[derive(Clone, Debug)]
+enum MountedDisk {
+    File(String),
+    Embedded,
+}
+
+impl MountedDisk {
+    fn label(&self) -> &str {
+        match self {
+            Self::File(path) => path,
+            Self::Embedded => "Embedded disk",
+        }
+    }
 }
 
 struct SharedState {
-    pub running: bool,
+    pub lifecycle: MachineStatus,
     pub fps: f32,
     pub model: String,
     pub chip_ram_kb: u32,
     pub slow_ram_kb: u32,
     pub fast_ram_kb: u32,
     pub rom_file: String,
-    pub floppy: [Option<String>; 4],
+    pub floppy: [Option<MountedDisk>; 4],
     pub floppy_speed_percent: u16,
     pub hdf_path: Option<String>,
     pub hdf_write_policy: rumiga_api::HdfWritePolicy,
@@ -90,25 +110,57 @@ struct SharedState {
     pub native_screenshot: Vec<u32>,
     pub native_screenshot_width: u32,
     pub native_screenshot_height: u32,
-    pub pending_commands: Vec<ApiCommand>,
 }
 
 #[derive(Clone)]
-struct MachineState(Arc<Mutex<SharedState>>);
+struct MachineHandle {
+    state: Arc<Mutex<SharedState>>,
+    requests: tokio::sync::mpsc::Sender<session::Request>,
+}
 
-impl MachineState {
+impl MachineHandle {
+    fn new(
+        state: Arc<Mutex<SharedState>>,
+    ) -> (Self, tokio::sync::mpsc::Receiver<session::Request>) {
+        // Bound both the queued images and the work per frame.
+        let (requests, receiver) = tokio::sync::mpsc::channel(32);
+        (Self { state, requests }, receiver)
+    }
+
+    async fn command(&self, command: ApiCommand) -> ApiJsonResponse {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        if self
+            .requests
+            .try_send(session::Request { command, reply })
+            .is_err()
+        {
+            return api_error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "machine_unavailable",
+                "Machine command queue is full or closed",
+            );
+        }
+        result.await.unwrap_or_else(|_| {
+            api_error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "machine_unavailable",
+                "Machine loop stopped",
+            )
+        })
+    }
+
     fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, SharedState>> {
-        self.0.lock()
+        self.state.lock()
     }
 }
 
 #[derive(Clone)]
 struct AppState {
-    machine: MachineState,
+    machine: MachineHandle,
     media_store: MediaStore,
 }
 
-impl axum::extract::FromRef<AppState> for MachineState {
+impl axum::extract::FromRef<AppState> for MachineHandle {
     fn from_ref(state: &AppState) -> Self {
         state.machine.clone()
     }
@@ -145,7 +197,7 @@ fn get_mime_type(path: &str) -> &'static str {
 }
 
 async fn static_handler(
-    State(_state): State<MachineState>,
+    State(_state): State<MachineHandle>,
     req: axum::http::Request<axum::body::Body>,
 ) -> impl axum::response::IntoResponse {
     let path = req.uri().path().trim_start_matches('/');
@@ -183,20 +235,44 @@ async fn static_handler(
     }
 }
 
-async fn get_status(State(state): State<MachineState>) -> axum::response::Json<serde_json::Value> {
-    let s = state.lock().unwrap();
-    let model_enum = api_model_from_name(&s.model);
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::ok(
+impl SharedState {
+    fn floppy_names(&self) -> [Option<String>; 4] {
+        self.floppy
+            .each_ref()
+            .map(|mount| mount.as_ref().map(|disk| disk.label().to_owned()))
+    }
+
+    fn publish_frame(&mut self, frame: &CaptureFrame, framebuffer: &[u16], active_height: usize) {
+        self.screenshot_width = u32::try_from(frame.width).unwrap_or(u32::MAX);
+        self.screenshot_height = u32::try_from(frame.height).unwrap_or(u32::MAX);
+        copy_rgb565_to_argb(&frame.pixels, &mut self.screenshot);
+        self.native_screenshot_width = u32::try_from(WIDTH).unwrap_or(u32::MAX);
+        self.native_screenshot_height = u32::try_from(active_height).unwrap_or(u32::MAX);
+        copy_rgb565_to_argb(framebuffer, &mut self.native_screenshot);
+    }
+
+    fn status(&self) -> rumiga_api::MachineStatus {
+        let running = self.lifecycle == MachineStatus::Running;
         rumiga_api::MachineStatus {
-            running: s.running,
-            fps: s.fps,
-            model: model_enum,
-            network: s.network_status.clone(),
+            lifecycle: match self.lifecycle {
+                MachineStatus::Running => rumiga_api::MachineLifecycle::Running,
+                MachineStatus::Suspended => rumiga_api::MachineLifecycle::Suspended,
+                MachineStatus::Stopped => rumiga_api::MachineLifecycle::Stopped,
+            },
+            running,
+            fps: if running { self.fps } else { 0.0 },
+            model: api_model_from_name(&self.model),
+            network: self.network_status.clone(),
         }
-    )))
+    }
 }
 
-async fn get_config(State(state): State<MachineState>) -> axum::response::Json<serde_json::Value> {
+async fn get_status(State(state): State<MachineHandle>) -> axum::response::Json<serde_json::Value> {
+    let status = state.lock().unwrap().status();
+    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::ok(status)))
+}
+
+async fn get_config(State(state): State<MachineHandle>) -> axum::response::Json<serde_json::Value> {
     let config = {
         let s = state.lock().unwrap();
         let model_enum = api_model_from_name(&s.model);
@@ -206,7 +282,7 @@ async fn get_config(State(state): State<MachineState>) -> axum::response::Json<s
             slow_ram_kb: s.slow_ram_kb,
             fast_ram_kb: s.fast_ram_kb,
             rom_file: s.rom_file.clone(),
-            floppy: s.floppy.clone(),
+            floppy: s.floppy_names(),
             floppy_speed_percent: s.floppy_speed_percent,
             hdf_path: s.hdf_path.clone(),
             hdf_write_policy: s.hdf_write_policy,
@@ -239,7 +315,7 @@ async fn get_config(State(state): State<MachineState>) -> axum::response::Json<s
 }
 
 async fn get_support_bundle(
-    State(state): State<MachineState>,
+    State(state): State<MachineHandle>,
 ) -> axum::response::Json<serde_json::Value> {
     let bundle = {
         let s = state.lock().unwrap();
@@ -257,23 +333,16 @@ fn api_model_from_name(model: &str) -> rumiga_api::AmigaModel {
 }
 
 fn support_bundle_from_state(s: &SharedState) -> rumiga_api::SupportBundle {
-    let model = api_model_from_name(&s.model);
+    let status = s.status();
     let screenshot_available =
         !s.screenshot.is_empty() && s.screenshot_width > 0 && s.screenshot_height > 0;
     let native_screenshot_available = !s.native_screenshot.is_empty()
         && s.native_screenshot_width > 0
         && s.native_screenshot_height > 0;
-    let status = rumiga_api::MachineStatus {
-        running: s.running,
-        fps: s.fps,
-        model: model.clone(),
-        network: s.network_status.clone(),
-    };
-
     rumiga_api::SupportBundle {
         schema: SUPPORT_BUNDLE_SCHEMA_ID.to_string(),
         machine: rumiga_api::SupportMachineSummary {
-            model,
+            model: status.model.clone(),
             chip_ram_kb: s.chip_ram_kb,
             slow_ram_kb: s.slow_ram_kb,
             fast_ram_kb: s.fast_ram_kb,
@@ -286,7 +355,9 @@ fn support_bundle_from_state(s: &SharedState) -> rumiga_api::SupportBundle {
             rom_name: support_file_name(&s.rom_file),
             hdf_name: s.hdf_path.as_deref().and_then(support_file_name),
             floppies: std::array::from_fn(|index| {
-                s.floppy[index].as_deref().and_then(support_file_name)
+                s.floppy[index]
+                    .as_ref()
+                    .and_then(|disk| support_file_name(disk.label()))
             }),
         },
         screenshot: rumiga_api::SupportScreenshotSummary {
@@ -349,102 +420,58 @@ fn support_file_name(path: &str) -> Option<String> {
 }
 
 async fn put_config(
-    State(state): State<MachineState>,
-    axum::Json(payload): axum::Json<rumiga_api::MachineConfig>,
-) -> axum::response::Json<serde_json::Value> {
+    State(state): State<MachineHandle>,
+    Json(payload): Json<rumiga_api::MachineConfig>,
+) -> ApiJsonResponse {
     if !is_supported_floppy_speed_percent(payload.floppy_speed_percent) {
-        return axum::response::Json(serde_json::json!(
-            rumiga_api::ApiResponse::<()>::err_with_code(
-                "invalid_floppy_speed",
-                "Unsupported floppy speed".to_string()
-            )
-        ));
+        return api_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_floppy_speed",
+            "Unsupported floppy speed",
+        );
     }
     if payload.audio.stereo_separation > 100 {
-        return axum::response::Json(serde_json::json!(
-            rumiga_api::ApiResponse::<()>::err_with_code(
-                "invalid_audio_separation",
-                "Stereo separation must be 0-100".to_string()
-            )
-        ));
+        return invalid_separation();
     }
     if payload.display.viewport.width == 0 || payload.display.viewport.height == 0 {
-        return axum::response::Json(serde_json::json!(
-            rumiga_api::ApiResponse::<()>::err_with_code(
-                "invalid_viewport",
-                "Viewport width and height must be greater than zero".to_string()
-            )
-        ));
+        return api_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_viewport",
+            "Viewport dimensions must be positive",
+        );
     }
-    if payload.network.backend != rumiga_api::NetworkBackend::Disabled
+    if payload.network.enabled()
         && !rumiga_api::is_valid_unicast_mac_address(&payload.network.mac_address)
     {
-        return axum::response::Json(serde_json::json!(
-            rumiga_api::ApiResponse::<()>::err_with_code(
-                "invalid_network_mac",
-                "Network MAC address must be a unicast address like 02:52:55:4d:49:47".to_string()
-            )
-        ));
+        return api_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_network_mac",
+            "Network MAC address must be unicast",
+        );
     }
-
-    let mut s = state.lock().unwrap();
-    if s.floppy_speed_percent != payload.floppy_speed_percent {
-        s.pending_commands.push(ApiCommand::UpdateFloppySpeed {
-            percent: payload.floppy_speed_percent,
-        });
-    }
-    if s.stereo_separation != payload.audio.stereo_separation {
-        s.pending_commands.push(ApiCommand::UpdateAudioSeparation {
-            separation: payload.audio.stereo_separation,
-        });
-    }
-    if s.network != payload.network {
-        s.pending_commands.push(ApiCommand::UpdateNetwork {
-            config: payload.network.clone(),
-        });
-    }
-
-    s.chip_ram_kb = payload.chip_ram_kb;
-    s.slow_ram_kb = payload.slow_ram_kb;
-    s.fast_ram_kb = payload.fast_ram_kb;
-    s.rom_file = payload.rom_file;
-    s.floppy = payload.floppy;
-    s.floppy_speed_percent = payload.floppy_speed_percent;
-    s.hdf_path = payload.hdf_path;
-    s.hdf_write_policy = payload.hdf_write_policy;
-    s.network = payload.network;
-    s.stereo_separation = payload.audio.stereo_separation;
-    s.display = payload.display;
-    drop(s);
-
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::<()>::ok(())))
+    state
+        .command(ApiCommand::Configure(Box::new(payload)))
+        .await
 }
 
-async fn post_reset(State(state): State<MachineState>) -> axum::response::Json<serde_json::Value> {
-    state
-        .lock()
-        .unwrap()
-        .pending_commands
-        .push(ApiCommand::Reset);
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::<()>::ok(())))
+async fn post_reset(State(state): State<MachineHandle>) -> ApiJsonResponse {
+    state.command(ApiCommand::Reset).await
 }
 
-async fn post_pause(State(state): State<MachineState>) -> axum::response::Json<serde_json::Value> {
-    state
-        .lock()
-        .unwrap()
-        .pending_commands
-        .push(ApiCommand::Pause);
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::<()>::ok(())))
+async fn post_pause(State(state): State<MachineHandle>) -> ApiJsonResponse {
+    state.command(ApiCommand::Pause).await
 }
 
-async fn post_resume(State(state): State<MachineState>) -> axum::response::Json<serde_json::Value> {
-    state
-        .lock()
-        .unwrap()
-        .pending_commands
-        .push(ApiCommand::Resume);
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::<()>::ok(())))
+async fn post_resume(State(state): State<MachineHandle>) -> ApiJsonResponse {
+    state.command(ApiCommand::Resume).await
+}
+
+async fn post_start(State(state): State<MachineHandle>) -> ApiJsonResponse {
+    state.command(ApiCommand::Start).await
+}
+
+async fn post_stop(State(state): State<MachineHandle>) -> ApiJsonResponse {
+    state.command(ApiCommand::Stop).await
 }
 
 async fn post_floppy_insert(
@@ -464,63 +491,56 @@ async fn post_floppy_insert(
     };
     state
         .machine
-        .lock()
-        .unwrap()
-        .pending_commands
-        .push(ApiCommand::InsertFloppy {
+        .command(ApiCommand::InsertFloppy {
             drive_idx: payload.drive_idx,
             path: path.to_string_lossy().into_owned(),
             data,
-        });
-    api_ok_response(())
+        })
+        .await
 }
 
 async fn post_floppy_eject(
-    State(state): State<MachineState>,
-    axum::Json(payload): axum::Json<rumiga_api::FloppyEjectRequest>,
-) -> axum::response::Json<serde_json::Value> {
+    State(state): State<MachineHandle>,
+    Json(payload): Json<rumiga_api::FloppyEjectRequest>,
+) -> ApiJsonResponse {
     if payload.drive_idx >= 4 {
-        return axum::response::Json(serde_json::json!(
-            rumiga_api::ApiResponse::<()>::err_with_code(
-                "invalid_drive_index",
-                "Invalid drive index".to_string()
-            )
-        ));
+        return api_error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_drive_index",
+            "Invalid drive index",
+        );
     }
     state
-        .lock()
-        .unwrap()
-        .pending_commands
-        .push(ApiCommand::EjectFloppy {
+        .command(ApiCommand::EjectFloppy {
             drive_idx: payload.drive_idx,
-        });
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::<()>::ok(())))
+        })
+        .await
+}
+
+fn invalid_separation() -> ApiJsonResponse {
+    api_error_response(
+        StatusCode::BAD_REQUEST,
+        "invalid_audio_separation",
+        "Separation must be 0-100",
+    )
 }
 
 async fn post_audio_separation(
-    State(state): State<MachineState>,
-    axum::Json(payload): axum::Json<rumiga_api::AudioSeparationRequest>,
-) -> axum::response::Json<serde_json::Value> {
+    State(state): State<MachineHandle>,
+    Json(payload): Json<rumiga_api::AudioSeparationRequest>,
+) -> ApiJsonResponse {
     if payload.separation > 100 {
-        return axum::response::Json(serde_json::json!(
-            rumiga_api::ApiResponse::<()>::err_with_code(
-                "invalid_audio_separation",
-                "Separation must be 0-100".to_string()
-            )
-        ));
+        return invalid_separation();
     }
     state
-        .lock()
-        .unwrap()
-        .pending_commands
-        .push(ApiCommand::UpdateAudioSeparation {
+        .command(ApiCommand::UpdateAudioSeparation {
             separation: payload.separation,
-        });
-    axum::response::Json(serde_json::json!(rumiga_api::ApiResponse::<()>::ok(())))
+        })
+        .await
 }
 
 async fn get_screenshot(
-    State(state): State<MachineState>,
+    State(state): State<MachineHandle>,
     axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> axum::response::Response<axum::body::Body> {
     let kind = match query.get("kind") {
@@ -938,6 +958,21 @@ const DESKTOP_API_ENDPOINTS: &[rumiga_api::ApiEndpoint] = &[
         rumiga_api::ApiResponseFormat::Json,
     ),
     rumiga_api::ApiEndpoint::new(
+        "GET",
+        rumiga_api::MACHINE_STATES_PATH,
+        rumiga_api::ApiResponseFormat::Json,
+    ),
+    rumiga_api::ApiEndpoint::new(
+        "POST",
+        rumiga_api::MACHINE_STATE_SAVE_PATH,
+        rumiga_api::ApiResponseFormat::Json,
+    ),
+    rumiga_api::ApiEndpoint::new(
+        "POST",
+        rumiga_api::MACHINE_STATE_LOAD_PATH,
+        rumiga_api::ApiResponseFormat::Json,
+    ),
+    rumiga_api::ApiEndpoint::new(
         "POST",
         rumiga_api::MACHINE_FLOPPY_INSERT_PATH,
         rumiga_api::ApiResponseFormat::Json,
@@ -1077,7 +1112,7 @@ impl ViewportMode {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct LaunchArgs {
     model: Option<MachineModel>,
     scale: usize,
@@ -1336,50 +1371,9 @@ fn main() {
         eprintln!("Failed to initialize network backend: {e}");
         process::exit(1);
     }
-    if let Some(ref trace_path) = launch_args.trace_cpu {
-        match FileTraceSink::create(trace_path) {
-            Ok(sink) => emulator.set_trace_sink(Box::new(sink), launch_args.trace_limit),
-            Err(e) => {
-                eprintln!("Failed to enable CPU tracing to '{trace_path}': {e}");
-                process::exit(1);
-            }
-        }
-    }
-    // Recording and replay are mutually exclusive: recording a replay would just
-    // copy the input file back out while claiming to have observed it.
-    if launch_args.record_input.is_some() && launch_args.replay_input.is_some() {
-        eprintln!("Options --record-input and --replay-input are mutually exclusive");
+    if let Err(error) = session::attach_diagnostics(&mut emulator, &launch_args) {
+        eprintln!("{error}");
         process::exit(1);
-    }
-    if launch_args.record_input.is_some() {
-        emulator.start_input_recording();
-        eprintln!("  Input:          recording");
-    }
-    if let Some(ref replay_path) = launch_args.replay_input {
-        // The core neither opens files nor parses paths; the shell reads the bytes and
-        // the core owns the format, as with the trace sink.
-        let text = match fs::read_to_string(replay_path) {
-            Ok(text) => text,
-            Err(e) => {
-                eprintln!("Failed to read input recording '{replay_path}': {e}");
-                process::exit(1);
-            }
-        };
-        match InputRecording::parse(&text) {
-            Ok(recording) => {
-                eprintln!(
-                    "  Input:          replaying {} events over {} frames (digest {:#018x})",
-                    recording.len(),
-                    recording.last_frame().map_or(0, |frame| frame + 1),
-                    recording.digest()
-                );
-                emulator.attach_input_replay(recording);
-            }
-            Err(e) => {
-                eprintln!("Invalid input recording '{replay_path}': {e}");
-                process::exit(1);
-            }
-        }
     }
     emulator.set_floppy_speed_percent(launch_args.floppy_speed_percent);
     emulator
@@ -1399,7 +1393,7 @@ fn main() {
         });
         eprintln!("Inserted {path} as DF{drive_idx}");
         let evidence = file_evidence_from_bytes(path, &adf_data);
-        emulator.insert_floppy(drive_idx, adf_data);
+        emulator.mount_boot_floppy(drive_idx, adf_data);
         floppy_paths[drive_idx] = Some(path.to_owned());
         floppy_evidence[drive_idx] = Some(evidence);
     };
@@ -1507,19 +1501,21 @@ fn main() {
     );
 
     let active_height = usize::from(emulator.active_height());
-    let initial_rect = resolve_viewport_rect(&display_config, None, active_height);
+    let initial_rect = resolve_viewport_rect(&display_config, None, emulator.video_standard());
     let initial_height = presented_height(initial_rect, display_config.viewport.vertical_stretch);
     let initial_network_status = network_status_from_emulator(&launch_args.network, &emulator);
 
+    let frame_period = emulator.frame_period();
+    let controller = MachineController::from(emulator);
     let shared_state = Arc::new(Mutex::new(SharedState {
-        running: true,
+        lifecycle: controller.status(),
         fps: 50.0,
         model: model.name().to_string(),
         chip_ram_kb: config_summary.chip_ram_size / 1024,
         slow_ram_kb: config_summary.slow_ram_size / 1024,
         fast_ram_kb: config_summary.fast_ram_size / 1024,
         rom_file: launch_args.rom_path.clone(),
-        floppy: floppy_paths.clone(),
+        floppy: floppy_paths.map(|path| path.map(MountedDisk::File)),
         floppy_speed_percent: launch_args.floppy_speed_percent,
         hdf_path: launch_args.hdf_path.clone(),
         hdf_write_policy: launch_args.hdf_write_policy,
@@ -1533,11 +1529,19 @@ fn main() {
         native_screenshot: vec![0; WIDTH * HEIGHT],
         native_screenshot_width: u32::try_from(WIDTH).unwrap(),
         native_screenshot_height: u32::try_from(HEIGHT).unwrap(),
-        pending_commands: Vec::new(),
     }));
 
+    let mut session = session::DesktopSession::new(
+        controller,
+        network_backend,
+        &shared_state,
+        &config_summary,
+        &rom_data,
+        &launch_args,
+    );
+    let (machine, mut requests) = MachineHandle::new(Arc::clone(&shared_state));
     let server_state = AppState {
-        machine: MachineState(Arc::clone(&shared_state)),
+        machine,
         media_store,
     };
     std::thread::spawn(move || {
@@ -1560,8 +1564,11 @@ fn main() {
                 .route(rumiga_api::MACHINE_RESET_PATH, post(post_reset))
                 .route(rumiga_api::MACHINE_PAUSE_PATH, post(post_pause))
                 .route(rumiga_api::MACHINE_RESUME_PATH, post(post_resume))
-                .route(rumiga_api::MACHINE_START_PATH, post(post_resume))
-                .route(rumiga_api::MACHINE_STOP_PATH, post(post_pause))
+                .route(rumiga_api::MACHINE_START_PATH, post(post_start))
+                .route(rumiga_api::MACHINE_STOP_PATH, post(post_stop))
+                .route(rumiga_api::MACHINE_STATES_PATH, get(slots::list))
+                .route(rumiga_api::MACHINE_STATE_SAVE_PATH, post(slots::save))
+                .route(rumiga_api::MACHINE_STATE_LOAD_PATH, post(slots::load))
                 .route(
                     rumiga_api::MACHINE_FLOPPY_INSERT_PATH,
                     post(post_floppy_insert),
@@ -1609,6 +1616,7 @@ fn main() {
 
     let window_handle = video.window_handle();
 
+    let mut keys_down = Vec::new();
     let mut last_mouse: Option<(f32, f32)> = None;
     let mut mouse_accum_x = 0.0f32;
     let mut mouse_accum_y = 0.0f32;
@@ -1618,7 +1626,6 @@ fn main() {
 
     // Pacing and frame-rate measurement own host time here, not in the core.
     let mut clock = DesktopClock::new();
-    let frame_period = emulator.frame_period();
     let mut frames_since_sample = 0_u32;
     // Frames the display refused. This backend reports no backpressure, so a
     // non-zero count would mean the contract changed under the shell.
@@ -1633,92 +1640,31 @@ fn main() {
             break;
         }
 
-        // Drain and execute pending API commands
-        let commands = {
-            let mut s = shared_state.lock().unwrap();
-            std::mem::take(&mut s.pending_commands)
-        };
-
-        for cmd in commands {
-            match cmd {
-                ApiCommand::Reset => {
-                    eprintln!("API: Resetting machine...");
-                    emulator.cpu.reset(&mut emulator.memory);
-                }
-                ApiCommand::Pause => {
-                    eprintln!("API: Pausing emulation...");
-                    let mut s = shared_state.lock().unwrap();
-                    s.running = false;
-                }
-                ApiCommand::Resume => {
-                    eprintln!("API: Resuming emulation...");
-                    let mut s = shared_state.lock().unwrap();
-                    s.running = true;
-                }
-                ApiCommand::InsertFloppy {
-                    drive_idx,
-                    path,
-                    data,
-                } => {
-                    eprintln!("API: Inserting floppy {path} into DF{drive_idx}");
-                    emulator.insert_floppy(drive_idx, data);
-                    shared_state.lock().unwrap().floppy[drive_idx] = Some(path.clone());
-                    floppy_paths[drive_idx] = Some(path);
-                }
-                ApiCommand::EjectFloppy { drive_idx } => {
-                    eprintln!("API: Ejecting floppy from DF{drive_idx}");
-                    let _ = emulator.extract_floppy(drive_idx);
-                    shared_state.lock().unwrap().floppy[drive_idx] = None;
-                    floppy_paths[drive_idx] = None;
-                }
-                ApiCommand::UpdateAudioSeparation { separation } => {
-                    eprintln!("API: Updating audio separation to {separation}%");
-                    emulator.audio.apply_separation(separation);
-                    let mut s = shared_state.lock().unwrap();
-                    s.stereo_separation = separation;
-                }
-                ApiCommand::UpdateFloppySpeed { percent } => {
-                    eprintln!("API: Updating floppy speed to {percent}%");
-                    emulator.set_floppy_speed_percent(percent);
-                    let mut s = shared_state.lock().unwrap();
-                    s.floppy_speed_percent = percent;
-                }
-                ApiCommand::UpdateNetwork { config } => {
-                    eprintln!(
-                        "API: Updating network backend to {}",
-                        config.backend.as_str()
-                    );
-                    if let Err(e) = network_backend.configure(&config, &mut emulator) {
-                        eprintln!("API Error: Failed to update network backend: {e}");
-                    }
-                    let network_status = network_status_from_emulator(&config, &emulator);
-                    let mut s = shared_state.lock().unwrap();
-                    s.network = config;
-                    s.network_status = network_status;
+        if session.process_commands(&mut requests) {
+            keys_down.clear();
+            last_mouse = None;
+            mouse_accum_x = 0.0;
+            mouse_accum_y = 0.0;
+            frames_since_sample = 0;
+            sample_started = clock.now();
+            video.clear();
+            if let Some(frame) = session.restored_frame.take() {
+                last_y_start = frame.source_y_start;
+                last_y_end = frame.source_y_end;
+                last_presented_height = frame.height;
+                if let Err(error) = video.present_frame(
+                    &frame.pixels,
+                    u32::try_from(frame.width).unwrap_or(u32::MAX),
+                    u32::try_from(frame.height).unwrap_or(u32::MAX),
+                ) {
+                    eprintln!("Failed to present restored frame: {error}");
+                    break;
                 }
             }
         }
 
-        let is_running = {
-            let s = shared_state.lock().unwrap();
-            s.running
-        };
-
-        if is_running {
-            // Pass key events to emulator
-            {
-                let win = window_handle.borrow();
-                for key in win.get_keys_pressed(minifb::KeyRepeat::No) {
-                    if let Some(keycode) = map_key_to_amiga(key) {
-                        emulator.key_event(keycode, true);
-                    }
-                }
-                for key in win.get_keys_released() {
-                    if let Some(keycode) = map_key_to_amiga(key) {
-                        emulator.key_event(keycode, false);
-                    }
-                }
-            }
+        if let Some(emulator) = session.controller.running_mut() {
+            session::sync_keys(emulator, &mut keys_down, window_handle.borrow().get_keys());
 
             // Pass mouse events to emulator
             {
@@ -1764,12 +1710,12 @@ fn main() {
             }
 
             emulator.run_frame();
-            if let Err(e) = network_backend.pump(&emulator) {
+            if let Err(e) = session.network.pump(emulator) {
                 eprintln!("Network backend error: {e}");
             }
             let network_status = {
                 let network = shared_state.lock().unwrap().network.clone();
-                network_status_from_emulator(&network, &emulator)
+                network_status_from_emulator(&network, emulator)
             };
             let framebuffer = emulator.framebuffer();
             let display_config = {
@@ -1780,7 +1726,7 @@ fn main() {
                 framebuffer,
                 &display_config,
                 Some(&emulator.playfield),
-                active_height,
+                emulator.video_standard(),
             ) {
                 Ok(frame) => frame,
                 Err(e) => {
@@ -1806,15 +1752,18 @@ fn main() {
 
             {
                 let mut s = shared_state.lock().unwrap();
-                s.screenshot_width = u32::try_from(frame.width).unwrap_or(u32::MAX);
-                s.screenshot_height = u32::try_from(frame.height).unwrap_or(u32::MAX);
-                copy_rgb565_to_argb(&frame.pixels, &mut s.screenshot);
-                s.native_screenshot_width = u32::try_from(WIDTH).unwrap_or(u32::MAX);
-                s.native_screenshot_height = u32::try_from(active_height).unwrap_or(u32::MAX);
-                copy_rgb565_to_argb(framebuffer, &mut s.native_screenshot);
+                s.publish_frame(&frame, framebuffer, active_height);
                 s.network_status = network_status;
             }
             emulator.clear_frame_ready();
+            frames_since_sample += 1;
+        } else {
+            // Keep close and Escape responsive without polling the guest.
+            last_mouse = None;
+            if let Err(error) = video.refresh() {
+                eprintln!("Failed to refresh paused display: {error}");
+                break;
+            }
         }
 
         // Pace to the emulated frame period. `pace` reports what the host actually
@@ -1822,7 +1771,6 @@ fn main() {
         let spent = clock.now().saturating_sub(frame_started);
         clock.pace(frame_period.saturating_sub(spent));
 
-        frames_since_sample += 1;
         let sample_elapsed = clock.now().saturating_sub(sample_started);
         if sample_elapsed >= FPS_SAMPLE_WINDOW {
             #[allow(
@@ -1839,102 +1787,77 @@ fn main() {
     if frames_dropped > 0 {
         eprintln!("Display refused {frames_dropped} frames under backpressure.");
     }
+    if session.controller.status() != MachineStatus::Stopped
+        && let Err(error) = session.stop()
+    {
+        eprintln!("Failed to finalize session: {error}");
+        process::exit(1);
+    }
+}
 
+fn report_keyboard(keys: &rumiga_platform::BoundedQueue<(u8, bool)>) {
     // Report keyboard queue saturation. The per-event admission result is not handled
     // at each call site because the aggregate is what a user can act on; what matters
     // is that a loss is recorded somewhere rather than nowhere.
-    let keys_dropped = emulator.key_events_dropped();
-    let key_high_water = emulator.key_queue_high_water();
+    let keys_dropped = keys.dropped();
+    let key_high_water = keys.high_water();
     if keys_dropped > 0 {
         eprintln!(
             "Keyboard queue lost {keys_dropped} events; peak depth {key_high_water} of {}.",
-            emulator.key_queue_capacity()
+            keys.capacity()
         );
-    } else if key_high_water == emulator.key_queue_capacity() && key_high_water > 0 {
+    } else if key_high_water == keys.capacity() && key_high_water > 0 {
         eprintln!(
             "Keyboard queue reached its limit of {key_high_water} events without losing any."
         );
     }
-
-    // Durability of the trace file is explicit, not a side effect of drop order.
-    emulator.flush_trace();
-    write_input_recording_if_requested(&mut emulator, &launch_args);
-
-    if let Err(e) = write_hdf_snapshot_if_requested(&emulator, &launch_args) {
-        eprintln!("{e}");
-        process::exit(1);
-    }
-    flush_dirty_media(&mut emulator, &launch_args, &floppy_paths);
 }
 
-fn flush_dirty_media(
-    emulator: &mut Emulator,
-    launch_args: &LaunchArgs,
-    floppy_paths: &[Option<String>; 4],
-) {
-    // Write back dirty HDF sectors before exiting
-    if let Some(ref hdf_path) = launch_args.hdf_path
-        && emulator.hdf_dirty()
-    {
-        match launch_args.hdf_write_policy {
-            rumiga_api::HdfWritePolicy::ReadOnly => {
-                eprintln!(
-                    "Discarding dirty HDF session buffer for {hdf_path}; source file is protected by read-only policy."
-                );
-                emulator.clear_hdf_dirty();
-            }
-            rumiga_api::HdfWritePolicy::Writeback => {
-                if let Some(data) = emulator.extract_hdf() {
-                    eprintln!("Writing dirty HDF sectors back to {hdf_path}...");
-                    if let Err(e) = atomic_write_file(Path::new(hdf_path), &data) {
-                        eprintln!("{e}");
-                    } else {
-                        emulator.clear_hdf_dirty();
-                    }
-                }
-            }
-        }
-    }
-
-    // Write back dirty floppy disk data before exiting
-    for (drive_idx, path_opt) in floppy_paths.iter().enumerate() {
-        if let Some(path) = path_opt
-            && emulator.floppy_dirty(drive_idx)
-            && let Some(data) = emulator.extract_floppy(drive_idx)
-        {
-            eprintln!("Writing dirty floppy sectors back to {path}...");
-            if let Err(e) = fs::write(path, data) {
-                eprintln!("Failed to write ADF file '{path}': {e}");
-            } else {
-                emulator.clear_floppy_dirty(drive_idx);
-            }
-        }
-    }
-}
-
-fn atomic_write_file(path: &Path, data: &[u8]) -> Result<(), String> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| format!("Invalid output path '{}'", path.display()))?;
-    let tmp_path = parent.join(format!(".{file_name}.rumiga-tmp-{}", process::id()));
-
-    fs::write(&tmp_path, data).map_err(|e| {
-        format!(
-            "Failed to write temporary file '{}': {e}",
-            tmp_path.display()
-        )
-    })?;
-    if let Err(e) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(format!("Failed to replace file '{}': {e}", path.display()));
+fn flush_drive(
+    drive: &rumiga_core::floppy::DriveState,
+    mount: Option<&MountedDisk>,
+) -> Result<(), String> {
+    if drive.dirty {
+        let MountedDisk::File(path) = mount.ok_or("Dirty floppy has no backing path")? else {
+            // Embedded media are persisted only by an explicit machine save.
+            return Ok(());
+        };
+        let data = drive
+            .data
+            .as_deref()
+            .ok_or("Dirty floppy has no backing image")?;
+        atomic_write_file(Path::new(path), data)?;
     }
     Ok(())
 }
 
+fn flush_dirty_media(
+    state: &rumiga_core::MachineState,
+    launch_args: &LaunchArgs,
+    floppy_paths: &[Option<MountedDisk>; 4],
+) -> Result<(), String> {
+    for (drive, path) in state.floppy.drives.iter().zip(floppy_paths) {
+        flush_drive(drive, path.as_ref())?;
+    }
+    let ide = &state.memory.ide;
+    if ide.hdf_dirty && launch_args.hdf_write_policy == rumiga_api::HdfWritePolicy::Writeback {
+        let path = launch_args
+            .hdf_path
+            .as_deref()
+            .ok_or("Missing hardfile path")?;
+        let data = ide.disk_data.as_deref().ok_or("Missing hardfile data")?;
+        atomic_write_file(Path::new(path), data)?;
+    }
+    Ok(())
+}
+
+fn atomic_write_file(path: &Path, data: &[u8]) -> Result<(), String> {
+    rumiga_desktop::atomic_write_file(path, data)
+        .map_err(|error| format!("Failed to write '{}': {error}", path.display()))
+}
+
 fn write_hdf_snapshot_if_requested(
-    emulator: &Emulator,
+    ide: &rumiga_core::ide::AtaController,
     launch_args: &LaunchArgs,
 ) -> Result<Option<HdfSnapshotEvidence>, String> {
     let Some(snapshot_path) = &launch_args.hdf_snapshot_path else {
@@ -1949,22 +1872,22 @@ fn write_hdf_snapshot_if_requested(
         return Err("--hdf-snapshot must not point at the source HDF".to_owned());
     }
 
-    let Some(snapshot_data) = emulator.extract_hdf() else {
+    let Some(snapshot_data) = ide.disk_data.as_deref() else {
         return Err("Cannot write HDF snapshot because no HDF is mounted".to_owned());
     };
     let source_data = fs::read(source_path)
         .map_err(|e| format!("Failed to read source HDF '{source_path}' for diff: {e}"))?;
-    let diff = hdf_diff_stats(&source_data, &snapshot_data, HDF_DIFF_SECTOR_SIZE);
+    let diff = hdf_diff_stats(&source_data, snapshot_data, HDF_DIFF_SECTOR_SIZE);
     let snapshot_file = Path::new(snapshot_path);
     create_parent_dirs(snapshot_file)?;
-    atomic_write_file(snapshot_file, &snapshot_data)?;
+    atomic_write_file(snapshot_file, snapshot_data)?;
 
     let evidence = HdfSnapshotEvidence {
         path: snapshot_path.clone(),
         bytes: snapshot_data.len(),
-        sha256: sha256_hex(&snapshot_data),
+        sha256: sha256_hex(snapshot_data),
         source_sha256: sha256_hex(&source_data),
-        dirty: emulator.hdf_dirty(),
+        dirty: ide.hdf_dirty,
         changed_bytes: diff.changed_bytes,
         changed_sectors: diff.changed_sectors,
         sector_size: diff.sector_size,
@@ -2739,14 +2662,14 @@ fn capture_evidence(
     emulator.flush_trace();
     write_input_recording_if_requested(emulator, context.args);
 
-    let hdf_snapshot = write_hdf_snapshot_if_requested(emulator, context.args)?;
-    let active_height = usize::from(emulator.active_height());
+    let hdf_snapshot =
+        write_hdf_snapshot_if_requested(&emulator.memory.ide.borrow(), context.args)?;
     let frame = prepare_capture_frame_for_kind(
         emulator.framebuffer(),
         context.display,
         Some(&emulator.playfield),
         &context.args.capture_kind,
-        active_height,
+        emulator.video_standard(),
     )?;
     let image_path = Path::new(context.capture_path);
     write_rgb565_png(image_path, &frame.pixels, frame.width, frame.height)?;
@@ -2787,9 +2710,9 @@ fn prepare_capture_frame(
     framebuffer: &[u16],
     display: &rumiga_api::DisplayConfig,
     playfield: Option<&PlayfieldState>,
-    active_height: usize,
+    standard: VideoStandard,
 ) -> Result<CaptureFrame, String> {
-    let rect = resolve_viewport_rect(display, playfield, active_height);
+    let rect = resolve_viewport_rect(display, playfield, standard);
     let output_height = presented_height(rect, display.viewport.vertical_stretch);
     let output_len = rect
         .width
@@ -2816,14 +2739,14 @@ fn prepare_capture_frame_for_kind(
     display: &rumiga_api::DisplayConfig,
     playfield: Option<&PlayfieldState>,
     kind: &rumiga_api::ScreenshotKind,
-    active_height: usize,
+    standard: VideoStandard,
 ) -> Result<CaptureFrame, String> {
     match kind {
         rumiga_api::ScreenshotKind::NativeFramebuffer => {
-            prepare_native_capture_frame(framebuffer, active_height)
+            prepare_native_capture_frame(framebuffer, usize::from(standard.active_height()))
         }
         rumiga_api::ScreenshotKind::ViewportPresentation => {
-            prepare_capture_frame(framebuffer, display, playfield, active_height)
+            prepare_capture_frame(framebuffer, display, playfield, standard)
         }
     }
 }
@@ -3138,23 +3061,23 @@ fn write_input_recording_if_requested(emulator: &mut Emulator, args: &LaunchArgs
     let Some(result) = emulator.finish_input_recording() else {
         return;
     };
-    match result {
-        Ok(recording) => {
-            if let Err(e) = create_parent_dirs(Path::new(path)).and_then(|()| {
-                fs::write(path, recording.to_text()).map_err(|error| error.to_string())
-            }) {
-                eprintln!("Failed to write input recording '{path}': {e}");
-                return;
-            }
-            eprintln!(
-                "Input recording: {} events over {} frames (digest {:#018x}) -> {path}",
-                recording.len(),
-                emulator.frames_run(),
-                recording.digest()
-            );
-        }
-        Err(e) => eprintln!("Refusing to write an inconsistent input recording: {e}"),
+    if let Err(error) = result
+        .map_err(|e| e.to_string())
+        .and_then(|recording| save_recording(path, &recording, emulator.frames_run()))
+    {
+        eprintln!("Failed to write input recording: {error}");
     }
+}
+
+fn save_recording(path: &str, recording: &InputRecording, frames: u64) -> Result<(), String> {
+    create_parent_dirs(Path::new(path))?;
+    atomic_write_file(Path::new(path), recording.to_text().as_bytes())?;
+    eprintln!(
+        "Input recording: {} events over {frames} frames (digest {:#018x}) -> {path}",
+        recording.len(),
+        recording.digest()
+    );
+    Ok(())
 }
 
 fn push_input_queue_json(json: &mut String, emulator: &Emulator) {
@@ -4133,12 +4056,13 @@ const fn presented_height(rect: ViewportRect, vertical_stretch: bool) -> usize {
 fn resolve_viewport_rect(
     display: &rumiga_api::DisplayConfig,
     playfield: Option<&PlayfieldState>,
-    active_height: usize,
+    standard: VideoStandard,
 ) -> ViewportRect {
+    let active_height = usize::from(standard.active_height());
     match &display.viewport.mode {
         rumiga_api::ViewportMode::Raw => ViewportRect::full_frame(active_height),
         rumiga_api::ViewportMode::Auto => {
-            automatic_viewport_rect(&display.viewport, playfield, active_height)
+            automatic_viewport_rect(&display.viewport, playfield, standard)
         }
         rumiga_api::ViewportMode::Manual => manual_viewport_rect(&display.viewport, active_height),
     }
@@ -4147,59 +4071,32 @@ fn resolve_viewport_rect(
 fn automatic_viewport_rect(
     viewport: &rumiga_api::ViewportConfig,
     playfield: Option<&PlayfieldState>,
-    active_height: usize,
+    standard: VideoStandard,
 ) -> ViewportRect {
-    match viewport.preset {
-        rumiga_api::ViewportPreset::NativeFullBorder | rumiga_api::ViewportPreset::Overscan => {
-            ViewportRect::full_frame(active_height)
-        }
-        rumiga_api::ViewportPreset::VisibleArea => playfield
-            .and_then(|playfield| visible_area_viewport_rect(playfield, active_height))
-            .unwrap_or_else(|| ViewportRect::full_frame(active_height)),
-        rumiga_api::ViewportPreset::AutoCenter => playfield
-            .and_then(|playfield| chipset_display_window_rect(playfield, active_height))
-            .unwrap_or_else(|| ViewportRect::full_frame(active_height)),
+    use rumiga_api::ViewportPreset::{AutoCenter, VisibleArea};
+    let full = ViewportRect::full_frame(usize::from(standard.active_height()));
+    let Some(playfield) = playfield else {
+        return full;
+    };
+    if !matches!(viewport.preset, AutoCenter | VisibleArea) {
+        return full;
     }
-}
-
-fn chipset_display_window_rect(
-    playfield: &PlayfieldState,
-    active_height: usize,
-) -> Option<ViewportRect> {
-    let (_, _, vstart, vstop) = playfield.display_window();
-    let y_height = usize::from(vstop.saturating_sub(vstart)).min(active_height);
-    if y_height == 0 {
-        return None;
-    }
-
-    // Keep the native horizontal span by default. WinUAE treats side-border
-    // removal as a filter/viewport choice, while autoscale can keep aspect.
-    Some(ViewportRect {
-        x: 0,
-        y: 0,
-        width: WIDTH,
-        height: y_height,
-    })
-}
-
-fn visible_area_viewport_rect(
-    playfield: &PlayfieldState,
-    active_height: usize,
-) -> Option<ViewportRect> {
     let (hstart, hstop, vstart, vstop) = playfield.display_window();
-    let x_start = active_x_for_hpos(hstart).min(WIDTH - 1);
-    let x_end = active_x_for_hpos(hstop).min(WIDTH).max(x_start + 1);
-    let y_height = usize::from(vstop.saturating_sub(vstart)).min(active_height);
-    if y_height == 0 || x_end <= x_start {
-        return None;
+    let rows = standard.framebuffer_rows(vstart..vstop);
+    if rows.is_empty() {
+        return full;
     }
-
-    Some(ViewportRect {
-        x: x_start,
-        y: 0,
-        width: x_end - x_start,
-        height: y_height,
-    })
+    let mut rect = ViewportRect {
+        y: usize::from(rows.start),
+        height: rows.len(),
+        ..full
+    };
+    if matches!(viewport.preset, VisibleArea) {
+        rect.x = active_x_for_hpos(hstart).min(WIDTH - 1);
+        let end = active_x_for_hpos(hstop).min(WIDTH);
+        rect.width = end.saturating_sub(rect.x).max(1);
+    }
+    rect
 }
 
 fn manual_viewport_rect(
@@ -4331,7 +4228,7 @@ mod tests {
         path
     }
 
-    fn default_test_args() -> LaunchArgs {
+    pub fn default_test_args() -> LaunchArgs {
         LaunchArgs {
             model: None,
             scale: DEFAULT_SCALE,
@@ -4372,9 +4269,9 @@ mod tests {
         }
     }
 
-    fn default_shared_state() -> SharedState {
+    pub fn default_shared_state() -> SharedState {
         SharedState {
-            running: true,
+            lifecycle: MachineStatus::Running,
             fps: 50.0,
             model: "a1200".to_owned(),
             chip_ram_kb: 2048,
@@ -4395,8 +4292,30 @@ mod tests {
             native_screenshot: vec![0xFF00_0000; WIDTH * HEIGHT],
             native_screenshot_width: u32::try_from(WIDTH).unwrap(),
             native_screenshot_height: u32::try_from(HEIGHT).unwrap(),
-            pending_commands: Vec::new(),
         }
+    }
+
+    #[test]
+    fn resume_reconciles_keys_released_while_the_window_was_paused() {
+        let mut controller = MachineController::new();
+        let machine = controller.start(MemoryConfig::a500()).unwrap();
+        let mut keys = Vec::new();
+        session::sync_keys(machine, &mut keys, vec![Key::A, Key::B]);
+        let paused = controller.suspend().unwrap();
+        assert_eq!(paused.state().key_events.iter().count(), 2);
+        session::sync_keys(controller.resume().unwrap(), &mut keys, vec![Key::B]);
+        let stopped = controller.stop().unwrap();
+        let a = map_key_to_amiga(Key::A).unwrap();
+        let b = map_key_to_amiga(Key::B).unwrap();
+        assert_eq!(
+            stopped
+                .state()
+                .key_events
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [(a, true), (b, true), (a, false)]
+        );
     }
 
     #[test]
@@ -4417,7 +4336,9 @@ mod tests {
         let mut state = default_shared_state();
         state.rom_file = "/Users/fabian/roms/kick.a1200.rom".to_owned();
         state.hdf_path = Some("/Users/fabian/disks/workbench.hdf".to_owned());
-        state.floppy[0] = Some("/Users/fabian/disks/install.adf".to_owned());
+        state.floppy[0] = Some(MountedDisk::File(
+            "/Users/fabian/disks/install.adf".to_owned(),
+        ));
         state.network_status = rumiga_api::NetworkStatus::from_config(&rumiga_api::NetworkConfig {
             backend: rumiga_api::NetworkBackend::Slirp,
             ..rumiga_api::NetworkConfig::default()
@@ -4527,36 +4448,40 @@ mod tests {
         let root = unique_temp_directory("rest-storage");
         let disk = root.join("Workbench.adf");
         fs::write(&disk, [0_u8; 16]).unwrap();
+        let (machine, mut requests) =
+            MachineHandle::new(Arc::new(Mutex::new(default_shared_state())));
         let state = AppState {
-            machine: MachineState(Arc::new(Mutex::new(default_shared_state()))),
+            machine,
             media_store: MediaStore::new(&root, 1024).unwrap(),
         };
 
-        let (status, Json(body)) = post_floppy_insert(
+        let insert = tokio::spawn(post_floppy_insert(
             State(state.clone()),
             Json(rumiga_api::FloppyInsertRequest {
                 drive_idx: 0,
                 path: "Workbench.adf".to_owned(),
             }),
-        )
-        .await;
+        ));
+        let request = tokio::time::timeout(std::time::Duration::from_secs(3), requests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!insert.is_finished(), "must wait for the machine thread");
+        let ApiCommand::InsertFloppy {
+            drive_idx,
+            path,
+            data,
+        } = request.command
+        else {
+            panic!("expected an insert-floppy command");
+        };
+        assert_eq!(drive_idx, 0);
+        assert_eq!(Path::new(&path), fs::canonicalize(&disk).unwrap());
+        assert_eq!(data, [0_u8; 16]);
+        request.reply.send(api_ok_response(())).unwrap();
+        let (status, Json(body)) = insert.await.unwrap();
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["success"], true);
-        {
-            let machine = state.machine.lock().unwrap();
-            match machine.pending_commands.last().unwrap() {
-                ApiCommand::InsertFloppy {
-                    drive_idx,
-                    path,
-                    data,
-                } => {
-                    assert_eq!(*drive_idx, 0);
-                    assert_eq!(Path::new(path), fs::canonicalize(&disk).unwrap());
-                    assert_eq!(data, &[0_u8; 16]);
-                }
-                _ => panic!("expected an insert-floppy command"),
-            }
-        }
 
         let (status, Json(body)) = post_floppy_insert(
             State(state),
@@ -5060,13 +4985,13 @@ mod tests {
         playfield.diwstop = 0x38C1;
         let display = rumiga_api::DisplayConfig::default();
 
-        let rect = resolve_viewport_rect(&display, Some(&playfield), HEIGHT);
+        let rect = resolve_viewport_rect(&display, Some(&playfield), VideoStandard::Pal);
 
         assert_eq!(
             rect,
             ViewportRect {
                 x: 0,
-                y: 0,
+                y: 3,
                 width: WIDTH,
                 height: 283,
             }
@@ -5082,13 +5007,13 @@ mod tests {
         display.viewport.preset = rumiga_api::ViewportPreset::VisibleArea;
         let (hstart, hstop, vstart, vstop) = playfield.display_window();
 
-        let rect = resolve_viewport_rect(&display, Some(&playfield), HEIGHT);
+        let rect = resolve_viewport_rect(&display, Some(&playfield), VideoStandard::Pal);
 
         assert_eq!(
             rect,
             ViewportRect {
                 x: active_x_for_hpos(hstart),
-                y: 0,
+                y: 3,
                 width: active_x_for_hpos(hstop) - active_x_for_hpos(hstart),
                 height: usize::from(vstop.saturating_sub(vstart)),
             }
@@ -5182,7 +5107,7 @@ mod tests {
     fn prepare_capture_frame_uses_presented_height() {
         let framebuffer = vec![0xFFFFu16; WIDTH * HEIGHT];
         let display = display_config_from_launch_args(&default_test_args());
-        let frame = prepare_capture_frame(&framebuffer, &display, None, HEIGHT)
+        let frame = prepare_capture_frame(&framebuffer, &display, None, VideoStandard::Pal)
             .expect("valid frame buffer");
 
         assert_eq!(frame.width, WIDTH);
@@ -5280,7 +5205,7 @@ mod tests {
             &display,
             None,
             &rumiga_api::ScreenshotKind::NativeFramebuffer,
-            HEIGHT,
+            VideoStandard::Pal,
         )
         .expect("native framebuffer should capture");
 
@@ -5463,13 +5388,12 @@ mod tests {
         };
         let floppies = [None, None, None, None];
 
-        flush_dirty_media(&mut emulator, &args, &floppies);
+        flush_dirty_media(emulator.suspend().state(), &args, &floppies).unwrap();
 
         assert_eq!(
             fs::read(&path).expect("temp HDF should remain"),
             [0x11u8; 512]
         );
-        assert!(!emulator.hdf_dirty());
         let _ = fs::remove_file(path);
     }
 
@@ -5488,13 +5412,12 @@ mod tests {
         };
         let floppies = [None, None, None, None];
 
-        flush_dirty_media(&mut emulator, &args, &floppies);
+        flush_dirty_media(emulator.suspend().state(), &args, &floppies).unwrap();
 
         assert_eq!(
             fs::read(&path).expect("temp HDF should remain"),
             [0x22u8; 512]
         );
-        assert!(!emulator.hdf_dirty());
         let _ = fs::remove_file(path);
     }
 
@@ -5534,7 +5457,7 @@ mod tests {
             ..default_test_args()
         };
 
-        let evidence = write_hdf_snapshot_if_requested(&emulator, &args)
+        let evidence = write_hdf_snapshot_if_requested(&emulator.memory.ide.borrow(), &args)
             .expect("snapshot should write")
             .expect("snapshot evidence should exist");
 
@@ -5656,11 +5579,12 @@ mod tests {
         playfield.diwstrt = 0x1D81;
         playfield.diwstop = 0x38C1;
         let display = rumiga_api::DisplayConfig::default();
-        let rect = resolve_viewport_rect(&display, Some(&playfield), HEIGHT);
-        framebuffer[(rect.height - 1) * WIDTH + 3] = 0x7BEF;
+        // PAL line 311 is the final row of this window.
+        framebuffer[(311 - 26) * WIDTH + 3] = 0x7BEF;
 
-        let frame = prepare_capture_frame(&framebuffer, &display, Some(&playfield), HEIGHT)
-            .expect("valid frame buffer");
+        let frame =
+            prepare_capture_frame(&framebuffer, &display, Some(&playfield), VideoStandard::Pal)
+                .expect("valid frame buffer");
         let bottom_start = (frame.height - 1) * frame.width;
 
         assert_eq!(frame.pixels[bottom_start + 3], 0x7BEF);

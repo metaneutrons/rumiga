@@ -97,39 +97,55 @@ pub struct A2065Status {
     pub counters: NetworkCounters,
 }
 
-/// A2065-compatible device with Zorro II autoconfig, board RAM, and LANCE CSR shell.
-#[derive(Clone, Debug)]
-#[allow(clippy::struct_excessive_bools)]
-pub struct A2065 {
-    enabled: bool,
-    configured: bool,
-    shut_up: bool,
-    base_address: Option<u32>,
-    map_hi: u8,
-    map_lo: u8,
-    mac_address: MacAddress,
-    ram: Vec<u8>,
-    csr: [u16; RAP_SIZE],
-    rap: u16,
-    initialized: bool,
-    mode: u16,
-    logical_address_filter: u64,
-    receive_ring_addr: u32,
-    receive_ring_len: usize,
-    transmit_ring_addr: u32,
-    transmit_ring_len: usize,
-    receive_ring_offset: usize,
-    transmit_ring_offset: usize,
-    loopback_enabled: bool,
-    transmitted_frames: VecDeque<Vec<u8>>,
-    pending_receive_frames: VecDeque<Vec<u8>>,
-    link_up: bool,
-    counters: NetworkCounters,
+crate::state::device_state! {
+    A2065State;
+    /// A2065-compatible device with Zorro II autoconfig, board RAM, and LANCE CSR shell.
+    #[derive(Clone, Debug)]
+    #[allow(clippy::struct_excessive_bools)]
+    pub struct A2065 {
+        enabled: bool,
+        configured: bool,
+        shut_up: bool,
+        base_address: Option<u32>,
+        map_hi: u8,
+        map_lo: u8,
+        mac_address: MacAddress,
+        ram: Vec<u8>,
+        csr: [u16; RAP_SIZE],
+        rap: u16,
+        initialized: bool,
+        mode: u16,
+        logical_address_filter: u64,
+        receive_ring_addr: u32,
+        receive_ring_len: usize,
+        transmit_ring_addr: u32,
+        transmit_ring_len: usize,
+        receive_ring_offset: usize,
+        transmit_ring_offset: usize,
+        loopback_enabled: bool,
+        transmitted_frames: VecDeque<Vec<u8>>,
+        pending_receive_frames: VecDeque<Vec<u8>>,
+        link_up: bool,
+        counters: NetworkCounters,
+    }
 }
 
 impl Default for A2065 {
     fn default() -> Self {
         Self::new_disabled()
+    }
+}
+
+impl A2065State {
+    pub(crate) fn valid_state(&self) -> bool {
+        let valid_ring = |len: usize, offset: usize| {
+            (len == 0 && offset == 0) || (len.is_power_of_two() && len <= 128 && offset < len)
+        };
+        self.ram.len() == RAM_SIZE
+            && self.rap <= RAP_MASK
+            && MacAddress::from_unicast_octets(self.mac_address.octets()).is_ok()
+            && valid_ring(self.receive_ring_len, self.receive_ring_offset)
+            && valid_ring(self.transmit_ring_len, self.transmit_ring_offset)
     }
 }
 

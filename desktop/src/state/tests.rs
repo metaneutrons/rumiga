@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Fabian Schmieder
+
+use super::*;
+use rumiga_core::{emulator::Emulator, memory::MemoryConfig};
+
+#[test]
+fn v1_stock_image_has_a_stable_wire_layout() {
+    let image = encode_state(Emulator::new(MemoryConfig::a500()).suspend().state()).unwrap();
+    let (body, crc) = image.split_last_chunk::<4>().unwrap();
+    assert_eq!(&body[..10], b"RUMIGAST\x01\x00");
+    assert_eq!(u32::from_le_bytes(*crc), 2_289_603_904);
+}
+
+#[test]
+fn a_valid_checksum_does_not_replace_device_validation() {
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.memory.chip_ram.pop();
+    let malformed = encode(machine.suspend().state()).unwrap();
+    assert!(matches!(
+        decode_state(&malformed),
+        Err(StateError::InvalidState(rumiga_core::state::StateError(
+            "memory configuration"
+        )))
+    ));
+}
+
+#[test]
+fn the_payload_must_contain_exactly_one_machine() {
+    let mut image = encode(Emulator::new(MemoryConfig::a500()).suspend().state()).unwrap();
+    image.truncate(image.len() - CRC_SIZE);
+    image.push(0xc0);
+    let len = u32::try_from(image.len() - HEADER).unwrap();
+    image[LENGTH_OFFSET..HEADER].copy_from_slice(&len.to_le_bytes());
+    image.extend_from_slice(&crc32fast::hash(&image).to_le_bytes());
+    assert_eq!(decode(&image).err(), Some(StateError::InvalidPayload));
+}
+
+#[test]
+fn corrupted_or_incompatible_images_leave_the_original_resumable() {
+    let stopped = Emulator::new(MemoryConfig::a500()).suspend();
+    let mut image = encode_state(stopped.state()).unwrap();
+    for size in [0, 7, 8, 9, 10, 13, 14, 17, image.len() - 1] {
+        assert!(decode_state(&image[..size]).is_err());
+    }
+    image.push(0);
+    assert!(matches!(decode_state(&image), Err(StateError::Damaged)));
+    image.pop();
+    image[99] ^= 0x80;
+    assert!(matches!(decode_state(&image), Err(StateError::Damaged)));
+    image[8] = 2;
+    assert!(matches!(
+        decode_state(&image),
+        Err(StateError::UnsupportedVersion(2))
+    ));
+    image[0] = 0;
+    assert!(matches!(
+        decode_state(&image),
+        Err(StateError::InvalidHeader)
+    ));
+    assert!(stopped.resume().memory.overlay);
+}
+
+// V1 includes exact extended registers and the instruction prefetch queue.
+#[test]
+fn v1_populated_images_survive_restore_and_continued_execution() {
+    use rumiga_core::{network::MacAddress, replay::InputRecorder};
+    for (config, expected_crc) in [
+        (MemoryConfig::a500(), 2_626_002_470_u32),
+        (MemoryConfig::a1200(), 2_693_747_110_u32),
+    ] {
+        let mut machine = Emulator::new(config);
+        machine.enable_a2065(MacAddress::A2065_COMPATIBLE_DEFAULT);
+        let mut input = InputRecorder::new();
+        input.mouse_move(0, 3, 5);
+        input.key(3, 42, true);
+        machine.attach_input_replay(input.finish().unwrap());
+        machine.start_input_recording();
+        machine.mouse_button(true, false);
+        machine.insert_hdf(vec![3; 1024]);
+        machine.insert_floppy(0, vec![7; 901_120]);
+        machine.run_frame();
+        // Even a halted guest sees the first VERTB latched in INTREQ.
+        assert_ne!(machine.chipset.intreq & rumiga_core::custom::INT_VERTB, 0);
+        machine.key_event(14, true);
+        machine.mouse_move(21, 3);
+        machine.cpu.fpr[4] = m68k::fpu::FloatX80::from_extended(0x7fff, 0xc000_0000_0000_1234);
+        let paused = machine.suspend();
+        let image = encode_state(paused.state()).unwrap();
+        assert_eq!(
+            image.split_last_chunk::<4>().unwrap().1,
+            &expected_crc.to_le_bytes()
+        );
+        let loaded = decode_state(&image).unwrap();
+        assert!(encode_state(loaded.state()).unwrap() == image);
+        let mut restored = loaded.resume();
+        let mut original = paused.resume();
+        for _ in 0..3 {
+            original.run_frame();
+            restored.run_frame();
+        }
+        assert!(restored.replay_exhausted());
+        assert!(
+            encode_state(original.suspend().state()).unwrap()
+                == encode_state(restored.suspend().state()).unwrap()
+        );
+    }
+}
+
+// MC68000UM, instruction prefetch. The word at PC has already been fetched
+// when the host pauses after NOP. A later write must not replace that word.
+#[test]
+fn resume_executes_the_prefetched_word_even_if_ram_changed() {
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.memory.overlay = false;
+    machine.cpu.pc = 0x100;
+    machine.memory.chip_ram_mut()[0x100..0x104].copy_from_slice(&[0x4e, 0x71, 0x70, 5]);
+    machine.step_instruction();
+    assert_eq!(machine.cpu.prefetch_queue[0], 0x7005);
+    machine.memory.chip_ram_mut()[0x103] = 7;
+    let bytes = encode_state(machine.suspend().state()).unwrap();
+    let mut restored = decode_state(&bytes).unwrap().resume();
+    restored.step_instruction();
+    assert_eq!(restored.cpu.dar[0], 5);
+    assert_eq!(restored.memory.chip_ram[0x103], 7);
+}
+
+#[test]
+fn a_valid_crc_cannot_admit_an_invalid_cpu_queue_or_cache_index() {
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.cpu.prefetch_count = 3;
+    let paused = machine.suspend();
+    assert!(matches!(
+        decode_state(&encode(paused.state()).unwrap()),
+        Err(StateError::InvalidState(rumiga_core::state::StateError(
+            "CPU"
+        )))
+    ));
+    let mut machine = paused.resume();
+    machine.cpu.prefetch_count = 0;
+    machine.cpu.atc_030.mru = 22;
+    assert!(encode_state(machine.suspend().state()).is_err());
+}
+
+#[test]
+fn translation_and_pipeline_state_survive_a_host_round_trip() {
+    for model in [m68k::CpuType::M68030, m68k::CpuType::M68040] {
+        let mut config = MemoryConfig::a1200();
+        config.cpu_type = model;
+        let mut emu = Emulator::new(config);
+        let cpu = &mut emu.cpu;
+        cpu.atc_030.insert(1, 0x34, 12, 0x12000, false);
+        cpu.atc.insert(7, true, 0x5000, false, false);
+        cpu.mmu_read_override = Some((4, 17));
+        cpu.mmu_write_suppress = Some(8);
+        cpu.pending_fault_wdata = 42;
+        cpu.fpu_040.frame = m68k::fpu::Fpu040Frame::Busy;
+        cpu.fpu_040.longs[23] = 77;
+        cpu.timing_ext.pipeline_040.fpu_registers[7] = 27;
+        cpu.timing_ext.overlap_tail = 2;
+        cpu.timing_ext.write_held = 1;
+        let paused = emu.suspend();
+        let image = encode_state(paused.state()).unwrap();
+        let restored = decode_state(&image).unwrap();
+        let cpu = &restored.state().cpu;
+        assert_eq!(cpu.atc_030, paused.state().cpu.atc_030);
+        assert_eq!(cpu.atc.lookup(7, true, false), Some(0x5000));
+        assert_eq!(cpu.mmu_read_override, Some((4, 17)));
+        assert_eq!(cpu.mmu_write_suppress, Some(8));
+        assert_eq!(cpu.pending_fault_wdata, 42);
+        assert_eq!(cpu.fpu_040, paused.state().cpu.fpu_040);
+        assert_eq!(
+            cpu.timing_ext.pipeline_040,
+            paused.state().cpu.timing_ext.pipeline_040
+        );
+        assert_eq!(cpu.timing_ext.overlap_tail, 2);
+        assert_eq!(cpu.timing_ext.write_held, 1);
+    }
+}
+
+#[test]
+fn host_round_trip_preserves_bus_value_and_scanline_overrun() {
+    use m68k::AddressBus;
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    let mut rom = vec![0; 256 * 1024];
+    // Run BRA.S * in ROM so refresh slots do not alter the overrun.
+    rom[..10].copy_from_slice(&[0, 4, 0, 0, 0, 0xfc, 0, 8, 0x60, 0xfe]);
+    machine.load_rom(&rom);
+    machine.run_scanline();
+    machine.dispatch_register_write(rumiga_core::custom::VPOSW, 0x8000);
+    machine.memory.write_word(0x200, 0x5678);
+    let bytes = encode_state(machine.suspend().state()).unwrap();
+    let mut restored = decode_state(&bytes).unwrap().resume();
+    assert_eq!(restored.memory.read_word(0xf0_0000), 0x5678);
+    assert_eq!(restored.chipset.vposr(), 0x8000);
+    let mut first = None;
+    restored.run_frame_observed(|_, clocks| {
+        first.get_or_insert(clocks);
+    });
+    assert_eq!(first, Some(460));
+}
+
+#[test]
+fn v1_restores_pending_cia_edges_before_the_next_instruction() {
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    let mut rom = vec![0; 256 * 1024];
+    rom[..10].copy_from_slice(&[0, 4, 0, 0, 0, 0xfc, 0, 8, 0x60, 0xfe]);
+    machine.load_rom(&rom);
+    let cia = machine.memory.cia.get_mut();
+    cia.bus_phase = 4;
+    cia.cia_a.write(8, 12);
+    cia.cia_a.write(0xe, 1);
+    cia.cia_b.write(0xd, 0x90);
+    cia.cia_b.set_flag();
+    let paused = machine.suspend();
+    let mut restored = decode_state(&encode_state(paused.state()).unwrap())
+        .unwrap()
+        .resume();
+    let mut original = paused.resume();
+    assert!(restored.memory.cia.borrow().cia_a.tod_running);
+    assert_eq!(restored.state_digest(), original.state_digest());
+    let mut first_request = None;
+    restored.run_frame_observed(|e, clock| {
+        if e.chipset.intreq & rumiga_core::custom::INT_EXTER != 0 {
+            first_request.get_or_insert(clock);
+        }
+    });
+    original.run_frame();
+    assert_eq!(first_request, Some(20));
+    assert_eq!(restored.state_digest(), original.state_digest());
+}
+
+#[test]
+fn v1_resumes_a_paused_blit_with_its_pending_destination_word() {
+    use rumiga_core::custom;
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    let mut rom = vec![0; 256 * 1024];
+    rom[..12].copy_from_slice(&[0, 4, 0, 0, 0, 0xfc, 0, 8, 0x4e, 0x72, 0x27, 0]);
+    machine.load_rom(&rom);
+    let source: Vec<_> = (0..512_u16).map(|i| i.to_le_bytes()[0]).collect();
+    machine.memory.chip_ram_mut()[0x1000..0x1200].copy_from_slice(&source);
+    for (reg, value) in [
+        (custom::DMACON, 0x8240),
+        (custom::BLTCON0, 0x09f0),
+        (custom::BLTAPTL, 0x1000),
+        (custom::BLTDPTL, 0x2000),
+        (custom::BLTSIZE, 4 << 6),
+    ] {
+        machine.dispatch_register_write(reg, value);
+    }
+    machine.run_scanline();
+    assert!(machine.blitter.busy);
+    assert!((0x1002..0x1200).contains(&machine.blitter.bltapt));
+    machine.dispatch_register_write(custom::DMACON, 0x40);
+    let state = machine.suspend().snapshot();
+    assert!(state.blitter.pending_d.is_some());
+    let mut restored = decode_state(&encode_state(&state).unwrap())
+        .unwrap()
+        .resume();
+    restored.run_scanline();
+    assert_eq!(restored.blitter.bltapt, state.blitter.bltapt);
+    restored.dispatch_register_write(custom::DMACON, 0x8040);
+    for _ in 0..2 {
+        restored.run_scanline();
+    }
+    assert!(restored.blitter.done);
+    assert_ne!(restored.chipset.intreq & custom::INT_BLIT, 0);
+    assert_eq!(&restored.memory.chip_ram()[0x2000..0x2200], &source);
+    let mut invalid = state;
+    invalid.blitter.word_clocks = 0;
+    assert!(encode_state(&invalid).is_err());
+}
+
+// Suspend with one word still awaiting Paula's next line grant.
+#[test]
+fn v1_resumes_a_buffered_dd_read_without_replaying_the_track() {
+    use rumiga_core::custom;
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.mount_boot_floppy(0, vec![0; 901_120]);
+    machine.floppy.selected = 0xe;
+    machine.floppy.drives[0].motor = true;
+    machine.cpu.stopped = 1;
+    machine.chipset.dmacon = 0x210;
+    machine.floppy.write_dsklen(0x8002, 0);
+    machine.floppy.write_dsklen(0x8002, 0);
+    machine.run_scanline();
+    machine.run_scanline();
+    assert_eq!(machine.floppy.dskpt, 2);
+    assert_eq!(machine.floppy.dsk_length, 0);
+    let paused = machine.suspend();
+    let mut restored = decode_state(&encode_state(paused.state()).unwrap())
+        .unwrap()
+        .resume();
+    let mut original = paused.resume();
+    for machine in [&mut original, &mut restored] {
+        machine.run_scanline();
+        assert_eq!(machine.floppy.dskpt, 4);
+        assert_eq!(&machine.memory.chip_ram()[..4], &[0xaa; 4]);
+        assert_ne!(machine.chipset.intreq & custom::INT_DSKBLK, 0);
+    }
+    assert!(
+        encode_state(original.suspend().state()).unwrap()
+            == encode_state(restored.suspend().state()).unwrap()
+    );
+}

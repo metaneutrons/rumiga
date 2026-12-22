@@ -3,8 +3,7 @@
 
 //! Floppy disk controller emulation matching FS-UAE/WinUAE behavior.
 //!
-//! Implements per-word MFM streaming with sync word detection, proper DMA
-//! transfer gating, and correct interrupt timing.
+//! Stock DD reads use a continuously rotating bitstream and Paula FIFO.
 
 #![allow(
     clippy::doc_markdown,
@@ -13,8 +12,12 @@
 )]
 #![cfg_attr(test, allow(clippy::cast_possible_truncation, clippy::redundant_clone))]
 
+mod read;
+
 use alloc::vec;
 use alloc::vec::Vec;
+
+const SPIN_UP_SCANLINES: u16 = 18 * 312;
 
 /// Sectors per track in an ADF image.
 const SECTORS_PER_TRACK: u32 = 11;
@@ -78,8 +81,10 @@ pub struct DriveState {
     pub cyl: u8,
     /// Motor on/off.
     pub motor: bool,
-    /// Current position in MFM track (word index).
+    /// Current position in MFM track (bit index, MSB first).
     pub mfm_pos: u32,
+    /// Fraction of a DD bit cell in 1/256 colour clocks.
+    pub bit_ticks: u32,
     /// Drive ID shift register (32 bits, shifted out via DSKRDY).
     pub drive_id: u32,
     /// Number of ID bits remaining to shift out.
@@ -102,6 +107,7 @@ impl Default for DriveState {
             cyl: 0,
             motor: false,
             mfm_pos: 0,
+            bit_ticks: 0,
             drive_id: 0,
             id_shift_count: 0,
             dskready_up_time: 0,
@@ -112,52 +118,85 @@ impl Default for DriveState {
     }
 }
 
-/// Floppy disk controller managing up to four drives.
-#[derive(Clone, Debug)]
-#[allow(clippy::struct_excessive_bools)]
-pub struct FloppyController {
-    /// Drive states for DF0–DF3.
-    pub drives: [DriveState; 4],
-    /// Currently selected drives (bitmask from CIA-B PRB bits 3-6, active low).
-    pub selected: u8,
-    /// Current side (0 or 1), derived from CIA-B PRB bit 2.
-    pub side: u8,
-    /// Current step direction (0=inward, 1=outward/toward track 0).
-    pub direction: u8,
-    /// Previous step pulse state (for edge detection).
-    prev_step: bool,
-    /// Previous CIA-B PRB value (for edge detection).
-    prev_prb: u8,
-    /// DSKLEN register value.
-    pub dsklen: u16,
-    /// Previous DSKLEN value (for double-write detection).
-    prev_dsklen: u16,
-    /// DMA state.
-    pub dma_state: DskDmaState,
-    /// Whether sync word has been found (gates DMA transfer).
-    dma_enable: bool,
-    /// Remaining words to transfer.
-    pub dsk_length: u16,
-    /// DSKSYNC register value (sync word to match, default $4489).
-    pub dsksync: u16,
-    /// Shift register for sync word detection.
-    word: u16,
-    /// Bit offset within current word (0-15).
-    bit_offset: u8,
-    /// Pending DSKSYNC interrupt.
-    pub pending_sync_irq: bool,
-    /// Pending DSKBLK interrupt (DMA complete).
-    pub pending_blk_irq: bool,
-    /// Disk DMA pointer (DSKPT).
-    pub dskpt: u32,
-    /// DSKBYTR register value.
-    pub dskbytr_val: u16,
-    /// Floppy transfer speed percentage. `0` means turbo.
-    speed_percent: u16,
-    /// Fractional MFM word timing accumulator.
-    dma_word_accumulator: u32,
-    /// Written MFM word buffer collected during write DMA.
-    pub write_buffer: Vec<u16>,
+crate::state::device_state! {
+    FloppyState;
+    /// Floppy disk controller managing up to four drives.
+    #[derive(Clone, Debug)]
+    #[allow(clippy::struct_excessive_bools)]
+    pub struct FloppyController {
+        /// Drive states for DF0–DF3.
+        pub drives: [DriveState; 4],
+        /// Currently selected drives (bitmask from CIA-B PRB bits 3-6, active low).
+        pub selected: u8,
+        /// Current side (0 or 1), derived from CIA-B PRB bit 2.
+        pub side: u8,
+        /// Current step direction (0=inward, 1=outward/toward track 0).
+        pub direction: u8,
+        /// Previous step pulse state (for edge detection).
+        prev_step: bool,
+        /// Previous CIA-B PRB value (for edge detection).
+        prev_prb: u8,
+        /// DSKLEN register value.
+        pub dsklen: u16,
+        /// Previous DSKLEN value (for double-write detection).
+        prev_dsklen: u16,
+        /// DMA state.
+        pub dma_state: DskDmaState,
+        /// Whether sync word has been found (gates DMA transfer).
+        dma_enable: bool,
+        /// Remaining words to transfer.
+        pub dsk_length: u16,
+        /// DSKSYNC register value (sync word to match, reset to zero).
+        pub dsksync: u16,
+        /// Shift register for sync word detection.
+        word: u16,
+        /// Bit offset within current word (0-15).
+        bit_offset: u8,
+        /// Horizontal position last clocked by the disk controller.
+        disk_hpos: u16,
+        /// Vertical sync counter for deterministic drive noise.
+        vsync_count: u32,
+        /// Paula's three-word read FIFO, oldest first.
+        fifo: [u16; 3],
+        fifo_len: u8,
+        /// Words granted bus slots at the last HSYNC.
+        grants: u8,
+        /// CPU clocks until DSKBLK is visible on the IPL pins.
+        block_delay: u8,
+        /// Pending DSKSYNC interrupt.
+        pub pending_sync_irq: bool,
+        /// Pending DSKBLK interrupt (DMA complete).
+        pub pending_blk_irq: bool,
+        /// Disk DMA pointer (DSKPT).
+        pub dskpt: u32,
+        /// DSKBYTR register value.
+        pub dskbytr_val: u16,
+        /// Floppy transfer speed percentage. `0` means turbo.
+        speed_percent: u16,
+        /// Fractional MFM word timing accumulator.
+        dma_word_accumulator: u32,
+        /// Written MFM word buffer collected during write DMA.
+        pub write_buffer: Vec<u16>,
+    }
+}
+
+impl FloppyState {
+    pub(crate) fn valid_state(&self) -> bool {
+        self.selected <= 0x0f
+            && self.side <= 1
+            && self.direction <= 1
+            && self.bit_offset < 16
+            && self.block_delay <= crate::cia::PAULA_DELAY
+            && self.disk_hpos < crate::events::LINE_CLOCKS
+            && self.grants <= self.fifo_len
+            && self.fifo_len <= 3
+            && self
+                .drives
+                .iter()
+                .all(|d| d.bit_ticks < read::BIT_TICKS && d.mfm_pos < MFM_TRACK_WORDS * 16)
+            && is_supported_floppy_speed_percent(self.speed_percent)
+            && self.drives.iter().all(|d| d.id_shift_count < 32)
+    }
 }
 
 impl FloppyController {
@@ -172,15 +211,21 @@ impl FloppyController {
             side: 0,
             direction: 0,
             prev_step: false,
-            prev_prb: 0xFF,
+            prev_prb: 0, // CIA_reset latches the cleared PRB before the first write
             dsklen: 0,
             prev_dsklen: 0,
             dma_state: DskDmaState::Off,
             dma_enable: false,
             dsk_length: 0,
-            dsksync: 0x4489,
+            dsksync: 0,
             word: 0,
             bit_offset: 0,
+            disk_hpos: 0,
+            vsync_count: 0,
+            fifo: [0; 3],
+            fifo_len: 0,
+            grants: 0,
+            block_delay: 0,
             pending_sync_irq: false,
             pending_blk_irq: false,
             dskpt: 0,
@@ -224,25 +269,61 @@ impl FloppyController {
 
     /// Insert an ADF image into the specified drive.
     pub fn insert_disk(&mut self, drive: usize, data: Vec<u8>) {
-        if let Some(d) = self.drives.get_mut(drive) {
-            d.data = Some(data);
-            d.mfm_track.clear();
-            d.drive_id = 0xFFFF_FFFF; // Standard present DD drive ID
-            d.disk_changed = true; // Mark disk as changed so /DSKCHANGE goes low until step!
-            d.dskready = false;
+        let _ = self.replace_disk(drive, Some(data));
+    }
+
+    /// Remove the image, keeping the drive, motor and head position intact.
+    /// Paula's DMA remains armed. A partial write belongs to the old medium.
+    #[must_use]
+    pub fn eject_disk(&mut self, drive: usize) -> Option<Vec<u8>> {
+        self.replace_disk(drive, None)
+    }
+
+    fn replace_disk(&mut self, drive: usize, image: Option<Vec<u8>>) -> Option<Vec<u8>> {
+        let d = self.drives.get_mut(drive)?;
+        if d.data.is_none() && image.is_none() {
+            return None;
         }
+        let previous = core::mem::replace(&mut d.data, image);
+        d.mfm_track.clear();
+        d.mfm_pos = 0;
+        d.bit_ticks = 0;
+        d.dskready = false;
+        d.dskready_up_time = 0;
+        d.disk_changed = true;
+        d.dirty = false;
+        if d.data.is_some() {
+            d.drive_id = u32::MAX;
+            if d.motor {
+                d.dskready_up_time = SPIN_UP_SCANLINES;
+            }
+        }
+        if self.dma_state == DskDmaState::Write && self.selected & (1 << drive) == 0 {
+            self.write_buffer.clear();
+        }
+        previous
     }
 
     /// Handle CIA-B PRB write (drive selection, motor, step, side).
     /// This is the equivalent of FS-UAE's `DISK_select()`.
     pub fn disk_select(&mut self, data: u8) {
+        self.select_at(data, 0);
+    }
+
+    pub(crate) fn select_at(&mut self, data: u8, vpos: u16) {
         let prev_data = self.prev_prb;
         self.prev_prb = data;
 
         // Extract fields
         let prev_selected = self.selected;
         self.selected = (data >> 3) & 0x0F;
-        self.side = 1 - ((data >> 2) & 1);
+        let side = 1 - ((data >> 2) & 1);
+        if self.side != side {
+            self.side = side;
+            for drive in &mut self.drives {
+                drive.mfm_track.clear();
+            }
+        }
         self.direction = (data >> 1) & 1;
 
         // Drive ID and motor protocol: the motor/id flip-flop only updates on
@@ -258,8 +339,11 @@ impl FloppyController {
                 let prev_motor = d.motor;
                 d.motor = next_motor;
                 if !prev_motor && next_motor {
-                    d.dskready_up_time = 5616; // 18 frames * 312 scanlines
                     d.dskready = false;
+                    d.dskready_up_time = SPIN_UP_SCANLINES;
+                    if d.data.is_some() {
+                        self.mechanical_noise(usize::from(dr), vpos, true);
+                    }
                 } else if prev_motor && !next_motor {
                     d.id_shift_count = 0;
                     d.dskready = false;
@@ -287,6 +371,7 @@ impl FloppyController {
                     // Clear disk changed latch if drive is not empty
                     if d.data.is_some() {
                         d.disk_changed = false;
+                        self.mechanical_noise(usize::from(dr), vpos, false);
                     }
                 }
             }
@@ -299,22 +384,30 @@ impl FloppyController {
         let prev = self.prev_dsklen;
         self.prev_dsklen = value;
         self.dsklen = value;
+        self.dsk_length = value & 0x3fff;
 
         if (value & 0x8000 != 0) && (prev & 0x8000 != 0) {
             // DSKLEN arms the controller even if no media is present.
             // A word-synchronized read must wait for an actual match.
-            self.dsk_length = value & 0x3FFF;
+            if self.dma_state == DskDmaState::Read {
+                return;
+            }
+            self.fifo_len = 0;
+            self.grants = 0;
+            for drive in &mut self.drives {
+                drive.bit_ticks = 0;
+            }
             if value & 0x4000 != 0 {
                 self.dma_state = DskDmaState::Write;
                 self.write_buffer.clear();
             } else {
                 self.dma_state = DskDmaState::Read;
                 self.dma_enable = (adkcon & 0x0400) == 0;
-                self.word = 0;
-                self.bit_offset = 0;
             }
         } else if value & 0x8000 == 0 {
             // Bit 15 clear: abort DMA
+            self.fifo_len = 0;
+            self.grants = 0;
             self.dma_state = DskDmaState::Off;
             self.dma_enable = false;
         }
@@ -330,7 +423,8 @@ impl FloppyController {
             .find(|&index| self.selected & (1 << index) == 0 && self.drives[index].data.is_some())
     }
 
-    /// Execute one disk DMA word cycle. Called every 2 µs (once per word time).
+    /// Transfer one word for accelerated reads, writes or manual stepping.
+    /// Real-time DD reads use the clocked FIFO in the scanline runner.
     /// Returns true if chip RAM was accessed (for DMA slot accounting).
     ///
     /// # Panics
@@ -388,8 +482,8 @@ impl FloppyController {
         // Read next word from MFM track
         #[allow(clippy::cast_possible_truncation, clippy::same_item_push)]
         let track_len = drv.mfm_track.len() as u32;
-        let mfm_word = drv.mfm_track[drv.mfm_pos as usize % track_len as usize];
-        drv.mfm_pos = (drv.mfm_pos + 1) % track_len;
+        let mfm_word = drv.mfm_track[(drv.mfm_pos / 16) as usize % track_len as usize];
+        drv.mfm_pos = (drv.mfm_pos + 16) % (track_len * 16);
 
         // Shift into word register for sync detection
         self.word = mfm_word;
@@ -681,7 +775,7 @@ fn encode_mfm_even_raw(dst: &mut [u16], offset: usize, value: u32) {
 
 fn checksum_mfm_longs(words: &[u16]) -> u32 {
     let mut checksum = 0u32;
-    for pair in words.chunks_exact(2) {
+    for pair in words.as_chunks::<2>().0 {
         checksum ^= (u32::from(pair[0]) << 16) | u32::from(pair[1]);
     }
     checksum
@@ -818,6 +912,7 @@ mod tests {
         ctrl.selected = 0x0E; // DF0 selected
         ctrl.drives[0].motor = true;
         ctrl.dskpt = 0x1000;
+        ctrl.write_dsksync(0x4489);
         ctrl.write_dsklen(0x8000 | 0x0A, 0x0400); // 10 words
         ctrl.write_dsklen(0x8000 | 0x0A, 0x0400);
 

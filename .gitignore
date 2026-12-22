@@ -68,6 +68,9 @@ out/
 *.ext
 *.EXT
 
+# Complete machine state includes ROM, RAM and mounted media
+*.rumiga-state
+
 # Disk images (user-provided, not committed)
 *.adf
 *.ADF

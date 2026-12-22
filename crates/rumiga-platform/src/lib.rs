@@ -357,6 +357,27 @@ impl<T> BoundedQueue<T> {
         }
     }
 
+    /// Restore a queue with its original occupancy statistics.
+    ///
+    /// Returns `None` if the history contradicts the supplied capacity or items.
+    #[must_use]
+    pub fn from_snapshot(
+        capacity: usize,
+        policy: OverflowPolicy,
+        items: VecDeque<T>,
+        high_water: usize,
+        dropped: u64,
+    ) -> Option<Self> {
+        if items.len() > high_water || high_water > capacity {
+            return None;
+        }
+        let mut queue = Self::new(capacity, policy);
+        queue.items.extend(items);
+        queue.high_water = high_water;
+        queue.dropped = dropped;
+        Some(queue)
+    }
+
     /// Offer one item, returning what the policy did with it.
     pub fn push(&mut self, item: T) -> QueueAdmission {
         if self.capacity == 0 {

@@ -11,9 +11,6 @@
 #[cfg(test)]
 use alloc::vec::Vec;
 
-/// Minimum register offset the Copper can write without the danger bit.
-const SAFE_REG_MIN: u16 = 0x40;
-
 /// Execution state of the Copper coprocessor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CopperExecState {
@@ -26,6 +23,14 @@ pub enum CopperExecState {
     FetchSecond,
     /// Executing the decoded instruction.
     Execute,
+    /// Waiting for the first Copper DMA slot after the `VBlank` strobe.
+    Restart,
+    /// Dummy read following a Copper-initiated list jump.
+    JumpRead,
+    /// Load the selected list pointer on the second strobe slot.
+    JumpLoad,
+    /// Free slot between a WAIT or SKIP fetch and the first comparison.
+    CompareDelay,
 }
 
 /// Action produced by the Copper on a given cycle.
@@ -57,7 +62,7 @@ pub struct CopperState {
     pub state: CopperExecState,
     /// Copper DMA enabled.
     pub enabled: bool,
-    /// COPCON danger bit (allows writes to registers `$00`–`$3F`).
+    /// OCS `COPCON.CDANG` permits writes to blitter registers at `$40`–`$7F`.
     pub danger: bool,
 }
 
@@ -93,10 +98,7 @@ impl CopperState {
 
     /// Called on vertical blank — restarts execution from `cop1lc`.
     pub fn restart_vertical_blank(&mut self) {
-        self.pc = self.cop1lc;
-        self.ir1 = 0;
-        self.ir2 = 0;
-        self.state = CopperExecState::FetchFirst;
+        self.state = CopperExecState::Restart;
     }
 
     /// Set the Copper list 1 address from high and low words.
@@ -133,6 +135,23 @@ impl CopperState {
 
         match self.state {
             CopperExecState::Idle => None,
+            CopperExecState::Restart => {
+                self.reset();
+                None
+            }
+            CopperExecState::JumpRead => {
+                self.pc = self.pc.wrapping_add(2);
+                self.state = CopperExecState::JumpLoad;
+                None
+            }
+            CopperExecState::JumpLoad => {
+                if self.ir1 & 0x1fe == crate::custom::COPJMP1 {
+                    self.strobe_cop1();
+                } else {
+                    self.strobe_cop2();
+                }
+                None
+            }
             CopperExecState::FetchFirst => {
                 self.ir1 = self.read_word(chip_ram);
                 self.pc = self.pc.wrapping_add(2);
@@ -145,8 +164,66 @@ impl CopperState {
                 self.state = CopperExecState::Execute;
                 None
             }
-            CopperExecState::Execute => self.execute(vpos, hpos),
+            CopperExecState::CompareDelay => {
+                self.state = CopperExecState::Execute;
+                None
+            }
+            CopperExecState::Execute => self.execute(vpos, hpos, false),
         }
+    }
+
+    /// FS-UAE custom.cpp: a MOVE takes effect on its second fetch.
+    /// WAIT and SKIP use a separate comparison slot.
+    pub(crate) fn dma_slot(
+        &mut self,
+        ram: &[u8],
+        vpos: u16,
+        hpos: u16,
+        busy: bool,
+    ) -> Option<CopperAction> {
+        // FS-UAE copper_cant_read2 / update_copper: on a 227-slot line
+        // slot 224 is claimed without a fetch. The Copper retries at 225.
+        if hpos == crate::chipset::HPOS_MAX - 2 {
+            return None;
+        }
+        if self.state == CopperExecState::Execute {
+            // FS-UAE update_copper tests WAIT against the incremented
+            // position while checking bus availability at the old one.
+            return self.execute(vpos, hpos + 2, busy);
+        }
+        let second = self.state == CopperExecState::FetchSecond;
+        self.cycle(ram, vpos, hpos);
+        if !second || self.state != CopperExecState::Execute {
+            return None;
+        }
+        if self.ir1 & 1 != 0 {
+            // COP_wait_in2 / COP_skip_in2 tests bus availability
+            // without claiming a transfer or comparing the beam.
+            self.state = CopperExecState::CompareDelay;
+            return None;
+        }
+        if matches!(
+            self.ir1 & 0x1fe,
+            crate::custom::COPJMP1 | crate::custom::COPJMP2
+        ) {
+            self.state = CopperExecState::JumpRead;
+            return None;
+        }
+        self.execute(vpos, hpos, busy)
+    }
+
+    pub(crate) fn clock_slot(h: u16) -> bool {
+        h.is_multiple_of(2) || h == crate::chipset::HPOS_MAX - 1
+    }
+
+    pub(crate) fn wants_bus(&self, hpos: u16) -> bool {
+        self.enabled
+            && Self::clock_slot(hpos)
+            && hpos < crate::chipset::HPOS_MAX
+            && !matches!(
+                self.state,
+                CopperExecState::Idle | CopperExecState::Execute | CopperExecState::CompareDelay
+            )
     }
 
     /// Read a big-endian word from chip RAM at the current PC.
@@ -165,20 +242,18 @@ impl CopperState {
     }
 
     /// Execute the decoded instruction pair (IR1/IR2).
-    fn execute(&mut self, vpos: u16, hpos: u16) -> Option<CopperAction> {
-        // All-zero = uninitialized memory, treat as end-of-list
-        if self.ir1 == 0 && self.ir2 == 0 {
-            self.state = CopperExecState::Idle;
-            return None;
-        }
-
+    fn execute(&mut self, vpos: u16, hpos: u16, busy: bool) -> Option<CopperAction> {
         if self.ir1 & 1 == 0 {
             // MOVE instruction
-            self.state = CopperExecState::FetchFirst;
+            // FS-UAE custom.cpp test_copper_dangerous. An illegal
+            // destination stops the list until another strobe.
             let offset = self.ir1 & 0x01FE;
-            if offset < SAFE_REG_MIN && !self.danger {
+            let minimum = if self.danger { 0x40 } else { 0x80 };
+            if offset < minimum {
+                self.state = CopperExecState::Idle;
                 return None;
             }
+            self.state = CopperExecState::FetchFirst;
             Some(CopperAction::WriteRegister {
                 offset,
                 value: self.ir2,
@@ -196,8 +271,9 @@ impl CopperState {
             let beam_v = vpos & vmask;
             let wait_v = target_v & vmask;
             // Vertical priority: if beam is past target vertically, pass immediately
-            let condition_met =
+            let beam_reached =
                 beam_v > wait_v || (beam_v == wait_v && (hpos & hmask) >= (target_h & hmask));
+            let condition_met = beam_reached && (!busy || self.ir2 & 0x8000 != 0);
 
             if is_skip {
                 self.state = CopperExecState::FetchFirst;
@@ -234,6 +310,43 @@ mod tests {
         copper.enabled = true;
         copper.state = CopperExecState::FetchFirst;
         (copper, ram)
+    }
+
+    // FS-UAE 3.2.35 update_copper passes through COP_wait_in2 even
+    // when the beam is already past the requested position.
+    #[test]
+    fn satisfied_wait_needs_two_free_slots_before_the_next_fetch() {
+        let (mut copper, ram) = enabled_copper(&[(0x0c01, 0xfffe), (0x0180, 0x123)]);
+        for h in [170, 172, 174, 176] {
+            copper.dma_slot(&ram, 275, h, false);
+            if h >= 172 {
+                assert_eq!(copper.pc, 4);
+                assert_eq!(copper.wants_bus(h + 2), h == 176);
+            }
+        }
+        copper.dma_slot(&ram, 275, 178, false);
+        assert_eq!(copper.pc, 6);
+    }
+
+    // FS-UAE copper_cant_read2, A500 PAL line with an odd slot count.
+    #[test]
+    fn last_copper_read_retries_on_the_odd_slot_before_refresh() {
+        let (mut copper, ram) = enabled_copper(&[(0x180, 0xabc)]);
+        for h in [222, 224] {
+            assert!(copper.wants_bus(h));
+            assert_eq!(copper.dma_slot(&ram, 255, h, false), None);
+            assert_eq!(copper.pc, 2);
+        }
+        assert!(copper.wants_bus(225));
+        assert_eq!(
+            copper.dma_slot(&ram, 255, 225, false),
+            Some(CopperAction::WriteRegister {
+                offset: 0x180,
+                value: 0xabc
+            })
+        );
+        assert_eq!(copper.pc, 4);
+        assert!(!copper.wants_bus(226));
     }
 
     #[test]
@@ -278,20 +391,15 @@ mod tests {
     }
 
     #[test]
-    fn move_allowed_below_40_with_danger() {
+    fn ocs_blocks_copcon_even_with_danger() {
         let (mut copper, ram) = enabled_copper(&[(0x002E, 0x0002)]);
         copper.danger = true;
 
         copper.cycle(&ram, 0, 0);
         copper.cycle(&ram, 0, 0);
         let action = copper.cycle(&ram, 0, 0);
-        assert_eq!(
-            action,
-            Some(CopperAction::WriteRegister {
-                offset: 0x002E,
-                value: 0x0002,
-            })
-        );
+        assert_eq!(action, None);
+        assert_eq!(copper.state, CopperExecState::Idle);
     }
 
     #[test]
@@ -365,13 +473,17 @@ mod tests {
     }
 
     #[test]
-    fn vertical_blank_restart_resets_pc() {
+    fn vertical_blank_restart_waits_for_dma() {
         let mut copper = CopperState::new();
         copper.set_cop1lc(0x0000, 0x1000);
         copper.pc = 0x5000;
         copper.state = CopperExecState::Execute;
 
         copper.restart_vertical_blank();
+        copper.cycle(&[], 0, 0);
+        assert_eq!(copper.pc, 0x5000);
+        copper.enabled = true;
+        copper.cycle(&[], 0, 0);
 
         assert_eq!(copper.pc, 0x0000_1000);
         assert_eq!(copper.state, CopperExecState::FetchFirst);

@@ -25,6 +25,9 @@ pub const MACHINE_PAUSE_PATH: &str = "/api/machine/pause";
 pub const MACHINE_RESUME_PATH: &str = "/api/machine/resume";
 pub const MACHINE_START_PATH: &str = "/api/machine/start";
 pub const MACHINE_STOP_PATH: &str = "/api/machine/stop";
+pub const MACHINE_STATES_PATH: &str = "/api/machine/states";
+pub const MACHINE_STATE_SAVE_PATH: &str = "/api/machine/state/save";
+pub const MACHINE_STATE_LOAD_PATH: &str = "/api/machine/state/load";
 pub const MACHINE_FLOPPY_INSERT_PATH: &str = "/api/machine/floppy/insert";
 pub const MACHINE_FLOPPY_EJECT_PATH: &str = "/api/machine/floppy/eject";
 pub const MACHINE_AUDIO_SEPARATION_PATH: &str = "/api/machine/audio/separation";
@@ -57,6 +60,25 @@ pub struct FileListResponse {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct FormatRequest {
     pub confirm_token: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SaveStateRequest {
+    pub name: String,
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct LoadStateRequest {
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SavedState {
+    pub name: String,
+    pub size: u64,
+    pub modified_unix_ms: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -501,8 +523,18 @@ const fn hex_nibble(value: u8) -> Option<u8> {
     }
 }
 
+/// Session lifecycle reported by the host, independent of CPU execution state.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MachineLifecycle {
+    Running,
+    Suspended,
+    Stopped,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct MachineStatus {
+    pub lifecycle: MachineLifecycle,
+    /// Compatibility projection for existing clients.
     pub running: bool,
     pub fps: f32,
     pub model: AmigaModel,
@@ -595,6 +627,9 @@ pub const API_ENDPOINTS: &[ApiEndpoint] = &[
     ApiEndpoint::new("POST", MACHINE_RESUME_PATH, ApiResponseFormat::Json),
     ApiEndpoint::new("POST", MACHINE_START_PATH, ApiResponseFormat::Json),
     ApiEndpoint::new("POST", MACHINE_STOP_PATH, ApiResponseFormat::Json),
+    ApiEndpoint::new("GET", MACHINE_STATES_PATH, ApiResponseFormat::Json),
+    ApiEndpoint::new("POST", MACHINE_STATE_SAVE_PATH, ApiResponseFormat::Json),
+    ApiEndpoint::new("POST", MACHINE_STATE_LOAD_PATH, ApiResponseFormat::Json),
     ApiEndpoint::new("POST", MACHINE_FLOPPY_INSERT_PATH, ApiResponseFormat::Json),
     ApiEndpoint::new("POST", MACHINE_FLOPPY_EJECT_PATH, ApiResponseFormat::Json),
     ApiEndpoint::new(

@@ -21,7 +21,7 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/metaneutrons/rumiga"
-rust-version = "1.85.0"
+rust-version = "1.96.0"
 readme = "README.md"
 keywords = ["amiga", "emulator", "esp32", "retro", "m68k"]
 categories = ["emulators"]
@@ -43,6 +43,9 @@ missing_const_for_fn = "allow"
 suboptimal_flops = "allow"
 
 [workspace.dependencies]
+crc32fast = "=1.5.6"
+rmp-serde = "=1.3.1"
+serde_bytes = "=0.11.19"
 embuild = "=0.33.8"
 esp-idf-svc = { version = "=0.54.2", default-features = false }
 m68000 = { path = "crates/m68000" }
@@ -57,6 +60,7 @@ rumiga-platform-esp = { path = "crates/rumiga-platform-esp" }
 serde = { version = "=1.0.230", default-features = false, features = ["derive"] }
 serde_json = "=1.0.157"
 sha2 = "=0.11.3"
+tempfile = "=3.27.0"
 time = "=0.3.55"
 toml = "=1.2.3"
 

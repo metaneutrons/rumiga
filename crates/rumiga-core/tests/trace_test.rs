@@ -13,9 +13,9 @@ mod support;
 use std::sync::{Arc, Mutex};
 use support::read_media;
 
-use rumiga_core::TraceSink;
 use rumiga_core::emulator::Emulator;
 use rumiga_core::memory::MemoryConfig;
+use rumiga_core::{MachineController, TraceSink};
 
 /// Address of the synthetic instruction sequence in chip RAM.
 const PROGRAM_BASE: u32 = 0x1000;
@@ -195,4 +195,48 @@ fn a1200_kickstart_records_have_expected_trace_layout() {
         assert!(record.starts_with("PC: "), "unexpected record: {record}");
         assert!(record.contains(" | SR: "), "unexpected record: {record}");
     }
+}
+
+#[test]
+fn suspend_flushes_without_stepping_and_resume_keeps_the_sink() {
+    let sink = RecordingSink::default();
+    let mut machine = nop_emulator(2);
+    machine.set_trace_sink(Box::new(sink.clone()), None);
+    machine.step_instruction();
+    let mut controller = MachineController::from(machine);
+    controller.suspend().unwrap();
+    let paused = controller.suspend().unwrap();
+    assert_eq!(sink.flushes(), 1);
+    {
+        let mut copy = Emulator::restore(paused.snapshot()).unwrap();
+        copy.step_instruction();
+        assert_eq!(copy.trace_count(), 1);
+        assert_eq!(sink.records().len(), 1);
+    }
+    let original = controller.resume().unwrap();
+    assert_eq!(original.cpu.pc, PROGRAM_BASE + 2);
+    original.step_instruction();
+    assert_eq!(sink.records().len(), 2);
+    let detached = controller.stop().unwrap();
+    assert_eq!(detached.state().cpu.pc, PROGRAM_BASE + 4);
+    assert_eq!(sink.flushes(), 2);
+    let mut frozen = MachineController::from(detached);
+    let _detached = frozen.stop().unwrap();
+    assert_eq!(sink.flushes(), 2);
+}
+
+#[test]
+fn tracing_does_not_drive_the_data_bus_or_replace_a_prefetched_opcode() {
+    use m68k::AddressBus;
+    let mut emu = nop_emulator(2);
+    let sink = RecordingSink::default();
+    emu.set_trace_sink(Box::new(sink.clone()), None);
+    emu.memory.write_word(0x200, 0x1234);
+    emu.write_trace_line();
+    assert_eq!(emu.memory.read_word(0xf0_0000), 0x1234);
+    emu.cpu.full_prefetch(&mut emu.memory);
+    emu.memory.write_word(PROGRAM_BASE, 0x7007);
+    emu.write_trace_line();
+    assert_eq!(emu.memory.read_word(0xf0_0000), 0x7007);
+    assert_eq!(sink.records(), vec![expected_nop_record(PROGRAM_BASE); 2]);
 }

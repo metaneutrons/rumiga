@@ -1,6 +1,7 @@
 /* eslint-disable @next/next/no-img-element -- live emulator screenshots are served by the local REST endpoint. */
 'use client';
 
+import MachineStates from './MachineStates';
 import { useEffect, useState, useRef } from 'react';
 import {
   getMachineStatus,
@@ -12,6 +13,7 @@ import {
   pauseMachine,
   resetMachine,
   resumeMachine,
+  startMachine,
   updateAudioSeparation,
   updateMachineConfig,
 } from '@/lib/api';
@@ -28,6 +30,12 @@ function networkSummary(status: MachineStatus | null, config: MachineConfig): st
   if (!status) return networkBackendLabel(config.network.backend);
   return `${networkBackendLabel(status.network.backend)} (${status.network.link_up ? 'link up' : 'link down'})`;
 }
+
+const machineControls = {
+  Running: { label: 'Pause Machine', action: pauseMachine },
+  Suspended: { label: 'Resume Machine', action: resumeMachine },
+  Stopped: { label: 'Start Machine', action: startMachine },
+};
 
 export default function DashboardPage() {
   const [status, setStatus] = useState<MachineStatus | null>(null);
@@ -89,16 +97,14 @@ export default function DashboardPage() {
     };
   }, [autoRefresh, screenshotKind]);
 
-  const handlePlayPause = async () => {
-    if (!status) return;
+  const control = status && machineControls[status.lifecycle];
+
+  const handleMachineControl = async () => {
+    if (!control) return;
+    setError(null);
     try {
-      if (status.running) {
-        const r = await pauseMachine();
-        if (!r.success) throw new Error(r.error ?? 'Pause failed');
-      } else {
-        const r = await resumeMachine();
-        if (!r.success) throw new Error(r.error ?? 'Resume failed');
-      }
+      const r = await control.action();
+      if (!r.success) throw new Error(r.error ?? 'Machine control failed');
       loadData();
     } catch (e: unknown) {
       setError(errorMessage(e, 'Machine control failed'));
@@ -201,7 +207,7 @@ export default function DashboardPage() {
             <div className="space-y-0.5">
               <p className="text-xs text-zinc-400 uppercase tracking-widest font-semibold">Status</p>
               <p className={`text-sm font-bold ${status.running ? 'text-emerald-400' : 'text-zinc-500'}`}>
-                {status.running ? `Active (${status.fps.toFixed(1)} FPS)` : 'Paused'}
+                {status.running ? `Active (${status.fps.toFixed(1)} FPS)` : status.lifecycle}
               </p>
             </div>
           </div>
@@ -249,8 +255,10 @@ export default function DashboardPage() {
             </div>
           </div>
 
-          <div className="relative rounded-2xl overflow-hidden border border-zinc-800/80 bg-zinc-950 shadow-2xl flex-1 flex items-center justify-center min-h-[360px] group">
-            <img
+          <div className="relative rounded-2xl overflow-hidden border border-zinc-800/80 bg-zinc-950 shadow-2xl flex items-center justify-center min-h-[360px] group">
+            {status?.lifecycle === 'Stopped' ? (
+              <span className="text-zinc-400">Machine stopped</span>
+            ) : <img
               src={screenshotUrl}
               alt="Amiga Screen Live Preview"
               className="w-full h-auto object-contain max-h-[480px] transition-transform duration-300 group-hover:scale-[1.005]"
@@ -258,8 +266,12 @@ export default function DashboardPage() {
                 // fallback to a clean display placeholder if not running
                 e.currentTarget.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%2309090b'/%3E%3Ctext x='50' y='50' fill='%2327272a' font-family='sans-serif' font-size='4' text-anchor='middle' dominant-baseline='middle'%3ENo Display Signal%3C/text%3E%3C/svg%3E";
               }}
-            />
+            />}
           </div>
+          <MachineStates lifecycle={status?.lifecycle} onLoaded={() => {
+            loadData();
+            setScreenshotUrl(machineScreenshotUrl(Date.now(), screenshotKind));
+          }} />
         </div>
 
         {/* Right Column: Controls & System Config (5 cols) */}
@@ -272,22 +284,15 @@ export default function DashboardPage() {
               <h3 className="text-sm font-semibold uppercase tracking-wider text-zinc-400">Emulation Controls</h3>
               <div className="grid grid-cols-2 gap-4">
                 <button
-                  onClick={handlePlayPause}
+                  disabled={!control}
+                  onClick={handleMachineControl}
                   className={`flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl font-bold transition-all duration-200 hover:scale-[1.02] active:scale-[0.98] cursor-pointer ${status?.running ? 'bg-zinc-850 hover:bg-zinc-800 text-zinc-100 border border-zinc-700/50' : 'bg-gradient-to-r from-amber-500 to-rose-500 hover:from-amber-600 hover:to-rose-600 text-zinc-950 font-extrabold shadow-[0_0_15px_rgba(245,158,11,0.3)]'}`}
                 >
-                  {status?.running ? (
-                    <>
-                      <span className="h-2 w-2 rounded-full bg-zinc-400" />
-                      Pause State
-                    </>
-                  ) : (
-                    <>
-                      <span className="h-2 w-2 rounded-full bg-zinc-950 animate-ping" />
-                      Run Machine
-                    </>
-                  )}
+                  <span className={`h-2 w-2 rounded-full ${status?.running ? 'bg-zinc-400' : 'bg-zinc-950 animate-ping'}`} />
+                  {control?.label ?? 'Loading…'}
                 </button>
                 <button
+                  disabled={!status || status.lifecycle === 'Stopped'}
                   onClick={handleReset}
                   className="flex items-center justify-center gap-2 py-3.5 px-4 rounded-xl bg-zinc-900 border border-zinc-800 hover:border-zinc-700 hover:bg-zinc-800 text-zinc-200 font-bold transition-all duration-200 hover:scale-[1.02] active:scale-[0.98] cursor-pointer"
                 >

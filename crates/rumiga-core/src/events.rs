@@ -7,7 +7,10 @@
 //! scheduler itself.
 
 /// Color clocks per scanline (PAL and NTSC).
-pub const CYCLES_PER_SCANLINE: u64 = 227;
+pub(crate) const LINE_CLOCKS: u16 = 227;
+
+/// Scanline duration in scheduler ticks.
+pub const CYCLES_PER_SCANLINE: u64 = LINE_CLOCKS as u64;
 
 /// Total scanlines per frame (PAL).
 pub const SCANLINES_PAL: u64 = 312;
@@ -19,7 +22,10 @@ pub const SCANLINES_NTSC: u64 = 262;
 ///
 /// Emulated time is derived from this rather than from a rounded frame rate, so a
 /// PAL frame is 19.968 ms and not the frequently quoted 20 ms.
-pub const COLOUR_CLOCK_PAL_HZ: u64 = 3_546_895;
+pub const COLOUR_CLOCK_PAL_HZ: u64 = PAL_CLOCK_HZ as u64;
+
+/// Native sample accumulator width.
+pub(crate) const PAL_CLOCK_HZ: u32 = 3_546_895;
 
 /// NTSC colour clock in hertz.
 pub const COLOUR_CLOCK_NTSC_HZ: u64 = 3_579_545;
@@ -48,20 +54,23 @@ pub enum EventType {
 
 /// A single event slot.
 #[derive(Clone, Copy, Debug)]
-struct EventSlot {
+pub struct EventSlot {
     /// Whether this event is pending.
-    active: bool,
+    pub active: bool,
     /// Absolute cycle at which this event fires.
-    trigger_cycle: u64,
+    pub trigger_cycle: u64,
 }
 
-/// Fixed-size cycle-accurate event scheduler.
-#[derive(Clone, Debug)]
-pub struct EventScheduler {
-    /// Current cycle counter.
-    current_cycle: u64,
-    /// Event slots indexed by `EventType`.
-    slots: [EventSlot; EVENT_SLOTS],
+crate::state::device_state! {
+    SchedulerState;
+    /// Fixed-size cycle-accurate event scheduler.
+    #[derive(Clone, Debug)]
+    pub struct EventScheduler {
+        /// Current cycle counter.
+        current_cycle: u64,
+        /// Event slots indexed by `EventType`.
+        slots: [EventSlot; EVENT_SLOTS],
+    }
 }
 
 impl Default for EventScheduler {
@@ -118,6 +127,16 @@ impl EventScheduler {
             }
         }
         fired
+    }
+
+    /// Consume a due event without disturbing other device slots.
+    pub(crate) fn take_due(&mut self, event: EventType) -> bool {
+        let slot = &mut self.slots[event as usize];
+        if slot.active && slot.trigger_cycle <= self.current_cycle {
+            slot.active = false;
+            return true;
+        }
+        false
     }
 
     /// Check if a specific event is pending.

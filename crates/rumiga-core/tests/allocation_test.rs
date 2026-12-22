@@ -25,9 +25,9 @@
 
 use std::alloc::System;
 
-use rumiga_core::custom;
 use rumiga_core::emulator::Emulator;
 use rumiga_core::memory::MemoryConfig;
+use rumiga_core::{MachineController, custom};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
 #[global_allocator]
@@ -160,4 +160,12 @@ fn the_scanline_loop_does_not_allocate_in_steady_state() {
         emulator.early_video_scanlines_capacity(),
         emulator.key_queue_capacity(),
     );
+
+    let mut controller = MachineController::from(emulator);
+    let region = Region::new(ALLOCATOR);
+    controller.suspend().unwrap();
+    controller.resume().unwrap();
+    let _detached = controller.stop().unwrap();
+    let change = region.change();
+    assert_eq!((change.allocations, change.reallocations), (0, 0));
 }

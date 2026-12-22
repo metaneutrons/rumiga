@@ -7,11 +7,18 @@ Gate execution checks that the tracked worktree and index stay unchanged.
 | Gate | Scope |
 | --- | --- |
 | `commits` | Conventional Commits and PR title when applicable |
-| `lockfiles` | Locked Cargo metadata, toolchain pins across manifests and CI, frozen pnpm install |
+| `lockfiles` | Locked Cargo metadata, workspace-wide MSRV (stable minus four minor releases), toolchain pins and frozen pnpm install |
 | `host` | Core lint, tests, 45% line floor, documentation, feature profiles, MSRV and capture report tests |
 | `compatibility` | Synthetic test inventory, skipped media policy and static API checks |
 | `supply-chain` | Dependency and license policy for all retained packages |
 | `portable` | Bare-metal RISC-V build and dependency boundary |
+
+The host and portable gates check the same closed set of core dependencies
+in `toolchain/manifest.toml`, including build dependencies. Test-only edges
+are separate. The host gate runs the desktop state codec and file tests with
+`cargo test --locked -p rumiga-desktop --no-default-features --lib`. This
+requires neither the web bundle nor native window and networking libraries.
+Normal desktop builds enable the `app` feature by default.
 
 The hosted matrix runs on Linux x86_64 and macOS arm64.
 For an exclusively [documentation-only diff](scripts/ci_scope.py), the hosted

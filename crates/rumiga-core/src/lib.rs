@@ -59,6 +59,7 @@ pub mod audio;
 pub mod blitter;
 pub mod chipset;
 pub mod cia;
+pub mod controller;
 pub mod copper;
 pub mod custom;
 pub mod digest;
@@ -71,7 +72,11 @@ pub mod network;
 pub mod playfield;
 pub mod replay;
 pub mod sprites;
+pub mod state;
 pub mod video;
+
+pub use controller::{MachineController, MachineStatus};
+pub use state::MachineState;
 
 /// Diagnostic record transport contract implemented by platform adapters.
 pub use rumiga_platform::TraceSink;
