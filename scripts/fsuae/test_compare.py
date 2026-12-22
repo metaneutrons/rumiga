@@ -43,7 +43,11 @@ class Comparison(unittest.TestCase):
         self.assertRegex(self.output.getvalue(), r"relative clocks\s+-\s+1/1")
 
     def test_checks_field_samples_independently_of_instruction_prefixes(self):
-        for field, failure in (("clocks", "field timing"), ("Copper PC", "Copper PC differs")):
+        for field, failure in (
+            ("clocks", "field timing"),
+            ("dispatches", "dispatch count differs"),
+            ("Copper PC", "Copper PC differs"),
+        ):
             with self.subTest(field=field):
                 trace(self.right, (4, field, 42))
                 self.assertEqual(self.compare(), dict.fromkeys(compare.PREFIXES, 4))

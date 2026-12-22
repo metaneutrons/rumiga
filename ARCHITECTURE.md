@@ -31,7 +31,9 @@ The CIA timers advance every ten CPU clocks, including while the CPU is
 stopped. Timer rescheduling changes the phase used for CIA bus waits.
 A masked CIA event reaches INTREQ after 15 CPU clocks and the CPU interrupt
 pins six clocks later. The timed 68000 bus samples IPL on the instruction's
-poll cycle. The CPU uses the sample at retirement and polls during STOP.
+poll cycle. The CPU retains that sample across instructions and scanlines
+until the next poll. Untaken conditional branches except the $FF encoding
+skip the poll in the FS-UAE timing model. STOP checks the live pins.
 VERTB follows line zero by one colour clock, with the same six-clock
 delay to the CPU pins. When a CPU step spans the field boundary, it can
 already sample the new interrupt. The VSync event slot carries an

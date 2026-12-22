@@ -85,6 +85,27 @@ fn stock_ec020_surfaces_fpu_opcode_as_line_f_trap() {
     assert_eq!(cpu.pc, 2);
 }
 
+// The timed Amiga bus can retain an earlier IPL on fallthrough. The
+// default 0.19 bus still takes an IRQ supplied by the single-step caller.
+#[test]
+fn untaken_branch_keeps_pending_irq_on_the_default_bus() {
+    for (opcode, next_pc, clocks) in [(0x6700, 0x104, 12), (0x6702, 0x102, 8)] {
+        let mut bus = LinearMemoryBus::new(0x1000);
+        bus.write_long(26 * 4, 0x200);
+        bus.write_word(0x100, opcode);
+        bus.write_word(0x102, 4);
+        let mut cpu = CpuCore::new();
+        cpu.set_cpu_type(CpuType::M68000);
+        cpu.set_sr(0x2000); // Z clear, BEQ falls through
+        cpu.set_sp(0x1000);
+        cpu.pc = 0x100;
+        cpu.set_irq(2);
+        assert_eq!(cpu.step(&mut bus).cycles(), Some(clocks + 44));
+        assert_eq!(bus.read_long(cpu.sp() + 2), next_pc);
+        assert_eq!(cpu.pc, 0x200);
+    }
+}
+
 // Upstream exception_frame_matrix_tests::autovector_interrupt_frames_and_masking
 // (ff2b674). A running CPU samples IPL at retirement, stacking the next PC.
 #[test]

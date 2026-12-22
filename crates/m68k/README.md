@@ -24,6 +24,10 @@ subset of its API.
   is already active, waking it consumes just the entry cycles. A masked
   interrupt leaves STOP in place. HALT requires a reset. [Regression tests](tests/interrupt_entry.rs) compare the stack
   frame and timing with the cycle executor.
+- The 68000 reports an untaken conditional branch before fetching the
+  fallthrough stream. The default bus samples normally. Rumiga's timed
+  bus retains the prior IPL sample for byte and word displacements
+  except the separate `$FF` encoding, matching FS-UAE 3.2.35.
 - For 68000 `MOVE.L Dn,(An)+` and `MOVE.L <ea>,-(An)`, the default
   `ipl_hold_move_long` retains the 0.19 poll points. Rumiga's timed
   bus follows FS-UAE 3.2.35 and samples the final prefetch for the

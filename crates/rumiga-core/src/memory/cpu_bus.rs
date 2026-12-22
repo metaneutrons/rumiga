@@ -15,6 +15,12 @@ use m68k::{AddressBus, CpuType};
 pub const RESET_FETCH_CLOCKS: u64 = 8;
 const TRANSFER: u32 = 4;
 
+impl AmigaMemory {
+    pub(crate) fn timed_cpu_bus(&self) -> bool {
+        self.config.cpu_type == CpuType::M68000 && !self.config.gayle_cia_decode
+    }
+}
+
 pub struct CpuBus<'a> {
     devices: CustomBus<'a>,
     line: &'a mut BitplaneLine,
@@ -35,8 +41,7 @@ impl<'a> CpuBus<'a> {
         start: u64,
         empty_queue: bool,
     ) -> Self {
-        let timed = devices.memory.config.cpu_type == CpuType::M68000
-            && !devices.memory.config.gayle_cia_decode;
+        let timed = devices.memory.timed_cpu_bus();
         Self {
             devices,
             line,
@@ -67,10 +72,11 @@ impl<'a> CpuBus<'a> {
     }
 
     fn sample_ipl(&mut self) {
-        if self.hold_ipl
-            || self.access < self.start
-            || self.devices.chipset.intena & custom::INT_SETCLR == 0
-        {
+        if self.hold_ipl || self.access < self.start {
+            return;
+        }
+        if self.devices.chipset.intena & custom::INT_SETCLR == 0 {
+            self.ipl = Some(0);
             return;
         }
         self.advance_to(self.access);
@@ -265,6 +271,15 @@ impl<'a> CpuBus<'a> {
 impl AddressBus for CpuBus<'_> {
     fn sampled_ipl(&self, current: u32) -> u32 {
         self.ipl.unwrap_or(current)
+    }
+
+    // FS-UAE 3.2.35 op_6700_13 and op_6701_13 omit ipl_fetch on
+    // fallthrough. The separate op_67ff_13 path still polls.
+    fn ipl_branch_fallthrough(&mut self, displacement_byte: u8) {
+        if self.timed && displacement_byte != 0xff {
+            self.ipl = None;
+            self.hold_ipl = true;
+        }
     }
 
     // FS-UAE 3.2.35 samples at the last transfer: the prefetch for

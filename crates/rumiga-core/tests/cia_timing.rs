@@ -344,6 +344,41 @@ fn move_long_can_take_vertb_before_the_next_instruction_across_field_wrap() {
     assert_eq!(first, Some((141_704, 0xff_0000, 0, custom::INT_VERTB)));
 }
 
+// Return the first handler clock and the MOVEQ marker in D2.
+fn vblank_entry(rom: Vec<u8>, code: &[u16]) -> Option<(u64, u32)> {
+    let mut emu = boot(rom, code);
+    emu.run_frame();
+    let mut entry = None;
+    emu.run_frame_observed(|e, t| {
+        if e.cpu.pc == 0xff_0000 {
+            entry.get_or_insert((t, e.cpu.dar[2]));
+        }
+    });
+    entry
+}
+
+// FS-UAE 3.2.35 op_6700_13 and op_6701_13 retain the previous
+// IPL on fallthrough. MOVEQ #1,D0 clears Z at line zero, four clocks
+// before the branch. MOVEQ #1,D2 marks execution before IRQ entry.
+#[test]
+fn untaken_branches_retain_the_previous_ipl_until_a_poll() {
+    for (branch, clock, marker) in [
+        (&[0x6700, 4][..], 141_712, 1),     // BEQ.W
+        (&[0x6702], 141_708, 1),            // BEQ.S
+        (&[0x6700, 4, 0x6702], 141_720, 1), // two consecutive fallthroughs
+        (&[0x6600, 4, 0x4e71], 141_706, 0), // taken BNE.W
+        (&[0x67ff], 141_704, 0),            // op_67ff_13 polls even on fallthrough
+    ] {
+        let (rom, mut code) = vblank_program();
+        code.extend(vec![0x4e71; 35_367]);
+        code.extend([0x6002, 0x4e71, 0x7001]);
+        code.extend_from_slice(branch);
+        code.push(0x7401);
+        let entry = vblank_entry(rom, &code);
+        assert_eq!(entry, Some((clock, marker)), "branch {branch:04x?}");
+    }
+}
+
 // FS-UAE 3.2.35 op_2108_13 and op_2100_13 poll again between
 // the two writes. At line zero IPL3 reaches the pins at clock +8.
 // MOVEQ #1,D2 marks whether the next instruction ran before entry.
@@ -358,14 +393,7 @@ fn move_long_predecrement_samples_vertb_between_stack_writes() {
         let (rom, mut code) = vblank_program();
         code.extend(vec![0x4e71; padding]);
         code.extend([0x6002, 0x4e71, opcode, 0x7401]);
-        let mut emu = boot(rom, &code);
-        emu.run_frame();
-        let mut entry = None;
-        emu.run_frame_observed(|e, t| {
-            if e.cpu.pc == 0xff_0000 {
-                entry = Some((t, e.cpu.dar[2]));
-            }
-        });
+        let entry = vblank_entry(rom, &code);
         assert_eq!(
             entry,
             Some((141_704, marker)),

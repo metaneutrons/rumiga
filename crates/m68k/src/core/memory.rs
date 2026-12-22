@@ -376,6 +376,11 @@ pub trait AddressBus {
     /// consumes it. Functional-only buses can ignore it.
     fn ipl_hold_sample(&mut self) {}
 
+    /// An untaken MC68000 Bcc is about to fetch the fallthrough stream.
+    /// The argument is the low byte of the opcode before extension.
+    /// By default, these fetches sample IPL normally.
+    fn ipl_branch_fallthrough(&mut self, _displacement_byte: u8) {}
+
     /// For MC68000 `MOVE.L Dn,(An)+` and `MOVE.L <ea>,-(An)`, retain
     /// the low-word write and prefetch samples respectively. A timed
     /// bus may instead let the last transfer sample IPL as in FS-UAE.

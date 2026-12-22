@@ -8,10 +8,10 @@ from record import DISPATCHES, FRAMES, OUT, REFERENCE, ROM, ROOT, ROW, digest
 # Measured prefix for the documented private KS 1.3 fixture. Never passed to the guest.
 PREFIXES = {
     "CPU": 1_268_863,
-    "PC": 1_283_154,
-    "relative clocks": 1_283_154,
-    "VPOS": 1_283_154,
-    "INTREQ": 1_283_154,
+    "PC": 1_283_827,
+    "relative clocks": 1_283_535,
+    "VPOS": 1_283_576,
+    "INTREQ": 1_283_826,
     "Copper PC": 1_281_060,
 }
 REFERENCE_SHA256 = "e1ba18e0ff0b90b9278edb8951a9548dfa7117ff0380b3a00f4c2103e2b15e3d"
@@ -97,8 +97,9 @@ def compare(reference, candidate, *, check_fields=False):
         print(f"  {label:<16} {next(iter(mismatches), '-'):>4} "
               f"{FRAMES - len(mismatches):>4}/{FRAMES}  "
               f"{frames_a[-1][k] - offset_a:08x} / {frames_b[-1][k] - offset_b:08x}")
-        if check_fields and label == "Copper PC" and mismatches:
-            raise SystemExit(f"Copper PC differs at field {mismatches[0]}")
+        if check_fields and label in ("dispatches", "Copper PC") and mismatches:
+            metric = "dispatch count" if label == "dispatches" else label
+            raise SystemExit(f"{metric} differs at field {mismatches[0]}")
     if check_fields and (matches != FRAMES or drift):
         raise SystemExit(f"field timing differs: {matches}/{FRAMES} matching lengths, drift {drift:+}")
     # FS-UAE custom.cpp DMACONR caches the last blitter status in dmacon.
@@ -116,7 +117,7 @@ def compare(reference, candidate, *, check_fields=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="check KS 1.3 prefixes, field timing and Copper PC")
+    parser.add_argument("--check", action="store_true", help="check KS 1.3 prefixes, field timing, dispatch counts and Copper PC")
     args = parser.parse_args()
     if not REFERENCE.is_file():
         parser.error("run scripts/fsuae/record.py first")

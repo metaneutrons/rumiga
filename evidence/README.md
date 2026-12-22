@@ -58,10 +58,11 @@ Clocks are relative to the first dispatch. The tool reports the first
 difference per field and stops aligning instructions once the PCs diverge.
 
 `--check` pins the reference trace by SHA-256 and rejects shorter matching
-prefixes for PC, relative clocks, VPOS and INTREQ (1,283,154 each),
-active Copper PC (1,281,060) and CPU registers and opcodes (1,268,863).
-It also requires matching lengths and active Copper PCs at all 1,200
-field boundaries and zero cumulative clock drift.
+prefixes for PC (1,283,827), relative clocks (1,283,535), VPOS (1,283,576),
+INTREQ (1,283,826), active Copper PC (1,281,060) and CPU registers and
+opcodes (1,268,863). It also requires matching lengths, cumulative
+dispatch counts and active Copper PCs at all 1,200 field boundaries
+and zero cumulative clock drift.
 The CPU check covers PC, D0–D7, A0–A7, opcode
 and SR. At reset Rumiga has no queued opcode and its Z flag differs for two
 dispatches. Only these initial opcode and SR samples are excluded from the
@@ -165,12 +166,18 @@ Agreement on control bits says nothing about current blitter status.
   sends resync, power-up start and end as serial bytes 0, 4 and 2.
   Unmasking SP with a pending byte sets PORTS at dispatch 1,282,809.
   Both machines take level 2 at 1,282,831. On the next byte both
-  have PORTS pending at 1,283,153. FS-UAE has IPL pin 2 and a stale
-  sample through the untaken `BEQ.S` (`$6714`). Rumiga enters the handler
-  at 1,283,154, one instruction earlier. The FS-UAE generated
-  `cpuemu_13.cpp` (`op_6701_13`) omits the poll on that path. WinUAE
-  `op_6701_14_ff` calls `ipl_fetch_next` there. Keep polling pending
-  independent hardware evidence.
+  have PORTS pending at 1,283,153. The untaken `BEQ.S` (`$6714`) retains
+  the previous IPL sample and both enter the handler at 1,283,155.
+- In field 175, the untaken `BEQ.W` at `$FC74EE` previously took VERTB
+  one instruction early. FS-UAE 3.2.35 executes `SWAP D2` at 24,687,174
+  and enters level 3 at 24,687,222. Generated `cpuemu_13.cpp` omits
+  `ipl_fetch` on fallthrough in `op_6700_13` and `op_6701_13`. Taken
+  branches and `op_67ff_13` still poll. The synthetic branch probe
+  starts at 141,652 and reaches the handler at 141,712 (word), 141,708
+  (short), 141,720 (both), 141,706 (taken) or 141,704 ($FF). WinUAE
+  `ab97b12f` (`op_6700_14_ff` and `op_6701_14_ff`, source inspection
+  only) polls on fallthrough. Rumiga follows the running FS-UAE
+  reference on its timed 68000 bus.
 - At dispatch 1,268,863 the Z flag differs after a read-modify-write on
   CIA-B CRB (`$BFDF00`). The reference implementations disagree on reset.
   FS-UAE `CIA_reset` sets both timer control registers on each CIA to `$04`.

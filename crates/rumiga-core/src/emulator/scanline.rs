@@ -90,6 +90,11 @@ impl Emulator {
     }
 
     fn update_interrupt_level(&mut self) {
+        // A running, timed CPU retains the last IPL sample until a bus
+        // poll replaces it. STOP and untimed CPUs need the live pins.
+        if self.memory.timed_cpu_bus() && !self.cpu.is_stopped() {
+            return;
+        }
         self.cpu.int_level = self.chipset.cpu_level(
             0,
             self.memory.cia.get_mut().delayed_interrupts() | self.blitter.delayed_interrupt(),
