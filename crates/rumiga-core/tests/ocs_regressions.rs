@@ -181,10 +181,8 @@ fn scanline_modulos_alternate_only_across_enabled_planes() {
 // src/custom.cpp (maxhpos_short), 227 color clocks per PAL line.
 #[test]
 fn pal_scanlines_charge_instruction_overrun_exactly_once() {
-    let mut machine = Emulator::new(MemoryConfig::a500());
-    machine.memory.overlay = false;
-    machine.cpu.pc = 0x100;
-    machine.memory.chip_ram_mut()[0x100..0x102].copy_from_slice(&0x60fe_u16.to_be_bytes());
+    // Keep instruction fetches in ROM, outside the chip RAM refresh slots.
+    let mut machine = machine(&[], &[]);
     // Each BRA.S * takes ten clocks. The next line has six clocks
     // prepaid by the 46th branch.
     machine.run_scanline();

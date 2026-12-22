@@ -19,9 +19,19 @@ changes on writes to `VPOSW` or at wrap when `BPLCON0.LACE` is set.
 `run_frame_observed` lets the host sample the CPU before each step without
 performing a bus transfer.
 
-Copper, DMA, interrupts and CPU accesses do not yet share a cycle-accurate
-bus scheduler. Compare observable events against a reference before
-replacing this loop.
+The [A500 CPU bus](crates/rumiga-core/src/memory/cpu_bus.rs) timestamps
+each word transfer using the 68000 prefetch and internal cycle hooks. The
+first dispatch follows eight clocks of reset prefetch. The bus charges
+waits for CIA accesses and the strobe and refresh slots on the chip bus.
+CPU reads of the beam registers sample at the data cycle.
+
+The CIA timers advance every ten CPU clocks, including while the CPU is
+stopped. Timer rescheduling changes the phase used for CIA bus waits.
+A masked CIA event reaches INTREQ after 15 CPU clocks and the CPU interrupt
+pins six clocks later. The runner checks pending interrupts at instruction
+boundaries and polls during STOP. VERTB follows line zero by one colour
+clock. The Copper and other DMA clients still run at scanline granularity.
+Blitter completion is immediate. The machine is not cycle accurate.
 `step_instruction` is useful for CPU tests. It cannot certify machine timing.
 
 `rumiga-platform` defines the platform boundary. The stock core builds
@@ -175,8 +185,9 @@ payload must fit in 4 GiB minus one byte, including mounted images.
 The v1 layout targets the m68k 0.19 interpreter. The host saves the two-word
 prefetch queue, pending bus and exception state, raw 80-bit FP registers,
 address translation caches and pipeline timing at instruction boundaries.
-Version 1 now also includes the data bus, CPU clocks carried into the next
-scanline and the long-field latch. Earlier development images, including the
+Version 1 also includes the data bus, CPU clocks carried into the next
+scanline, long-field latch, CIA bus phase, timer startup delays and pending
+CIA interrupt delays. Earlier development images, including the
 m68k 0.1.5 layout, are incompatible. Tests pin the stock A500
 layout and populated A500 and A1200 images.
 This is a Rumiga-specific format and cannot import UAE save states.

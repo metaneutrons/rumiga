@@ -8,8 +8,9 @@ slow RAM is a separate test configuration.
 The goal is to reproduce the same observable hardware behavior as a matching
 WinUAE or FS-UAE configuration. The [private FS-UAE comparison](evidence/README.md#a500-differential-run-with-fs-uae)
 checks the A500 boot instruction by instruction and samples 1,200 PAL fields.
-The CPU runs on a scanline budget. CPU accesses, DMA and interrupts still
-need a shared bus schedule for cycle accuracy.
+The CPU runs on a scanline budget. [Timing tests](crates/rumiga-core/tests/cia_timing.rs)
+cover CIA waits, timer interrupts, STOP, chip RAM refresh and beam reads.
+Copper and blitter timing still limit cycle accuracy.
 
 ## Run a first experiment
 

@@ -6,7 +6,14 @@
 //! The Amiga contains two CIA 8520 chips providing timers, I/O ports,
 //! a time-of-day counter, and serial shift registers.
 
-use crate::digest::StateDigest;
+use crate::{custom, digest::StateDigest};
+
+/// 68000 clocks per CIA E-clock.
+pub(crate) const E_CLOCK: u8 = 10;
+// FS-UAE 3.2.35 src/cia.cpp RethinkICRA/B and src/custom.cpp
+// INT_PROCESSING_DELAY. INTREQ changes before the CPU sees IPL.
+const PAULA_DELAY: u8 = 6;
+const IRQ_DELAY: u8 = E_CLOCK + 5 + PAULA_DELAY;
 
 /// Register index: Peripheral Data Register A.
 const REG_PRA: u8 = 0x0;
@@ -103,6 +110,10 @@ pub struct CiaState {
     pub timer_b_latch: u16,
     /// Timer B control/write evidence counters.
     pub timer_b_stats: CiaTimerStats,
+    /// E-clock edges remaining before timers A and B start counting.
+    pub start_delay: [u8; 2],
+    /// Clocks until IPL. The final six clocks follow the INTREQ latch.
+    pub irq_delay: u8,
     /// Control Register A.
     pub cra: u8,
     /// Control Register B.
@@ -148,6 +159,8 @@ impl CiaState {
         digest.write_u16(self.timer_a_latch);
         digest.write_u16(self.timer_b);
         digest.write_u16(self.timer_b_latch);
+        digest.write_bytes(&self.start_delay);
+        digest.write_u16(u16::from(self.irq_delay));
         digest.write_u16(u16::from(self.cra));
         digest.write_u16(u16::from(self.crb));
         digest.write_u16(u16::from(self.icr_data));
@@ -180,6 +193,8 @@ impl CiaState {
             timer_b: 0xFFFF,
             timer_b_latch: 0xFFFF,
             timer_b_stats: CiaTimerStats::new(),
+            start_delay: [0; 2],
+            irq_delay: 0,
             cra: 0,
             crb: 0,
             icr_data: 0,
@@ -267,6 +282,7 @@ impl CiaState {
                     if self.cra & CR_START == 0 {
                         self.timer_a_stats.auto_start_writes += 1;
                     }
+                    self.start_delay[0] = 3;
                     self.cra |= CR_START;
                 }
             }
@@ -280,6 +296,7 @@ impl CiaState {
                     if self.crb & CR_START == 0 {
                         self.timer_b_stats.auto_start_writes += 1;
                     }
+                    self.start_delay[1] = if self.crb & 0x40 == 0 { 3 } else { 0 };
                     self.crb |= CR_START;
                 }
             }
@@ -311,20 +328,30 @@ impl CiaState {
                 } else {
                     self.icr_mask &= !(value & 0x1F);
                 }
-                // RethinkICR: if pending bits now match mask, assert IR
-                if self.icr_data & self.icr_mask & 0x1F != 0 && !self.icr_ir {
-                    self.icr_ir = true;
-                }
+                self.rethink_irq();
             }
             REG_CRA => {
-                update_timer_control_stats(&mut self.timer_a_stats, self.cra, value);
+                update_timer_control(
+                    &mut self.timer_a_stats,
+                    self.cra,
+                    value,
+                    &mut self.start_delay[0],
+                );
                 self.cra = value & !CR_LOAD;
                 if value & CR_LOAD != 0 {
                     self.timer_a = self.timer_a_latch;
                 }
             }
             REG_CRB => {
-                update_timer_control_stats(&mut self.timer_b_stats, self.crb, value);
+                update_timer_control(
+                    &mut self.timer_b_stats,
+                    self.crb,
+                    value,
+                    &mut self.start_delay[1],
+                );
+                if value & 0x40 != 0 {
+                    self.start_delay[1] = 0;
+                }
                 self.crb = value & !CR_LOAD;
                 if value & CR_LOAD != 0 {
                     self.timer_b = self.timer_b_latch;
@@ -336,38 +363,67 @@ impl CiaState {
 }
 
 impl CiaState {
-    /// Advance timers by one tick. Returns `true` if an interrupt should fire.
+    /// Advance one E-clock. Returns true on a rising CIA interrupt latch.
     pub fn tick(&mut self) -> bool {
-        if self.cra & CR_START != 0 {
-            self.timer_a = self.timer_a.wrapping_sub(1);
-            if self.timer_a == 0xFFFF {
-                self.icr_data |= ICR_TA;
-                self.timer_a_stats.underflows += 1;
-                self.timer_a = self.timer_a_latch;
-                if self.cra & CR_ONESHOT != 0 {
-                    self.cra &= !CR_START;
-                }
-            }
-        }
+        self.advance_irq(E_CLOCK);
+        self.clock_timers();
+        self.rethink_irq()
+    }
 
-        if self.crb & CR_START != 0 {
-            self.timer_b = self.timer_b.wrapping_sub(1);
-            if self.timer_b == 0xFFFF {
-                self.icr_data |= ICR_TB;
-                self.timer_b_stats.underflows += 1;
-                self.timer_b = self.timer_b_latch;
-                if self.crb & CR_ONESHOT != 0 {
-                    self.crb &= !CR_START;
-                }
-            }
+    // FS-UAE 3.2.35 cia.cpp, CIA_update_check. Timer B in cascade mode
+    // receives timer A underflows instead of independent E-clock edges.
+    fn clock_timers(&mut self) -> bool {
+        let a = self.cra & 0x21 == CR_START
+            && clock_timer(
+                &mut self.timer_a,
+                self.timer_a_latch,
+                &mut self.cra,
+                &mut self.start_delay[0],
+                &mut self.timer_a_stats,
+            );
+        let b_clock = match self.crb & 0x61 {
+            CR_START => true,
+            0x41 | 0x61 => a,
+            _ => false,
+        };
+        let b = b_clock
+            && clock_timer(
+                &mut self.timer_b,
+                self.timer_b_latch,
+                &mut self.crb,
+                &mut self.start_delay[1],
+                &mut self.timer_b_stats,
+            );
+        if a {
+            self.icr_data |= ICR_TA;
         }
+        if b {
+            self.icr_data |= ICR_TB;
+        }
+        a || b
+    }
 
-        // RethinkICR: only assert interrupt line on 0→1 transition of IR
-        if self.icr_data & self.icr_mask & 0x1F != 0 && !self.icr_ir {
-            self.icr_ir = true;
-            return true;
+    pub(crate) fn rethink_irq(&mut self) -> bool {
+        let pending = self.icr_data & self.icr_mask & 0x1f;
+        if pending == 0 || self.icr_ir {
+            return false;
         }
-        false
+        self.icr_ir = true;
+        // FS-UAE RethinkICRA/B: one E-clock plus five CPU clocks.
+        if self.irq_delay == 0 {
+            self.irq_delay = IRQ_DELAY;
+        }
+        true
+    }
+
+    fn advance_irq(&mut self, clocks: u8) -> bool {
+        let in_flight = self.irq_delay > PAULA_DELAY;
+        self.irq_delay = self.irq_delay.saturating_sub(clocks);
+        self.irq_delay <= PAULA_DELAY && (in_flight || self.icr_ir)
+    }
+
+    fn awaiting_ipl(&self) -> bool {
+        (1..=PAULA_DELAY).contains(&self.irq_delay)
     }
 
     /// Advance the TOD counter by one tick.
@@ -390,23 +446,43 @@ impl CiaState {
     }
 
     /// Trigger the /FLAG interrupt (bit 4, 0x10).
-    /// Returns true if an interrupt should be asserted to the CPU.
+    /// Returns true on a rising CIA interrupt latch, before propagation to Paula.
     pub fn set_flag(&mut self) -> bool {
         self.icr_data |= 0x10; // ICR_FLG (bit 4)
-        if self.icr_data & self.icr_mask & 0x1F != 0 && !self.icr_ir {
-            self.icr_ir = true;
-            true
-        } else {
-            false
-        }
+        self.rethink_irq()
     }
 }
 
-fn update_timer_control_stats(stats: &mut CiaTimerStats, previous: u8, next: u8) {
+fn clock_timer(
+    counter: &mut u16,
+    latch: u16,
+    control: &mut u8,
+    delay: &mut u8,
+    stats: &mut CiaTimerStats,
+) -> bool {
+    if *delay != 0 {
+        *delay -= 1;
+        return false;
+    }
+    if *counter != 0 {
+        *counter -= 1;
+        return false;
+    }
+    stats.underflows += 1;
+    *counter = latch;
+    if *control & CR_ONESHOT != 0 {
+        *control &= !CR_START;
+    }
+    true
+}
+
+fn update_timer_control(stats: &mut CiaTimerStats, previous: u8, next: u8, delay: &mut u8) {
     if previous & CR_START == 0 && next & CR_START != 0 {
+        *delay = 2;
         stats.start_writes += 1;
     }
     if previous & CR_START != 0 && next & CR_START == 0 {
+        *delay = 0;
         stats.stop_writes += 1;
     }
     if next & CR_LOAD != 0 {
@@ -423,6 +499,8 @@ impl Default for CiaState {
 /// A pair of CIA chips (CIA-A and CIA-B) as found in the Amiga.
 #[derive(Clone, Debug)]
 pub struct CiaPair {
+    /// Phase at the last CIA timer reschedule, in 68000 clocks modulo ten.
+    pub bus_phase: u8,
     /// CIA-A (directly drives keyboard, gameports, disk, LED).
     pub cia_a: CiaState,
     /// CIA-B (directly drives parallel port, disk control).
@@ -430,10 +508,76 @@ pub struct CiaPair {
 }
 
 impl CiaPair {
+    // Time is measured from the start of the reset prefetch, so the E-clock
+    // continues across instructions, scanlines, STOP and suspend/resume.
+    fn phase(clock: u64) -> u8 {
+        u8::try_from(clock % u64::from(E_CLOCK)).expect("phase fits in a byte")
+    }
+
+    pub(crate) fn vsync(&mut self, clock: u64) {
+        self.bus_phase = Self::phase(clock);
+    }
+
+    pub(crate) fn delayed_interrupts(&self) -> u16 {
+        let mut delayed = 0;
+        if self.cia_a.awaiting_ipl() {
+            delayed |= custom::INT_PORTS;
+        }
+        if self.cia_b.awaiting_ipl() {
+            delayed |= custom::INT_EXTER;
+        }
+        delayed
+    }
+
+    pub(crate) fn valid_timing(&self) -> bool {
+        self.bus_phase < E_CLOCK
+            && [&self.cia_a, &self.cia_b]
+                .iter()
+                .all(|c| c.start_delay.iter().all(|delay| *delay <= 3) && c.irq_delay <= IRQ_DELAY)
+    }
+
+    // FS-UAE cia_wait_pre/post. Start on the next E-edge relative to the
+    // last CIA_calctimers call, transfer at +4, release the bus at +10.
+    pub(crate) fn wait(&self, clock: u64) -> u8 {
+        (self.bus_phase + E_CLOCK - Self::phase(clock)) % E_CLOCK
+    }
+
+    pub(crate) fn reschedule(&mut self, reg: u8, data_clock: u64) {
+        if matches!(reg, REG_TALO..=REG_TBHI | REG_SDR | REG_CRA | REG_CRB) {
+            self.bus_phase = Self::phase(data_clock);
+        }
+    }
+
+    pub(crate) fn advance(&mut self, mut from: u64, to: u64) -> u16 {
+        let mut requests = 0;
+        while from < to {
+            let edge = E_CLOCK - Self::phase(from);
+            let clocks = edge.min(u8::try_from(to - from).unwrap_or(u8::MAX));
+            if self.cia_a.advance_irq(clocks) {
+                requests |= custom::INT_PORTS;
+            }
+            if self.cia_b.advance_irq(clocks) {
+                requests |= custom::INT_EXTER;
+            }
+            if clocks == edge {
+                let a = self.cia_a.clock_timers();
+                let b = self.cia_b.clock_timers();
+                if a || b {
+                    self.bus_phase = 0;
+                    self.cia_a.rethink_irq();
+                    self.cia_b.rethink_irq();
+                }
+            }
+            from += u64::from(clocks);
+        }
+        requests
+    }
+
     /// Create a new CIA pair in reset state.
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            bus_phase: 0,
             cia_a: CiaState::new(),
             cia_b: CiaState::new(),
         }
@@ -451,6 +595,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn timer_b_cascade_counts_the_first_a_underflow() {
+        // FS-UAE CIA_update_check clocks a cascaded timer B directly on
+        // timer A underflow, without independent E-clock decrements.
+        let mut cia = CiaState::new();
+        cia.write(REG_TALO, 1);
+        cia.write(REG_TAHI, 0);
+        cia.write(REG_TBLO, 1);
+        cia.write(REG_TBHI, 0);
+        cia.write(REG_CRB, 0x41);
+        cia.write(REG_CRA, 1);
+        for _ in 0..3 {
+            cia.tick();
+            assert_eq!(cia.timer_b, 1);
+        }
+        cia.tick();
+        assert_eq!(cia.timer_b, 0);
+        cia.tick();
+        cia.tick();
+        assert_eq!(cia.timer_b_stats.underflows, 1);
+    }
+
+    #[test]
+    fn cia_b_irq_latch_precedes_level_six_and_keeps_its_request() {
+        let mut cia = CiaPair::new();
+        cia.cia_b.write(REG_ICR, ICR_SET | 0x10);
+        assert!(cia.cia_b.set_flag());
+        assert_eq!(cia.advance(0, 14), 0);
+        assert_eq!(cia.advance(14, 15), custom::INT_EXTER);
+        assert_eq!(cia.delayed_interrupts(), custom::INT_EXTER);
+        assert_eq!(cia.advance(15, 21), custom::INT_EXTER);
+        assert_eq!(cia.delayed_interrupts(), 0);
+        assert_eq!(cia.cia_b.read(REG_ICR), 0x90);
+        assert_eq!(cia.advance(21, 22), 0);
+    }
+
+    #[test]
     fn timer_a_countdown_and_underflow() {
         let mut cia = CiaState::new();
         cia.write(REG_TALO, 3);
@@ -460,6 +640,10 @@ mod tests {
         // Start timer
         cia.write(REG_CRA, CR_START);
 
+        for _ in 0..2 {
+            assert!(!cia.tick());
+            assert_eq!(cia.timer_a, 3);
+        }
         assert!(!cia.tick()); // 3 -> 2
         assert!(!cia.tick()); // 2 -> 1
         assert!(!cia.tick()); // 1 -> 0
@@ -474,6 +658,10 @@ mod tests {
         cia.write(REG_TAHI, 0);
         cia.write(REG_CRA, CR_START | CR_ONESHOT);
 
+        for _ in 0..2 {
+            assert!(!cia.tick());
+            assert_eq!(cia.timer_a, 1);
+        }
         cia.tick(); // 1 -> 0
         cia.tick(); // 0 -> underflow, stop
         assert_eq!(cia.cra & CR_START, 0);
@@ -494,6 +682,12 @@ mod tests {
         assert_eq!(cia.cra & CR_START, CR_START);
         assert_eq!(cia.timer_a_stats.start_writes, 0);
         assert_eq!(cia.timer_a_stats.auto_start_writes, 1);
+        for _ in 0..3 {
+            cia.tick();
+            assert_eq!(cia.timer_a, 3);
+        }
+        cia.tick();
+        assert_eq!(cia.timer_a, 2);
     }
 
     #[test]

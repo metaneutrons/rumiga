@@ -15,6 +15,9 @@
     clippy::too_many_lines
 )]
 
+mod cpu_bus;
+pub(crate) use cpu_bus::{CpuBus, RESET_FETCH_CLOCKS};
+
 use alloc::vec;
 use alloc::vec::{Drain, Vec};
 use core::cell::{Cell, RefCell};
@@ -28,6 +31,7 @@ use crate::ide::AtaController;
 use crate::network::MacAddress;
 use crate::video::VideoStandard;
 
+const CHIP_WINDOW_END: u32 = 0x0020_0000;
 const SLOW_RAM_BASE: u32 = 0x00C0_0000;
 
 /// Custom chip register address range.
@@ -611,6 +615,12 @@ impl AmigaMemory {
         }
     }
 
+    // FS-UAE 3.2.35 memory.cpp, CE_MEMBANK_CHIP16 on the A500.
+    fn on_chip_bus(&self, addr: u32, write: bool) -> bool {
+        (addr < CHIP_WINDOW_END && (write || !self.overlay || addr >= self.config.rom_size))
+            || (SLOW_RAM_BASE..CUSTOM_END).contains(&addr)
+    }
+
     fn slow_ram_offset(&self, addr: u32) -> Option<usize> {
         let offset = addr.checked_sub(SLOW_RAM_BASE)?;
         (addr < GAYLE_LOW_START && offset < self.config.slow_ram_size).then_some(offset as usize)
@@ -661,7 +671,7 @@ impl AmigaMemory {
         }
 
         // Chip RAM mirror (wraps within chip_ram_size)
-        if addr < 0x0020_0000 {
+        if addr < CHIP_WINDOW_END {
             let mirrored = addr % self.config.chip_ram_size;
             return self.chip_ram[mirrored as usize];
         }
@@ -783,7 +793,7 @@ impl AmigaMemory {
         }
 
         // Chip RAM mirror
-        if addr < 0x0020_0000 {
+        if addr < CHIP_WINDOW_END {
             let mirrored = addr % self.config.chip_ram_size;
             self.chip_ram[mirrored as usize] = value;
             return;

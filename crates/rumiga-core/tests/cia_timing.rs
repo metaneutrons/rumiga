@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Fabian Schmieder
+
+//! FS-UAE 3.2.35, cycle-exact A500/512K PAL. Measured with the dispatch
+//! probe in scripts/fsuae on this synthetic ROM. All times are relative
+//! to the first instruction after the two reset prefetches.
+
+use rumiga_core::{custom, emulator::Emulator, memory::MemoryConfig};
+
+fn machine(code: &[u16]) -> Emulator {
+    boot(vec![0; 256 * 1024], code)
+}
+
+fn boot(mut rom: Vec<u8>, code: &[u16]) -> Emulator {
+    let words = [4, 0, 0xfc, 8]
+        .into_iter()
+        .chain(code.iter().copied())
+        .chain([0x60fe]);
+    for (out, word) in rom.as_chunks_mut::<2>().0.iter_mut().zip(words) {
+        out.copy_from_slice(&word.to_be_bytes());
+    }
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.load_rom(&rom);
+    machine
+}
+
+fn timer_probe() -> Emulator {
+    let mut code = vec![0x4e71; 3];
+    for (reg, value) in [(2, 3), (0, 2), (4, 2), (5, 0), (13, 0x81), (14, 9)] {
+        // MOVE.B #value,CIA-A register. Start timer A in one-shot mode.
+        code.extend([0x13fc, value, 0xbf, 0xe001 + (reg << 8)]);
+    }
+    code.extend([0x4e71; 24]);
+    for reg in [13, 4, 14] {
+        code.extend([0x1039, 0xbf, 0xe001 + (reg << 8)]); // MOVE.B reg,D0
+    }
+    code.extend([0x33fc, custom::INT_PORTS, 0xdf, 0xf09c]); // clear INTREQ
+    code.extend([0x4e71; 5]);
+    machine(&code)
+}
+
+#[test]
+fn cia_transfers_follow_e_clock_phase_and_timer_rescheduling() {
+    let mut clocks = Vec::new();
+    timer_probe().run_frame_observed(|_, time| {
+        if clocks.len() < 38 {
+            clocks.push(time);
+        }
+    });
+    assert_eq!(&clocks[..10], &[0, 4, 8, 12, 46, 76, 106, 140, 174, 204]);
+    assert_eq!(&clocks[33..], &[300, 326, 356, 386, 406]);
+}
+
+#[test]
+fn timer_interrupt_becomes_visible_within_the_line_and_survives_icr_read() {
+    let mut samples = Vec::new();
+    timer_probe().run_frame_observed(|emu, time| {
+        if samples.len() < 38 {
+            samples.push((time, emu.chipset.intreq, emu.cpu.dar[0]));
+        }
+    });
+    let ports = custom::INT_PORTS;
+    let first = samples.iter().find(|row| row.1 & ports != 0).unwrap();
+    assert_eq!(first.0, 260);
+    // Ignore unrelated keyboard serial data. The timer flag and IR must
+    // both be readable, and acknowledging the CIA leaves Paula latched.
+    assert_eq!(samples[34].2 & 0x81, 0x81);
+    assert_eq!(samples[35].2, 2);
+    assert_eq!(samples[36].2, 8);
+    assert_ne!(samples[36].1 & ports, 0);
+    assert_eq!(samples[37].1 & ports, 0);
+}
+
+#[test]
+fn vblank_request_follows_the_start_of_line_zero() {
+    let mut machine = machine(&[0x4e71, 0x4e71, 0x33fc, custom::INT_VERTB, 0xdf, 0xf09c]);
+    let mut requests = Vec::new();
+    machine.run_frame_observed(|emu, _| {
+        if requests.len() < 4 {
+            requests.push(emu.chipset.intreq & custom::INT_VERTB);
+        }
+    });
+    assert_eq!(requests, [0, custom::INT_VERTB, custom::INT_VERTB, 0]);
+    assert_eq!(machine.chipset.intreq & custom::INT_VERTB, 0);
+}
+
+#[test]
+fn stopped_cpu_keeps_fractional_e_clocks_across_lines() {
+    let mut machine = machine(&[0x4e72, 0x2700]); // STOP
+    machine.memory.cia.borrow_mut().cia_b.cra = 1;
+    for _ in 0..5 {
+        machine.run_scanline();
+    }
+    assert_eq!(machine.memory.cia.borrow().cia_b.timer_a, 0xffff - 227);
+}
+
+// FS-UAE CIA_vsync_prehandler calls CIA_handler on the field boundary.
+// 35412 NOPs reach the exact end of a short PAL field with no overrun.
+#[test]
+fn vsync_reschedules_bus_access_without_restarting_the_timers() {
+    let mut code = vec![0x4e71; 35_412];
+    code.extend([0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001]);
+    let mut emu = machine(&code);
+    emu.memory.cia.borrow_mut().cia_b.cra = 1;
+    emu.run_frame();
+    let mut emu = Emulator::restore(emu.suspend().snapshot()).unwrap();
+    let mut clocks = Vec::new();
+    emu.run_frame_observed(|e, time| {
+        if clocks.len() < 3 {
+            clocks.push((time, e.memory.cia.borrow().cia_b.timer_a));
+        }
+    });
+    assert_eq!(
+        clocks,
+        [(141_648, 51_370), (141_682, 51_366), (141_712, 51_363)]
+    );
+}
+
+// FS-UAE 3.2.35 src/custom.cpp INT_PROCESSING_DELAY = 3 colour clocks.
+// With CIA-A's level-2 vector installed, the first handler dispatch is
+// clock 426 in the probe, 418 clocks after the first instruction.
+#[test]
+fn cia_a_wakes_stop_and_reaches_the_handler_before_hsync() {
+    let code = [
+        0x4e71, 0x4e71, 0x4e71, 0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf,
+        0xe001, // release overlay
+        0x23fc, 0xfc, 0x0200, 0, 0x68, // level 2 vector
+        0x33fc, 0xc008, 0xdf, 0xf09a, // INTENA master and PORTS
+        0x13fc, 8, 0xbf, 0xe401, 0x13fc, 0, 0xbf, 0xe501, // latch
+        0x13fc, 0x81, 0xbf, 0xed01, 0x13fc, 9, 0xbf, 0xee01, // IRQ and start
+        0x4e72, 0x2000, 0x60fe,
+    ];
+    let mut rom = vec![0; 256 * 1024];
+    // FS-UAE reads the vector number from $FFFFF5 in the ROM on IACK.
+    rom[0x3fff5] = 26;
+    rom[0x200..0x204].copy_from_slice(&[0x72, 3, 0x60, 0xfe]);
+    let mut machine = boot(rom, &code);
+    let mut entry = None;
+    machine.run_frame_observed(|e, clock| {
+        if e.cpu.pc == 0xfc_0200 {
+            entry.get_or_insert_with(|| (clock, e.cpu.get_sr(), e.chipset.intreq));
+        }
+    });
+    assert_eq!(
+        entry,
+        Some((418, 0x2200, custom::INT_VERTB | custom::INT_PORTS))
+    );
+    assert_eq!(machine.cpu.dar[1], 3);
+}
+
+// FS-UAE custom.cpp reserves the final strobe and refresh slots 1, 3,
+// and 5. A long transfer may cross the line after the first word.
+#[test]
+fn chip_ram_strobe_stalls_only_the_contending_word() {
+    let mut code = vec![0x4e71; 3];
+    code.extend([0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001]);
+    code.extend([0x4e71; 93]);
+    // MOVE.L D0,(A0) then two MOVE.L (A0),D1 and another write.
+    code.extend([0x2080, 0x2210, 0x2210, 0x2080]);
+    let mut clocks = Vec::new();
+    machine(&code).run_frame_observed(|_, time| {
+        if clocks.len() < 103 {
+            clocks.push(time);
+        }
+    });
+    assert_eq!(&clocks[98..], &[448, 462, 474, 486, 498]);
+}
+
+// FS-UAE custom.cpp: the CPU sees the beam on each VPOSR/VHPOSR bus
+// transfer. Read across two line boundaries, including HPOS zero.
+#[test]
+fn refresh_arbitrates_custom_registers_and_beam_reads_sample_the_data_cycle() {
+    let mut code = vec![0x4e71; 3];
+    code.extend([0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001]);
+    code.extend([0x4e71; 92]);
+    code.extend([0x33fc, 0x4000, 0xdf, 0xf09a]);
+    for _ in 0..26 {
+        code.extend([0x2039, 0xdf, 0xf004]);
+    }
+    let mut samples = Vec::new();
+    machine(&code).run_frame_observed(|e, time| {
+        if samples.len() < 125 {
+            samples.push((time, e.cpu.dar[0]));
+        }
+    });
+    assert_eq!(&samples[97..100], &[(444, 0), (466, 0), (486, 0x111)]);
+    assert_eq!(
+        &samples[119..122],
+        &[(886, 0x1d9), (906, 0x100), (928, 0x20b)]
+    );
+}
+
+#[test]
+fn invalid_clock_phases_fail_before_restore() {
+    let state = machine(&[]).suspend().snapshot();
+    let mut invalid = state.clone();
+    invalid.memory.cia.bus_phase = 10;
+    assert!(Emulator::restore(invalid).is_err());
+    let mut invalid = state.clone();
+    invalid.memory.cia.cia_a.irq_delay = 22;
+    assert!(Emulator::restore(invalid).is_err());
+    let mut invalid = state;
+    invalid.memory.cia.cia_b.start_delay[0] = 4;
+    assert!(Emulator::restore(invalid).is_err());
+}

@@ -9,7 +9,7 @@ fn v1_stock_image_has_a_stable_wire_layout() {
     let image = encode_state(Emulator::new(MemoryConfig::a500()).suspend().state()).unwrap();
     let (body, crc) = image.split_last_chunk::<4>().unwrap();
     assert_eq!(&body[..10], b"RUMIGAST\x01\x00");
-    assert_eq!(u32::from_le_bytes(*crc), 1_066_780_058);
+    assert_eq!(u32::from_le_bytes(*crc), 394_360_701);
 }
 
 #[test]
@@ -66,8 +66,8 @@ fn corrupted_or_incompatible_images_leave_the_original_resumable() {
 fn v1_populated_images_survive_restore_and_continued_execution() {
     use rumiga_core::{network::MacAddress, replay::InputRecorder};
     for (config, expected_crc) in [
-        (MemoryConfig::a500(), 2_580_423_275_u32),
-        (MemoryConfig::a1200(), 4_287_958_216_u32),
+        (MemoryConfig::a500(), 2_251_979_687_u32),
+        (MemoryConfig::a1200(), 1_808_104_864_u32),
     ] {
         let mut machine = Emulator::new(config);
         machine.enable_a2065(MacAddress::A2065_COMPATIBLE_DEFAULT);
@@ -180,9 +180,10 @@ fn translation_and_pipeline_state_survive_a_host_round_trip() {
 fn host_round_trip_preserves_bus_value_and_scanline_overrun() {
     use m68k::AddressBus;
     let mut machine = Emulator::new(MemoryConfig::a500());
-    machine.memory.overlay = false;
-    machine.cpu.pc = 0x100;
-    machine.memory.write_word(0x100, 0x60fe); // BRA.S *
+    let mut rom = vec![0; 256 * 1024];
+    // Run BRA.S * in ROM so refresh slots do not alter the overrun.
+    rom[..10].copy_from_slice(&[0, 4, 0, 0, 0, 0xfc, 0, 8, 0x60, 0xfe]);
+    machine.load_rom(&rom);
     machine.run_scanline();
     machine.dispatch_register_write(rumiga_core::custom::VPOSW, 0x8000);
     machine.memory.write_word(0x200, 0x5678);
@@ -195,4 +196,32 @@ fn host_round_trip_preserves_bus_value_and_scanline_overrun() {
         first.get_or_insert(clocks);
     });
     assert_eq!(first, Some(460));
+}
+
+#[test]
+fn v1_restores_pending_cia_edges_before_the_next_instruction() {
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    let mut rom = vec![0; 256 * 1024];
+    rom[..10].copy_from_slice(&[0, 4, 0, 0, 0, 0xfc, 0, 8, 0x60, 0xfe]);
+    machine.load_rom(&rom);
+    let cia = machine.memory.cia.get_mut();
+    cia.bus_phase = 4;
+    cia.cia_a.write(0xe, 1);
+    cia.cia_b.write(0xd, 0x90);
+    cia.cia_b.set_flag();
+    let paused = machine.suspend();
+    let mut restored = decode_state(&encode_state(paused.state()).unwrap())
+        .unwrap()
+        .resume();
+    let mut original = paused.resume();
+    assert_eq!(restored.state_digest(), original.state_digest());
+    let mut first_request = None;
+    restored.run_frame_observed(|e, clock| {
+        if e.chipset.intreq & rumiga_core::custom::INT_EXTER != 0 {
+            first_request.get_or_insert(clock);
+        }
+    });
+    original.run_frame();
+    assert_eq!(first_request, Some(20));
+    assert_eq!(restored.state_digest(), original.state_digest());
 }

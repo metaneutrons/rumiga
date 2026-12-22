@@ -424,6 +424,16 @@ mod winuae_register_offset_golden_vectors {
 mod winuae_cia_timer_golden_vectors {
     use rumiga_core::cia::CiaState;
 
+    // FS-UAE 3.2.35 cia.cpp, CIASTARTCYCLESCRA. The N+1 countdown
+    // starts after two E-clock edges when CR.START rises.
+    fn wait_for_start(cia: &mut CiaState) {
+        let counters = (cia.timer_a, cia.timer_b);
+        for _ in 0..2 {
+            assert!(!cia.tick());
+            assert_eq!((cia.timer_a, cia.timer_b), counters);
+        }
+    }
+
     /// WinUAE cia.cpp: Timer loaded with N, underflows after N+1 ticks.
     #[test]
     fn test_cia_timer_a_underflows_after_n_plus_1_ticks() {
@@ -436,6 +446,7 @@ mod winuae_cia_timer_golden_vectors {
         // Start timer
         cia.write(0xE, 0x01); // CRA: START
 
+        wait_for_start(&mut cia);
         // Ticks 1..5: no underflow
         for i in 1..=5 {
             assert!(!cia.tick(), "unexpected underflow at tick {i}");
@@ -453,6 +464,7 @@ mod winuae_cia_timer_golden_vectors {
         // Start in one-shot mode (bit 3 = RUNMODE, bit 0 = START)
         cia.write(0xE, 0x09);
 
+        wait_for_start(&mut cia);
         cia.tick(); // 2 -> 1
         cia.tick(); // 1 -> 0
         cia.tick(); // 0 -> underflow, stop
@@ -475,6 +487,7 @@ mod winuae_cia_timer_golden_vectors {
         cia.write(0x5, 0); // TAHI = 0
         cia.write(0xE, 0x01); // CRA: START, continuous
 
+        wait_for_start(&mut cia);
         // First underflow after 4 ticks
         for _ in 0..3 {
             cia.tick();
@@ -531,6 +544,7 @@ mod winuae_cia_timer_golden_vectors {
         cia.write(0x7, 0); // TBHI = 0
         cia.write(0xD, 0x82); // ICR: set TB mask
         cia.write(0xF, 0x01); // CRB: START
+        wait_for_start(&mut cia);
 
         for _ in 0..4 {
             assert!(!cia.tick());

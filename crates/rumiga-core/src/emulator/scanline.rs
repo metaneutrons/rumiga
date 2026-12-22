@@ -7,6 +7,7 @@ use super::{
     DISPLAY_WIDTH, EARLY_VIDEO_SCANLINE_DUMP, Emulator, VideoScanlineSnapshot,
     snapshot_bitplane_words, translate_amiga_keycode,
 };
+use crate::memory::{CpuBus, RESET_FETCH_CLOCKS};
 use crate::{chipset::HPOS_MAX, copper::CopperAction, custom, playfield, sprites::SpriteEngine};
 use m68k::{NoOpHleHandler, StepResult};
 
@@ -36,7 +37,7 @@ impl Emulator {
         self.run_copper(vpos);
         self.sync_playfield();
         self.render_line(vpos);
-        self.tick_cias();
+        self.memory.cia.get_mut().cia_b.tick_tod();
         self.tick_drive();
         self.transmit_key();
 
@@ -57,17 +58,26 @@ impl Emulator {
 
     fn update_interrupt_level(&mut self) {
         let pending = self.chipset.intreq & self.chipset.intena & 0x3FFF;
-        if pending != 0 && (self.chipset.intena & custom::INT_SETCLR) != 0 {
-            self.cpu.int_level = u32::from(self.chipset.interrupt_level());
+        self.cpu.int_level = if pending == 0 || self.chipset.intena & custom::INT_SETCLR == 0 {
+            0
         } else {
-            self.cpu.int_level = 0;
-        }
+            let delayed = self.memory.cia.get_mut().delayed_interrupts();
+            u32::from(crate::chipset::CustomChipState::level_for(
+                pending & !delayed,
+            ))
+        };
     }
 
     fn run_cpu_budget(&mut self, observe: &mut impl FnMut(&Self, u64)) {
         let mut cycles_used = self.cpu_lead;
         let mut handler = NoOpHleHandler;
+        let mut vblank = self.chipset.vpos == 0;
         while cycles_used < CYCLES_PER_LINE {
+            // FS-UAE custom.cpp: OCS VERTB follows line zero by one colour clock.
+            if vblank && cycles_used >= 2 {
+                self.chipset.intreq |= custom::INT_VERTB;
+                vblank = false;
+            }
             self.process_gayle_ide_interrupts();
 
             // Sync interrupt registers so CPU reads see current state
@@ -76,24 +86,42 @@ impl Emulator {
 
             self.update_interrupt_level();
 
-            observe(self, self.total_cycles + u64::from(cycles_used));
+            let now = self.total_cycles + u64::from(cycles_used);
+            let clock = now + RESET_FETCH_CLOCKS;
+            if self.cpu.is_stopped() && !self.cpu.check_interrupts() {
+                // STOP still samples interrupts. Advance to the next colour
+                // clock while unmasked sources can wake this CPU.
+                let idle = if self.cpu.int_mask == 0x0700 && !vblank {
+                    CYCLES_PER_LINE - cycles_used
+                } else {
+                    2.min(CYCLES_PER_LINE - cycles_used)
+                };
+                self.chipset.intreq |= self
+                    .memory
+                    .cia
+                    .get_mut()
+                    .advance(clock, clock + u64::from(idle));
+                cycles_used += idle;
+                self.chipset.hpos = horizontal_position(cycles_used);
+                continue;
+            }
+
+            observe(self, now);
             self.write_trace_line();
-            let step_res = self
-                .cpu
-                .step_with_hle_handler(&mut self.memory, &mut handler);
-            let cycles = match step_res {
-                StepResult::Ok { cycles } => cycles,
-                _ => 0,
+            let mut bus = CpuBus::new(
+                &mut self.memory,
+                &self.chipset,
+                clock,
+                self.cpu.prefetch_count == 0,
+            );
+            let step = self.cpu.step_with_hle_handler(&mut bus, &mut handler);
+            let nominal = match step {
+                StepResult::Ok { cycles } if cycles > 0 => cycles.unsigned_abs(),
+                _ => CYCLES_PER_LINE - cycles_used,
             };
-            if cycles <= 0 {
-                cycles_used = CYCLES_PER_LINE;
-                break;
-            }
-            cycles_used += cycles.unsigned_abs();
-            if self.cpu.is_stopped() {
-                cycles_used = cycles_used.max(CYCLES_PER_LINE);
-                break;
-            }
+            let (elapsed, interrupts) = bus.finish(nominal);
+            self.chipset.intreq |= interrupts;
+            cycles_used += elapsed;
             // Update HPOS based on cycles consumed (2 CPU cycles = 1 color clock)
             self.chipset.hpos = horizontal_position(cycles_used);
             // Sync beam position so CPU reads of VHPOSR see advancing hpos
@@ -286,33 +314,6 @@ impl Emulator {
         }
     }
 
-    fn tick_cias(&mut self) {
-        // CIA E-clock: ~45 ticks per scanline (709379 Hz / 15625 Hz)
-        for _ in 0..45 {
-            let mut cia = self.memory.cia.borrow_mut();
-            if cia.cia_a.tick() {
-                self.chipset.intreq |= custom::INT_PORTS;
-            }
-            if cia.cia_b.tick() {
-                self.chipset.intreq |= custom::INT_EXTER;
-            }
-        }
-        // Also fire INT_PORTS / INT_EXTER if CIA-A/B has any masked interrupt pending
-        {
-            let cia = self.memory.cia.borrow();
-            if cia.cia_a.icr_ir {
-                self.chipset.intreq |= custom::INT_PORTS;
-            }
-            if cia.cia_b.icr_ir {
-                self.chipset.intreq |= custom::INT_EXTER;
-            }
-        }
-        self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
-
-        // CIA-B TOD clocked by HSync (every scanline)
-        self.memory.cia.borrow_mut().cia_b.tick_tod();
-    }
-
     fn tick_drive(&mut self) {
         // Tick floppy drive spin-up delays and update status
         self.floppy.tick_scanline();
@@ -325,10 +326,7 @@ impl Emulator {
             && self.chipset.vpos == 0
         {
             let mut cia = self.memory.cia.borrow_mut();
-            if cia.cia_b.set_flag() {
-                self.chipset.intreq |= custom::INT_EXTER;
-                self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
-            }
+            cia.cia_b.set_flag();
         }
     }
 
@@ -346,9 +344,7 @@ impl Emulator {
                 let cia_a = &mut cia_ref.cia_a;
                 cia_a.sdr = sdr_val;
                 cia_a.icr_data |= 0x08; // Set Serial Port interrupt bit (ICR_SP)
-                if (cia_a.icr_mask & 0x08) != 0 {
-                    cia_a.icr_ir = true;
-                }
+                cia_a.rethink_irq();
             }
             self.key_events.pop();
             self.keyboard_delay = 3; // Enforce a 3-frame delay between key events
@@ -359,11 +355,6 @@ impl Emulator {
         if self.keyboard_delay > 0 {
             self.keyboard_delay -= 1;
         }
-        {
-            self.chipset.intreq |= custom::INT_VERTB;
-            self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
-        }
-
         self.copper.restart_vertical_blank();
         self.frame_ready = true;
         // Reset sprites for new frame — they re-fetch pos/ctl from DMA
@@ -372,7 +363,9 @@ impl Emulator {
             sprite.armed = false;
         }
         // CIA-A TOD clocked by VSync (once per frame)
-        self.memory.cia.borrow_mut().cia_a.tick_tod();
+        let cia = self.memory.cia.get_mut();
+        cia.vsync(self.total_cycles + RESET_FETCH_CLOCKS);
+        cia.cia_a.tick_tod();
         // Reset mouse deltas at frame boundary
         self.mouse_dx = 0;
         self.mouse_dy = 0;

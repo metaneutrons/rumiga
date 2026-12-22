@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 Fabian Schmieder
+
+//! Timing for one CPU step. Only the instruction runner owns a clock.
+//! Host inspection, DMA and direct memory access never incur CPU stalls.
+
+use super::{AmigaMemory, CIA_B_BASE, CIA_END};
+use crate::{chipset::CustomChipState, cia::E_CLOCK, custom, events::LINE_CLOCKS};
+use m68k::{AddressBus, CpuType};
+
+// The first dispatch already has two words in the 68000 prefetch queue
+// in FS-UAE. Rumiga refills it lazily on the first step.
+pub const RESET_FETCH_CLOCKS: u64 = 8;
+const TRANSFER: u32 = 4;
+
+pub struct CpuBus<'a> {
+    memory: &'a mut AmigaMemory,
+    chipset: &'a CustomChipState,
+    start: u64,
+    advanced: u64,
+    access: u64,
+    waits: u32,
+    requests: u16,
+    timed: bool,
+}
+
+impl<'a> CpuBus<'a> {
+    pub(crate) fn new(
+        memory: &'a mut AmigaMemory,
+        chipset: &'a CustomChipState,
+        start: u64,
+        empty_queue: bool,
+    ) -> Self {
+        let timed = memory.config.cpu_type == CpuType::M68000 && !memory.config.gayle_cia_decode;
+        Self {
+            memory,
+            chipset,
+            start,
+            advanced: start,
+            access: if empty_queue {
+                start.saturating_sub(RESET_FETCH_CLOCKS)
+            } else {
+                start
+            },
+            waits: 0,
+            requests: 0,
+            timed,
+        }
+    }
+
+    fn advance_to(&mut self, time: u64) {
+        if time > self.advanced {
+            self.requests |= self.memory.cia.get_mut().advance(self.advanced, time);
+            self.advanced = time;
+        }
+    }
+
+    fn transfer(&mut self, addr: u32, write: bool) {
+        if !self.timed {
+            return;
+        }
+        let begin = self.access;
+        self.access += u64::from(TRANSFER);
+        if (CIA_B_BASE..CIA_END).contains(&addr) {
+            let align = self.memory.cia.get_mut().wait(begin);
+            let extra = u32::from(align + E_CLOCK) - TRANSFER;
+            self.waits += extra;
+            self.access += u64::from(extra);
+            let data_clock = begin + u64::from(align) + u64::from(TRANSFER);
+            self.advance_to(data_clock);
+            if write {
+                self.memory
+                    .cia
+                    .get_mut()
+                    .reschedule(AmigaMemory::cia_register(addr), data_clock);
+            }
+        } else if begin >= self.start && self.memory.on_chip_bus(addr, write) {
+            // FS-UAE custom.cpp: hsync reserves the strobe at maxhpos-1
+            // and three refresh slots two colour clocks apart. Each
+            // occupied slot delays the start of a transfer by one.
+            let hpos = ((begin - RESET_FETCH_CLOCKS) / 2) % u64::from(LINE_CLOCKS);
+            if hpos == u64::from(crate::chipset::HPOS_MAX) || matches!(hpos, 1 | 3 | 5) {
+                self.waits += 2;
+                self.access += 2;
+            }
+            if !write && addr >= super::SLOW_RAM_BASE {
+                self.sample_register(addr);
+            }
+        }
+    }
+
+    fn sample_register(&mut self, addr: u32) {
+        let decoded = self.memory.decode_address(addr);
+        if !(super::CUSTOM_BASE..super::CUSTOM_END).contains(&decoded) {
+            return;
+        }
+        let offset = u16::try_from(decoded & 0x1fe).expect("custom offset");
+        let index = usize::from(offset / 2);
+        // FS-UAE wait_cpu_cycle_read samples halfway through the transfer.
+        let data_clock = self.access - 2;
+        match offset {
+            custom::INTREQR => {
+                self.advance_to(data_clock);
+                self.memory.custom_regs[index] |= self.requests;
+            }
+            custom::VPOSR | custom::VHPOSR => {
+                let line = u64::from(LINE_CLOCKS);
+                let start_h = ((self.start - RESET_FETCH_CLOCKS) / 2) % line;
+                let clocks = start_h + (data_clock - self.start) / 2;
+                self.memory.custom_regs[index] = self.chipset.beam_sample(offset, clocks);
+            }
+            _ => {}
+        }
+    }
+
+    // The CPU reports nominal instruction clocks including ordinary bus
+    // transfers. Add only the extra clocks consumed by the device.
+    pub(crate) fn finish(mut self, nominal: u32) -> (u32, u16) {
+        let elapsed = nominal + self.waits;
+        self.advance_to(self.start + u64::from(elapsed));
+        (elapsed, self.requests)
+    }
+}
+
+impl AddressBus for CpuBus<'_> {
+    fn sync(&mut self, clocks: u32) {
+        self.access += u64::from(clocks);
+    }
+
+    fn read_byte(&mut self, addr: u32) -> u8 {
+        self.transfer(addr, false);
+        self.memory.read_byte(addr)
+    }
+
+    fn read_word(&mut self, addr: u32) -> u16 {
+        self.transfer(addr, false);
+        self.memory.read_word(addr)
+    }
+
+    fn read_long(&mut self, addr: u32) -> u32 {
+        (u32::from(self.read_word(addr)) << 16) | u32::from(self.read_word(addr.wrapping_add(2)))
+    }
+
+    fn write_byte(&mut self, addr: u32, value: u8) {
+        self.transfer(addr, true);
+        self.memory.write_byte(addr, value);
+    }
+
+    fn write_word(&mut self, addr: u32, value: u16) {
+        self.transfer(addr, true);
+        self.memory.write_word(addr, value);
+    }
+
+    fn write_long(&mut self, addr: u32, value: u32) {
+        let [a, b, c, d] = value.to_be_bytes();
+        self.write_word(addr, u16::from_be_bytes([a, b]));
+        self.write_word(addr.wrapping_add(2), u16::from_be_bytes([c, d]));
+    }
+}

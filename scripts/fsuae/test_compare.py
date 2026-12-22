@@ -38,19 +38,27 @@ class Comparison(unittest.TestCase):
         trace(self.left, (0, "SR", 0x2700), (1, "SR", 0x2700))
         trace(self.right, (0, "opcode", compare.MISSING), (0, "SR", 0x2704), (1, "SR", 0x2704),
               *((i, "clocks", i * 10 + 8) for i in range(5)))
-        self.assertEqual(self.compare(), (4, 4, 4))
+        self.assertEqual(self.compare(), dict.fromkeys(compare.PREFIXES, 4))
         self.assertIn("Matching field lengths: 1/1. Final Rumiga drift: +0", self.output.getvalue())
         self.assertRegex(self.output.getvalue(), r"relative clocks\s+-\s+1/1")
 
     def test_unrelated_reset_flag_differences_count(self):
         trace(self.right, (1, "SR", 0x2000))
-        self.assertEqual(self.compare(), (1, 4, 4))
+        self.assertEqual(self.compare()['CPU'], 1)
 
     def test_cpu_and_timing_prefixes_are_independent(self):
         for field, value in (("D0", 8), ("A7", 9), ("SR", 4), ("opcode", compare.MISSING)):
             with self.subTest(field=field):
                 trace(self.right, (1, "clocks", 18), (2, field, value), (3, "PC", 42))
-                self.assertEqual(self.compare(), (2, 3, 1))
+                self.assertEqual(self.compare(), {
+                    "CPU": 2, "PC": 3, "relative clocks": 1, "VPOS": 3, "INTREQ": 3,
+                })
+
+    def test_irq_and_beam_are_checked_even_when_cpu_matches(self):
+        trace(self.right, (1, "INTREQ", 8), (2, "VPOS", 1))
+        self.assertEqual(self.compare(), {
+            "CPU": 4, "PC": 4, "relative clocks": 4, "VPOS": 2, "INTREQ": 1,
+        })
 
     def test_incomplete_or_reordered_capture_fails(self):
         trace(self.right)

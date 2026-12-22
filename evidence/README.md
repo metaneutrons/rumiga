@@ -58,8 +58,9 @@ Clocks are relative to the first dispatch. The tool reports the first
 difference per field and stops aligning instructions once the PCs diverge.
 
 `--check` pins the reference trace by SHA-256 and rejects shorter matching
-prefixes for PC (1,269,133), CPU registers and opcodes (1,268,863) and
-relative clocks (262,154). The CPU check covers PC, D0–D7, A0–A7, opcode
+prefixes for PC (1,271,429), CPU registers and opcodes (1,268,863),
+relative clocks (1,269,785), VPOS (1,269,995) and INTREQ (1,268,794).
+The CPU check covers PC, D0–D7, A0–A7, opcode
 and SR. At reset Rumiga has no queued opcode and its Z flag differs for two
 dispatches. Only these initial opcode and SR samples are excluded from the
 CPU threshold. The output still reports the reset differences. Omit
@@ -68,8 +69,8 @@ from the same ROM.
 
 Field samples compare duration, DMA control, interrupt registers, Copper
 list addresses and active Copper PC. FS-UAE samples its frame callback,
-which may interrupt an instruction. Rumiga samples after the line wraps,
-VBlank is raised and the Copper restarts. These observations can expose
+which may interrupt an instruction. Rumiga samples after the line wraps
+and the Copper restarts, before the next VERTB request. These observations can expose
 drift but cannot establish cycle accuracy or identify an IRQ fault alone.
 
 ### Reference choices
@@ -83,10 +84,22 @@ drift but cannot establish cycle accuracy or identify an IRQ fault alone.
   `memory.cpp`, confirms the mirrors. Its `dummy_get_safe` differs for ROM
   execution and instruction prefetch. The [bus regressions](../crates/rumiga-core/tests/a500_bus.rs)
   follow the executable FS-UAE reference. No WinUAE run is implied.
-- At dispatch 262,154 the relative clocks first differ after a byte write
-  to CIA-A DDRA (`$BFE201`). The instruction took 30 clocks in FS-UAE and
-  20 in Rumiga. See `cia_wait_pre` and `cia_wait_post` in FS-UAE `src/cia.cpp`.
-  At dispatch 1,268,863 the Z flag differs after a read-modify-write on
+- [CIA and bus timing tests](../crates/rumiga-core/tests/cia_timing.rs)
+  use synthetic reset vectors and small 68000 programs. The reference is
+  FS-UAE 3.2.35 `src/cia.cpp` (`cia_wait_pre/post`, `CIA_calctimers`,
+  `CIA_vsync_prehandler`, `CIA_update_check`, `RethinkICRA/B`) and
+  `src/custom.cpp` (`dma_cycle`, `INT_PROCESSING_DELAY`, `VPOSR`, `VHPOSR`).
+  The first two Kickstart byte writes to CIA-A now take 30 CPU clocks each.
+  In the STOP fixture the first handler instruction starts 418 clocks after
+  the first dispatch. The fixture supplies the level-2 vector number at
+  `$FFFFF5` for FS-UAE's interrupt acknowledge cycle.
+- The first INTREQ difference follows a `BLTSIZE` write with blitter DMA
+  disabled. Rumiga sets BLIT immediately. FS-UAE sets it two dispatches
+  later, after DMA is enabled. The first relative clock difference at
+  dispatch 1,269,785 is two clocks after a JSR. The next beam read differs
+  by one colour clock. Neither observation establishes the cause of the
+  remaining field drift.
+- At dispatch 1,268,863 the Z flag differs after a read-modify-write on
   CIA-B CRB (`$BFDF00`). The reference implementations disagree on reset.
   FS-UAE `CIA_reset` sets both timer control registers on each CIA to `$04`.
   The WinUAE revision above clears them in `cia.cpp` and returns the stored

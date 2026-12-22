@@ -87,6 +87,23 @@ impl CustomChipState {
             | ((self.vpos >> 8) & 1)
     }
 
+    // FS-UAE custom.cpp, HPOS_SHIFT and VPOS_INC_DELAY. The CPU sees
+    // horizontal position one colour clock ahead of the shifted beam.
+    // The vertical counter advances when the shifted position reaches 1.
+    pub(crate) fn beam_sample(&self, offset: u16, colour_clocks: u64) -> u16 {
+        let line = u64::from(crate::events::LINE_CLOCKS);
+        let shifted = colour_clocks + 3;
+        let lines = u64::from(self.video_standard.field_last_line(self.long_field)) + 1;
+        let v = (u64::from(self.vpos) + (shifted - 1) / line) % lines;
+        let v = u16::try_from(v).expect("field fits in u16");
+        if offset == custom::VPOSR {
+            (self.vposr() & !1) | ((v >> 8) & 1)
+        } else {
+            let h = u16::try_from((shifted + 1) % line).expect("line fits in u16");
+            (v << 8) | h
+        }
+    }
+
     /// Check if a DMA channel is enabled (master enable + channel bit).
     #[must_use]
     pub const fn dmaen(&self, channel_mask: u16) -> bool {
@@ -104,7 +121,10 @@ impl CustomChipState {
     /// - Level 6: EXTER (CIA-B)
     #[must_use]
     pub const fn interrupt_level(&self) -> u8 {
-        let pending = self.intreq & self.intena;
+        Self::level_for(self.intreq & self.intena)
+    }
+
+    pub(crate) const fn level_for(pending: u16) -> u8 {
         if pending == 0 {
             return 0;
         }

@@ -1066,6 +1066,7 @@ impl Emulator {
         digest.write_u16(u16::from(self.mouse_right));
         {
             let cia = self.memory.cia.borrow();
+            digest.write_u16(u16::from(cia.bus_phase));
             cia.cia_a.write_digest(&mut digest);
             cia.cia_b.write_digest(&mut digest);
         }
@@ -1379,9 +1380,9 @@ mod tests {
     /// Both runtime profiles must reach this exact value, so the portable and
     /// desktop blitter paths cannot diverge silently.
     ///
-    /// The state digest includes LOF, the data bus and CPU lead at the boundary.
+    /// The state digest includes CIA timing, LOF, the data bus and CPU lead at the boundary.
     /// The frame digest stays constant because the fixture renders no frame.
-    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0x7d7f_4463_f362_6ff1, 0x42a5_a130_53f1_6d25);
+    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0x31b9_f6bd_c7b2_5eb1, 0x42a5_a130_53f1_6d25);
 
     #[test]
     fn both_runtime_profiles_reach_the_pinned_state() {

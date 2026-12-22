@@ -6,9 +6,13 @@ import subprocess
 from record import DISPATCHES, FRAMES, OUT, REFERENCE, ROM, ROOT, ROW, digest
 
 # Measured prefix for the documented private KS 1.3 fixture. Never passed to the guest.
-CPU_PREFIX = 1_268_863
-PC_PREFIX = 1_269_133
-CLOCK_PREFIX = 262_154
+PREFIXES = {
+    "CPU": 1_268_863,
+    "PC": 1_271_429,
+    "relative clocks": 1_269_785,
+    "VPOS": 1_269_995,
+    "INTREQ": 1_268_794,
+}
 REFERENCE_SHA256 = "e1ba18e0ff0b90b9278edb8951a9548dfa7117ff0380b3a00f4c2103e2b15e3d"
 MISSING = 0xffffffff
 FIELDS = ("frame", "dispatches", "PC", "opcode", "SR", "clocks", "VPOS",
@@ -92,7 +96,10 @@ def compare(reference, candidate):
         print(f"  {label:<16} {next(iter(mismatches), '-'):>4} "
               f"{FRAMES - len(mismatches):>4}/{FRAMES}  "
               f"{frames_a[-1][k] - offset_a:08x} / {frames_b[-1][k] - offset_b:08x}")
-    return prefix, split, first.get("relative clocks", (split,))[0]
+    # A missing difference only establishes agreement up to the PC split.
+    prefixes = {field: first.get(field, (split,))[0] for field in PREFIXES}
+    prefixes["CPU"] = prefix
+    return prefixes
 
 
 def main():
@@ -110,11 +117,10 @@ def main():
         subprocess.run(["cargo", "run", "--release", "--locked", "-p", "rumiga-desktop",
                         "--no-default-features", "--example", "uae_trace", "--", ROM],
                        cwd=ROOT, stdout=stream, check=True)
-    cpu, pc, clocks = compare(REFERENCE, candidate)
+    prefixes = compare(REFERENCE, candidate)
     if args.check:
-        for field, measured, minimum in (("CPU", cpu, CPU_PREFIX), ("PC", pc, PC_PREFIX),
-                                         ("relative clocks", clocks, CLOCK_PREFIX)):
-            if measured < minimum:
+        for field, minimum in PREFIXES.items():
+            if prefixes[field] < minimum:
                 raise SystemExit(f"{field} prefix shorter than {minimum:,} dispatches")
 
 

@@ -205,6 +205,8 @@ struct CiaStateV1 {
     timer_b_latch: u16,
     #[serde(with = "CiaTimerStatsV1")]
     timer_b_stats: CiaTimerStats,
+    start_delay: [u8; 2],
+    irq_delay: u8,
     cra: u8,
     crb: u8,
     icr_data: u8,
@@ -222,6 +224,7 @@ struct CiaStateV1 {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "CiaPair")]
 struct CiaPairV1 {
+    bus_phase: u8,
     #[serde(with = "CiaStateV1")]
     cia_a: CiaState,
     #[serde(with = "CiaStateV1")]
