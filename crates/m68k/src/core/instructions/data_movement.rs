@@ -112,7 +112,7 @@ impl CpuCore {
                         destination = Some(addr);
                         self.write_move_dest_68000(bus, addr, size, value);
                     }
-                    self.ipl_poll_point(bus);
+                    bus.ipl_hold_move_long();
                 }
                 AddressingMode::AbsoluteLong if class2_abs_long => {
                     destination = Some(self.write_move_abs_long_class2(bus, size, value));

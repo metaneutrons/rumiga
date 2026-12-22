@@ -9,7 +9,7 @@ fn v1_stock_image_has_a_stable_wire_layout() {
     let image = encode_state(Emulator::new(MemoryConfig::a500()).suspend().state()).unwrap();
     let (body, crc) = image.split_last_chunk::<4>().unwrap();
     assert_eq!(&body[..10], b"RUMIGAST\x01\x00");
-    assert_eq!(u32::from_le_bytes(*crc), 147_486_182);
+    assert_eq!(u32::from_le_bytes(*crc), 2_289_603_904);
 }
 
 #[test]
@@ -66,8 +66,8 @@ fn corrupted_or_incompatible_images_leave_the_original_resumable() {
 fn v1_populated_images_survive_restore_and_continued_execution() {
     use rumiga_core::{network::MacAddress, replay::InputRecorder};
     for (config, expected_crc) in [
-        (MemoryConfig::a500(), 981_615_285_u32),
-        (MemoryConfig::a1200(), 1_663_361_931_u32),
+        (MemoryConfig::a500(), 2_626_002_470_u32),
+        (MemoryConfig::a1200(), 2_693_747_110_u32),
     ] {
         let mut machine = Emulator::new(config);
         machine.enable_a2065(MacAddress::A2065_COMPATIBLE_DEFAULT);
@@ -269,4 +269,37 @@ fn v1_resumes_a_paused_blit_with_its_pending_destination_word() {
     let mut invalid = state;
     invalid.blitter.word_clocks = 0;
     assert!(encode_state(&invalid).is_err());
+}
+
+// Suspend with one word still awaiting Paula's next line grant.
+#[test]
+fn v1_resumes_a_buffered_dd_read_without_replaying_the_track() {
+    use rumiga_core::custom;
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.mount_boot_floppy(0, vec![0; 901_120]);
+    machine.floppy.selected = 0xe;
+    machine.floppy.drives[0].motor = true;
+    machine.cpu.stopped = 1;
+    machine.chipset.dmacon = 0x210;
+    machine.floppy.write_dsklen(0x8002, 0);
+    machine.floppy.write_dsklen(0x8002, 0);
+    machine.run_scanline();
+    machine.run_scanline();
+    assert_eq!(machine.floppy.dskpt, 2);
+    assert_eq!(machine.floppy.dsk_length, 0);
+    let paused = machine.suspend();
+    let mut restored = decode_state(&encode_state(paused.state()).unwrap())
+        .unwrap()
+        .resume();
+    let mut original = paused.resume();
+    for machine in [&mut original, &mut restored] {
+        machine.run_scanline();
+        assert_eq!(machine.floppy.dskpt, 4);
+        assert_eq!(&machine.memory.chip_ram()[..4], &[0xaa; 4]);
+        assert_ne!(machine.chipset.intreq & custom::INT_DSKBLK, 0);
+    }
+    assert!(
+        encode_state(original.suspend().state()).unwrap()
+            == encode_state(restored.suspend().state()).unwrap()
+    );
 }

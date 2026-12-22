@@ -262,7 +262,7 @@ impl<'a> DesktopSession<'a> {
         machine.audio.apply_separation(separation);
         for (drive, path) in paths.iter().enumerate() {
             if let Some(MountedDisk::File(path)) = path {
-                machine.insert_floppy(
+                machine.mount_boot_floppy(
                     drive,
                     fs::read(path).map_err(|e| format!("DF{drive}: {e}"))?,
                 );

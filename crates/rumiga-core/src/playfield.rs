@@ -80,6 +80,8 @@ pub struct PlayfieldState {
     pub diwstrt: u16,
     /// Display window stop (lower-right).
     pub diwstop: u16,
+    /// Vertical DIW comparator latch, retained across register writes.
+    pub diw_active: bool,
     /// Display window high bits (ECS).
     pub diwhigh: u16,
     /// Bitplane control register 3 (AGA bank select / LOCT).
@@ -113,6 +115,7 @@ impl PlayfieldState {
             ddfstop: 0,
             diwstrt: 0,
             diwstop: 0,
+            diw_active: false,
             diwhigh: 0,
             bplpt: [0; MAX_PLANES],
             bpldat: [0; MAX_PLANES],

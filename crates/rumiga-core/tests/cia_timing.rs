@@ -510,6 +510,42 @@ fn untaken_branches_retain_the_previous_ipl_until_a_poll() {
     }
 }
 
+// FS-UAE 3.2.35 op_42a8_13 and op_2080_13 poll the last transfer.
+// An expired DBF (op_51c8_13) keeps the old IPL through both refills.
+#[test]
+fn memory_and_loop_exit_polls_straddle_vertb() {
+    for (padding, ops, expected) in [
+        (35_366, &[0x42a8, 0x1000][..], (141_704, 0)), // CLR.L $1000(A0)
+        (35_369, &[0x2081][..], (141_704, 0)),         // MOVE.L D1,(A0)
+        (35_369, &[0x7200, 0x51c9, 0xfffc][..], (141_712, 1)), // expired DBF
+        (35_367, &[0x4aa8, 0x1000][..], (141_704, 1)), // TST.L, just before IPL
+        (35_368, &[0x4aa8, 0x1000][..], (141_704, 0)), // final prefetch sees IPL
+    ] {
+        let (rom, mut code) = vblank_program();
+        code.extend(vec![0x4e71; padding]);
+        code.extend_from_slice(ops);
+        code.push(0x7401);
+        assert_eq!(
+            vblank_entry(rom, &code),
+            Some(expected),
+            "{ops:x?} after {padding}"
+        );
+    }
+}
+
+// The FS-UAE field callback can precede the INTENA data strobe of
+// an instruction already in flight. Its next dispatch sees the new mask.
+#[test]
+fn vsync_samples_intena_before_a_spilled_write() {
+    let (rom, mut code) = vblank_program();
+    code.extend(vec![0x4e71; 35_368]);
+    code.extend([0x33fc, 0x4000, 0xdf, 0xf09a]);
+    let mut machine = boot(rom, &code);
+    let sample = machine.run_frame_observed(|_, _| {});
+    assert_eq!(sample.intena, 0x4020);
+    assert_eq!(machine.chipset.intena, 0x20);
+}
+
 // FS-UAE 3.2.35 op_2108_13 and op_2100_13 poll again between
 // the two writes. At line zero IPL3 reaches the pins at clock +8.
 // MOVEQ #1,D2 marks whether the next instruction ran before entry.

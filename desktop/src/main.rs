@@ -1393,7 +1393,7 @@ fn main() {
         });
         eprintln!("Inserted {path} as DF{drive_idx}");
         let evidence = file_evidence_from_bytes(path, &adf_data);
-        emulator.insert_floppy(drive_idx, adf_data);
+        emulator.mount_boot_floppy(drive_idx, adf_data);
         floppy_paths[drive_idx] = Some(path.to_owned());
         floppy_evidence[drive_idx] = Some(evidence);
     };

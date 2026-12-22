@@ -143,3 +143,27 @@ fn disk_change_drops_partial_writes_only_for_the_selected_drive() {
     assert_eq!(controller.dsk_length, 2);
     assert!(!controller.pending_blk_irq);
 }
+
+// FS-UAE 3.2.35 drive_reset / drive_step, DISK_select and CIAB port B.
+#[test]
+fn boot_media_and_hot_swap_have_different_change_latches() {
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.mount_boot_floppy(0, vec![0; 901_120]);
+    machine.floppy.disk_select(0xf7);
+    machine.update_disk_status();
+    assert_eq!(machine.memory.disk_status & 0x3c, 0x2c);
+    let disk = machine.eject_floppy(0).unwrap();
+    machine.insert_floppy(0, disk);
+    assert_eq!(machine.memory.disk_status & 4, 0);
+    machine.floppy.disk_select(0xf6);
+    machine.floppy.disk_select(0xf7);
+    machine.update_disk_status();
+    assert_eq!(machine.memory.disk_status & 4, 4);
+}
+
+#[test]
+fn drive_select_does_not_enable_cia_flag_interrupts() {
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.memory.write_byte(0x00bf_d100, 0x77);
+    assert_eq!(machine.memory.cia.borrow().cia_b.icr_mask & 0x10, 0);
+}

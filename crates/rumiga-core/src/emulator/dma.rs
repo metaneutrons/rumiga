@@ -33,7 +33,7 @@ impl CustomBus<'_> {
     // Strobe, refresh, sprites, bitplanes and Copper all precede the blitter
     // and CPU. Both arbiters must see the same owner across HSYNC.
     pub(crate) fn reserved_slot(&self, line: &BitplaneLine, h: u16, next_line: bool) -> bool {
-        if h == HPOS_MAX || matches!(h, 1 | 3 | 5) {
+        if h == HPOS_MAX || matches!(h, 1 | 3 | 5) || self.floppy.disk_slot(h) {
             return true;
         }
         if next_line {
@@ -77,13 +77,13 @@ impl CustomBus<'_> {
     }
 
     // The leading clocks of a spilled instruction have already advanced
-    // the blitter. Only its new line's raster work is still outstanding.
+    // the blitter and disk FIFO. Only the raster work is outstanding.
     pub(super) fn advance_dma(
         &mut self,
         line: &mut BitplaneLine,
         start: u32,
         end: u32,
-        advance_blitter: bool,
+        advance_devices: bool,
     ) -> u16 {
         let mut clock = start;
         let mut requests = 0;
@@ -95,17 +95,24 @@ impl CustomBus<'_> {
             let until = if copper { clock + elapsed } else { end };
             line.prepare(self.playfield, self.chipset, clock..until);
             let next_line = clock >= u32::from(crate::events::LINE_CLOCKS) * 2;
-            let blit = advance_blitter && self.blitter.active();
+            let blit = advance_devices && self.blitter.active();
             let sprites = SpriteEngine::overlaps_dma_window(clock, end)
                 && self.memory.timed_cpu_bus()
                 && self.chipset.dmaen(custom::DMA_SPRITE);
-            if !blit && (next_line || !line.dma.active() && !copper && !sprites) {
+            let disk = advance_devices && self.floppy.has_grants();
+            if !disk && !blit && (next_line || !line.dma.active() && !copper && !sprites) {
+                if advance_devices {
+                    self.floppy.advance_ipl(end - clock);
+                }
                 break;
             }
             let h = u16::try_from((clock / 2) % u32::from(crate::events::LINE_CLOCKS))
                 .expect("horizontal position");
             let stalled =
                 blit && self.blitter.needs_free_slot() && self.reserved_slot(line, h, next_line);
+            if disk && clock.is_multiple_of(2) && self.floppy.disk_slot(h) {
+                self.floppy.drain_word(self.memory.chip_ram_mut());
+            }
             if !next_line && h < HPOS_MAX && clock.is_multiple_of(2) {
                 if let Some(plane) = line.dma.plane(h) {
                     let modulo = if plane.is_multiple_of(2) {
@@ -122,14 +129,17 @@ impl CustomBus<'_> {
                     );
                 } else if sprites && let Some(fetch) = self.sprite_slot(self.chipset, h) {
                     self.sprites.fetch_slot_word(fetch, self.memory.chip_ram());
-                } else if copper && h.is_multiple_of(2) {
+                } else if copper && crate::copper::CopperState::clock_slot(h) {
                     self.copper_slot(h, line);
                 }
             }
             if stalled {
                 requests |= self.blitter.advance_irq(elapsed);
-            } else if advance_blitter && self.blitter.active() {
+            } else if advance_devices && self.blitter.active() {
                 requests |= self.advance_blitter(elapsed);
+            }
+            if advance_devices {
+                self.floppy.advance_ipl(elapsed);
             }
             clock += elapsed;
         }

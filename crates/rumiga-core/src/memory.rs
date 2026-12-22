@@ -450,14 +450,6 @@ impl AmigaMemory {
         self.cia.borrow_mut().cia_b.write(reg, value);
         if reg == 1 {
             self.cia_b_prb_dirty = true;
-
-            // Enable CIA-B FLAG mask for DSKCHANGE detection.
-            // Don't fire FLAG here - it fires naturally when DSKCHANGE
-            // transitions, which happens during disk I/O attempts.
-            let mut cia = self.cia.borrow_mut();
-            if cia.cia_b.icr_mask & 0x10 == 0 {
-                cia.cia_b.icr_mask |= 0x10;
-            }
         }
     }
 

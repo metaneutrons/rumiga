@@ -30,10 +30,15 @@ subset of its API.
   fallthrough stream. The default bus samples normally. Rumiga's timed
   bus retains the prior IPL sample for byte and word displacements
   except the separate `$FF` encoding, matching FS-UAE 3.2.35.
+  DBcc also retains the prior sample on fallthrough, including counter
+  expiry. A memory TST samples on the final prefetch and CLR.L samples
+  on the last write. The default bus keeps the upstream poll points.
 - For 68000 `MOVE.L Dn,(An)+` and `MOVE.L <ea>,-(An)`, the default
   `ipl_hold_move_long` retains the 0.19 poll points. Rumiga's timed
   bus follows FS-UAE 3.2.35 and samples the final prefetch for the
   former (`op_20c0_13`) and the second write for the latter (`op_2108_13`).
+  Long register and immediate stores to indirect, displacement and
+  indexed destinations likewise poll on the final prefetch.
   WinUAE `ab97b12f` samples earlier. Predecrement still writes the low
   word first as in WinUAE, whereas FS-UAE writes the high word first.
 - On the 68000, `JSR` fetches the first target word before the stack write

@@ -83,6 +83,7 @@ const MAX_WORDS: usize = 256 / 4 + 2;
 /// Transient scanline data. A machine can only be suspended between lines.
 pub struct BitplaneLine {
     pub(crate) dma: BitplaneDma,
+    pub(crate) boundary: Option<crate::emulator::FieldBoundary>,
     pub(crate) pointers: [u32; MAX_PLANES],
     pub(crate) words: [[u16; MAX_PLANES]; MAX_WORDS],
     pub(crate) planes: usize,
@@ -94,6 +95,7 @@ impl BitplaneLine {
     pub(crate) fn new() -> Self {
         Self {
             dma: BitplaneDma::default(),
+            boundary: None,
             pointers: [0; MAX_PLANES],
             words: [[0; MAX_PLANES]; MAX_WORDS],
             planes: 0,
@@ -165,11 +167,15 @@ impl BitplaneLine {
 }
 
 impl PlayfieldState {
-    pub(crate) fn dma_line(&self, chips: &crate::chipset::CustomChipState) -> bool {
+    // FS-UAE decide_line compares for equality. Moving DIWSTRT behind
+    // the beam cannot retroactively open the display window.
+    pub(crate) fn vertical_window(&self, chips: &crate::chipset::CustomChipState) -> bool {
         let (_, _, top, bottom) = self.display_window();
-        chips.dmaen(crate::custom::DMA_BITPLANE)
-            && (top..bottom).contains(&chips.vpos)
-            && !chips.last_field_line()
+        !chips.last_field_line() && chips.vpos != bottom && (chips.vpos == top || self.diw_active)
+    }
+
+    pub(crate) fn dma_line(&self, chips: &crate::chipset::CustomChipState) -> bool {
+        chips.dmaen(crate::custom::DMA_BITPLANE) && self.vertical_window(chips)
     }
 
     pub(crate) fn ocs_fetch_mode(&self) -> bool {
@@ -199,7 +205,7 @@ impl PlayfieldState {
         // OCS Agnus toggles the enable latch on alternate DIW lines
         // when DDFSTRT stays at zero (FS-UAE decide_line).
         let (_, _, top, _) = self.display_window();
-        if start == 0 && !(chips.vpos - top).is_multiple_of(2) {
+        if start == 0 && !chips.vpos.wrapping_sub(top).is_multiple_of(2) {
             return BitplaneDma::default();
         }
         let mut dma = BitplaneDma {
@@ -211,5 +217,34 @@ impl PlayfieldState {
         };
         dma.select_stop(start, self.ddfstop);
         dma
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{emulator::Emulator, memory::MemoryConfig};
+
+    // FS-UAE 3.2.35 decide_line. A Copper write below the new top
+    // leaves the comparator waiting for the next field's match.
+    #[test]
+    fn moving_diw_start_behind_the_beam_does_not_start_dma() {
+        let mut machine = Emulator::new(MemoryConfig::a500());
+        let chips = &mut machine.chipset;
+        chips.dmacon = 0x300;
+        let mut pf = PlayfieldState::new();
+        pf.diwstrt = 0x0581;
+        pf.diwstop = 0x40c1;
+        pf.ddfstrt = 0x3c;
+        pf.ddfstop = 0xd0;
+        pf.bplcon0 = 0xa200;
+        chips.vpos = 44;
+        assert_eq!(pf.dma_slots(chips).plane(67), None);
+        chips.vpos = 5;
+        pf.diw_active = pf.vertical_window(chips);
+        chips.vpos = 44;
+        assert_eq!(pf.dma_slots(chips).plane(67), Some(0));
+        chips.vpos = 312;
+        assert!(!pf.vertical_window(chips));
     }
 }

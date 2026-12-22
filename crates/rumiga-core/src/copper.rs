@@ -181,6 +181,11 @@ impl CopperState {
         hpos: u16,
         busy: bool,
     ) -> Option<CopperAction> {
+        // FS-UAE copper_cant_read2 / update_copper: on a 227-slot line
+        // slot 224 is claimed without a fetch. The Copper retries at 225.
+        if hpos == crate::chipset::HPOS_MAX - 2 {
+            return None;
+        }
         if self.state == CopperExecState::Execute {
             // FS-UAE update_copper tests WAIT against the incremented
             // position while checking bus availability at the old one.
@@ -207,9 +212,13 @@ impl CopperState {
         self.execute(vpos, hpos, busy)
     }
 
+    pub(crate) fn clock_slot(h: u16) -> bool {
+        h.is_multiple_of(2) || h == crate::chipset::HPOS_MAX - 1
+    }
+
     pub(crate) fn wants_bus(&self, hpos: u16) -> bool {
         self.enabled
-            && hpos.is_multiple_of(2)
+            && Self::clock_slot(hpos)
             && hpos < crate::chipset::HPOS_MAX
             && !matches!(
                 self.state,
@@ -317,6 +326,27 @@ mod tests {
         }
         copper.dma_slot(&ram, 275, 178, false);
         assert_eq!(copper.pc, 6);
+    }
+
+    // FS-UAE copper_cant_read2, A500 PAL line with an odd slot count.
+    #[test]
+    fn last_copper_read_retries_on_the_odd_slot_before_refresh() {
+        let (mut copper, ram) = enabled_copper(&[(0x180, 0xabc)]);
+        for h in [222, 224] {
+            assert!(copper.wants_bus(h));
+            assert_eq!(copper.dma_slot(&ram, 255, h, false), None);
+            assert_eq!(copper.pc, 2);
+        }
+        assert!(copper.wants_bus(225));
+        assert_eq!(
+            copper.dma_slot(&ram, 255, 225, false),
+            Some(CopperAction::WriteRegister {
+                offset: 0x180,
+                value: 0xabc
+            })
+        );
+        assert_eq!(copper.pc, 4);
+        assert!(!copper.wants_bus(226));
     }
 
     #[test]

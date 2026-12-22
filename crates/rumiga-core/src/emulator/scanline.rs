@@ -19,6 +19,30 @@ fn horizontal_position(clocks: u32) -> u16 {
 }
 
 impl CustomBus<'_> {
+    pub(super) fn field_boundary(&self) -> super::FieldBoundary {
+        super::FieldBoundary {
+            intena: self.memory.read_custom_reg(custom::INTENAR),
+            intreq: self.memory.read_custom_reg(custom::INTREQR),
+            dmacon: self.chipset.dmacon,
+            lists: [self.copper.cop1lc, self.copper.cop2lc],
+            copper_pc: self.copper.pc,
+        }
+    }
+
+    pub(crate) fn clock_disk(&mut self, h: u16) {
+        if self.floppy.timed_read() {
+            if self.floppy.rotate(
+                h,
+                self.chipset.vpos,
+                self.chipset.dmaen(custom::DMA_DISK),
+                self.memory.read_custom_reg(custom::ADKCONR) & 0x400 != 0,
+            ) {
+                self.memory.cia.get_mut().cia_b.set_flag();
+            }
+            self.memory.dskbytr.set(self.floppy.dskbytr_val);
+        }
+    }
+
     // FS-UAE 3.2.35 hsync_handler_post schedules CIAA_tod_inc within
     // the first CPU clock of the sync-end line. A transfer may cross
     // that edge before the instruction retires and vpos advances.
@@ -28,7 +52,21 @@ impl CustomBus<'_> {
         clock: u64,
         clocks: core::ops::Range<u32>,
     ) -> u16 {
-        let mut requests = self.advance_dma(line, clocks.start, clocks.end, true);
+        // A CPU instruction can cross HSYNC and consume a disk slot
+        // before the scanline runner catches up. Grant the FIFO once.
+        let mut requests = if clocks.start < CYCLES_PER_LINE && clocks.end >= CYCLES_PER_LINE {
+            let previous = self.advance_dma(line, clocks.start, CYCLES_PER_LINE, true);
+            if self.chipset.last_field_line() {
+                // INTENAR reflects the actual data strobe. The chipset
+                // applies the queued CPU write at instruction retirement.
+                line.boundary = Some(self.field_boundary());
+            }
+            self.clock_disk(crate::events::LINE_CLOCKS);
+            previous | self.advance_dma(line, CYCLES_PER_LINE, clocks.end, true)
+        } else {
+            self.advance_dma(line, clocks.start, clocks.end, true)
+        };
+        requests |= self.floppy.take_interrupts();
         if let Some(edge) = self.chipset.vertb_clock()
             && clocks.start < edge
             && edge <= clocks.end
@@ -66,7 +104,10 @@ impl Emulator {
         self.run_scanline_observed(&mut |_, _| {});
     }
 
-    pub(super) fn run_scanline_observed(&mut self, observe: &mut impl FnMut(&Self, u64)) {
+    pub(super) fn run_scanline_observed(
+        &mut self,
+        observe: &mut impl FnMut(&Self, u64),
+    ) -> Option<super::FieldBoundary> {
         self.audio.filter_active = (self.memory.cia_a_pra & 2) != 0;
         self.chipset.hpos = horizontal_position(self.cpu_lead);
         if self.chipset.vpos == 0 && self.events.take_due(EventType::VSync) {
@@ -79,27 +120,31 @@ impl Emulator {
         self.run_cpu_budget(observe, &mut line);
         self.sync_playfield();
         self.render_line(self.chipset.vpos, &mut line);
+        self.playfield.diw_active = self.playfield.vertical_window(&self.chipset);
         let vertical_blank = self.chipset.advance_scanline();
         // Sample LACE before the Copper can change BPLCON0 on line zero.
         if vertical_blank && self.playfield.bplcon0 & 4 != 0 {
             self.chipset.long_field = !self.chipset.long_field;
         }
         self.memory.cia.get_mut().cia_b.tick_tod();
-        self.tick_drive();
+        self.floppy.tick_scanline();
+        self.update_disk_status();
 
         // Floppy DMA: advance the selected drive according to the configured speed.
-        if self.chipset.dmaen(crate::custom::DMA_DISK) {
+        if !self.floppy.timed_read() && self.chipset.dmaen(crate::custom::DMA_DISK) {
             let cycles = self.floppy.dma_word_cycles_for_scanline();
             self.run_floppy_dma_cycles(cycles);
         }
 
         if vertical_blank {
+            self.floppy.vsync();
             self.begin_vertical_blank();
         }
         // Sync INTREQR/INTENAR so the CPU reads correct values in interrupt handlers
         self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
         self.memory.custom_regs[(custom::INTENAR / 2) as usize] = self.chipset.intena;
         self.update_interrupt_level();
+        line.boundary
     }
 
     fn update_interrupt_level(&mut self) {
@@ -110,7 +155,9 @@ impl Emulator {
         }
         self.cpu.int_level = self.chipset.cpu_level(
             0,
-            self.memory.cia.get_mut().delayed_interrupts() | self.blitter.delayed_interrupt(),
+            self.memory.cia.get_mut().delayed_interrupts()
+                | self.blitter.delayed_interrupt()
+                | self.floppy.delayed_interrupt(),
             u64::from(self.chipset.hpos) * 2,
         );
     }
@@ -210,8 +257,10 @@ impl Emulator {
         // Handle CIA-B PRB writes (disk drive selection/motor/step)
         if self.memory.cia_b_prb_dirty {
             self.memory.cia_b_prb_dirty = false;
-            let prb = self.memory.cia.borrow().cia_b.prb;
-            self.floppy.disk_select(prb);
+            if !self.memory.timed_cpu_bus() {
+                let prb = self.memory.cia.get_mut().cia_b.prb;
+                self.floppy.select_at(prb, self.chipset.vpos);
+            }
             self.update_disk_status();
         }
     }
@@ -345,22 +394,6 @@ impl Emulator {
         for (i, pointer) in self.playfield.bplpt[..num_planes].iter_mut().enumerate() {
             let modulo = if i % 2 == 0 { bpl1mod } else { bpl2mod };
             *pointer = pointer.wrapping_add_signed(i32::from(modulo));
-        }
-    }
-
-    fn tick_drive(&mut self) {
-        // Tick floppy drive spin-up delays and update status
-        self.floppy.tick_scanline();
-        self.update_disk_status();
-
-        // Approximate the index pulse once per frame for a spinning disk.
-        if self.floppy.any_drive_selected()
-            && self.floppy.motor_on()
-            && self.floppy.has_disk()
-            && self.chipset.vpos == 0
-        {
-            let mut cia = self.memory.cia.borrow_mut();
-            cia.cia_b.set_flag();
         }
     }
 

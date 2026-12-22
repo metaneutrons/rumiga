@@ -84,7 +84,8 @@ impl<'a> CpuBus<'a> {
         self.ipl = Some(self.devices.chipset.cpu_level(
             self.requests,
             self.devices.memory.cia.get_mut().delayed_interrupts()
-                | self.devices.blitter.delayed_interrupt(),
+                | self.devices.blitter.delayed_interrupt()
+                | self.devices.floppy.delayed_interrupt(),
             line_clock,
         ));
     }
@@ -136,6 +137,7 @@ impl<'a> CpuBus<'a> {
             let h = (line_clock / 2) % u64::from(LINE_CLOCKS);
             let h = u16::try_from(h).expect("horizontal position");
             if dma
+                || self.devices.chipset.dmaen(custom::DMA_DISK)
                 || self.devices.copper.enabled
                 || self
                     .devices
@@ -213,12 +215,33 @@ impl<'a> CpuBus<'a> {
     }
 
     fn register_written(&mut self, addr: u32, pending: usize) {
+        // CIAB drives the select and step pins at the E-clock data
+        // transfer. The instruction may retire on the other side of HSYNC.
+        if self.timed
+            && (CIA_B_BASE..CIA_END).contains(&addr)
+            && self.devices.memory.cia_b_prb_dirty
+        {
+            let chips = &self.devices.chipset;
+            let vpos = if self.line_clock(self.advanced) < u64::from(LINE_CLOCKS) * 2 {
+                chips.vpos
+            } else if chips.last_field_line() {
+                0
+            } else {
+                chips.vpos + 1
+            };
+            let prb = self.devices.memory.cia.get_mut().cia_b.prb;
+            self.devices.floppy.select_at(prb, vpos);
+        }
         if self.timed
             && self.devices.memory.reg_write_log.len() > pending
             && let Some(&(offset, value)) = self.devices.memory.reg_write_log.last()
         {
             let h = u16::try_from(self.data_hpos()).expect("one instruction");
-            if offset == custom::BLTSIZE {
+            if matches!(offset, custom::DSKLEN | custom::DSKSYNC) {
+                self.devices.clock_disk(h % LINE_CLOCKS);
+                self.devices.memory.reg_write_log.pop();
+                self.devices.dispatch_register_write(offset, value);
+            } else if offset == custom::BLTSIZE {
                 // The two startup slots follow the size transfer, even
                 // when the instruction has another prefetch to perform.
                 self.advance_to(self.access);
@@ -301,6 +324,14 @@ impl AddressBus for CpuBus<'_> {
     // FS-UAE 3.2.35 samples at the last transfer: the prefetch for
     // op_20c0_13 and the second destination write for op_2108_13.
     fn ipl_hold_move_long(&mut self) {}
+
+    // FS-UAE op_4aa8_13 samples after the operand on the final prefetch.
+    fn ipl_hold_operand_sample(&mut self) {}
+
+    // op_42a8_13 polls again on the final high-word write.
+    fn ipl_poll_clr_long_write(&self) -> bool {
+        self.timed
+    }
 
     fn ipl_hold_sample(&mut self) {
         self.hold_ipl = true;

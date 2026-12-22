@@ -191,6 +191,21 @@ pub struct Emulator {
     mouse_y_counter: u8,
 }
 
+/// Raster registers at the field edge, before a crossing instruction retires.
+#[derive(Clone, Copy, Debug)]
+pub struct FieldBoundary {
+    /// Interrupt enables at the last bus strobe before VSYNC.
+    pub intena: u16,
+    /// Interrupt requests latched at the edge.
+    pub intreq: u16,
+    /// DMA channel enables.
+    pub dmacon: u16,
+    /// Copper list bases.
+    pub lists: [u32; 2],
+    /// Copper instruction address before restart.
+    pub copper_pc: u32,
+}
+
 impl Emulator {
     /// Update the dynamic disk status byte read by the CPU from CIA-A PRA.
     pub fn update_disk_status(&mut self) {
@@ -302,6 +317,16 @@ impl Emulator {
     /// Disable the emulated A2065-compatible Zorro II Ethernet card.
     pub fn disable_a2065(&mut self) {
         self.memory.disable_a2065();
+    }
+
+    /// Mount media already present at power-on. For runtime changes use
+    /// [`Self::insert_floppy`], which leaves /CHNG asserted until a step.
+    pub fn mount_boot_floppy(&mut self, drive: usize, data: Vec<u8>) {
+        self.floppy.insert_disk(drive, data);
+        if let Some(disk) = self.floppy.drives.get_mut(drive) {
+            disk.disk_changed = false;
+            self.update_disk_status();
+        }
     }
 
     /// Insert an ADF disk image into the specified floppy drive (0–3).
@@ -491,7 +516,8 @@ impl Emulator {
     /// Run one frame and sample the machine immediately before each CPU step.
     /// The second argument is the elapsed CPU clock count including work in
     /// the current scanline. Observers should never perform device accesses.
-    pub fn run_frame_observed(&mut self, mut observe: impl FnMut(&Self, u64)) {
+    /// Returns the raster sample at VSYNC, which may fall inside a CPU step.
+    pub fn run_frame_observed(&mut self, mut observe: impl FnMut(&Self, u64)) -> FieldBoundary {
         // Replayed input is applied here rather than by the caller, so the ordering
         // between input and emulation is a property of the machine. A shell that
         // applied it itself could get the order wrong and would produce a different
@@ -503,12 +529,12 @@ impl Emulator {
         // A guest can change LOF while the field is running. Follow the
         // actual wrap, then return to the starting line for mid-field runs.
         let start = self.chipset.vpos;
-        loop {
-            self.run_scanline_observed(&mut observe);
+        let boundary = loop {
+            let sample = self.run_scanline_observed(&mut observe);
             if self.chipset.vpos == 0 {
-                break;
+                break sample.unwrap_or_else(|| self.split_bus().1.field_boundary());
             }
-        }
+        };
         let last = self
             .video_standard()
             .field_last_line(self.chipset.long_field);
@@ -516,6 +542,7 @@ impl Emulator {
             self.run_scanline_observed(&mut observe);
         }
         self.frames_run = self.frames_run.saturating_add(1);
+        boundary
     }
 
     /// Deliver every recorded event scheduled for the current frame.
@@ -697,20 +724,7 @@ impl Emulator {
             self.memory.dskbytr.set(self.floppy.dskbytr_val);
         }
 
-        self.deliver_floppy_interrupts();
-    }
-
-    fn deliver_floppy_interrupts(&mut self) {
-        if self.floppy.pending_sync_irq {
-            self.floppy.pending_sync_irq = false;
-            self.chipset.intreq |= 0x1000; // DSKSYNC
-            self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
-        }
-        if self.floppy.pending_blk_irq {
-            self.floppy.pending_blk_irq = false;
-            self.chipset.intreq |= custom::INT_DSKBLK;
-            self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
-        }
+        self.chipset.intreq |= self.floppy.take_interrupts();
     }
 
     fn process_gayle_ide_interrupts(&mut self) {
@@ -784,7 +798,7 @@ pub(crate) struct CustomBus<'a> {
     pub(crate) copper: &'a mut CopperState,
     pub(crate) playfield: &'a mut PlayfieldState,
     pub(crate) blitter: &'a mut BlitterState,
-    floppy: &'a mut FloppyController,
+    pub(crate) floppy: &'a mut FloppyController,
     audio: &'a mut AudioState,
     sprites: &'a mut SpriteEngine,
     copper_writes: &'a mut Vec<playfield::PaletteWrite>,

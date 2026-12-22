@@ -330,8 +330,13 @@ impl CpuCore {
             // clocks beyond the index calculation's own.
             self.internal_cycles(2);
         }
-        // CLR polls IPL during the pre-writeback prefetch.
-        self.write_resolved_ea_np_poll(bus, ea, size, 0);
+        // A timing-aware bus can select the final write instead of
+        // retaining the sample from the pre-writeback prefetch.
+        if self.cpu_type == CpuType::M68000 && size == Size::Long && bus.ipl_poll_clr_long_write() {
+            self.write_resolved_ea(bus, ea, size, 0);
+        } else {
+            self.write_resolved_ea_np_poll(bus, ea, size, 0);
+        }
         if self.run_mode == RUN_MODE_BERR_AERR_RESET {
             return 50;
         }

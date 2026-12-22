@@ -200,6 +200,7 @@ struct PlayfieldStateV1 {
     ddfstop: u16,
     diwstrt: u16,
     diwstop: u16,
+    diw_active: bool,
     diwhigh: u16,
     bplcon3: u16,
     bplcon4: u16,
