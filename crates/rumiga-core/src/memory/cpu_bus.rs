@@ -30,7 +30,7 @@ pub struct CpuBus<'a> {
     waits: u32,
     requests: u16,
     timed: bool,
-    ipl: Option<u32>,
+    ipl: Option<u8>,
     hold_ipl: bool,
 }
 
@@ -296,8 +296,8 @@ impl<'a> CpuBus<'a> {
 }
 
 impl AddressBus for CpuBus<'_> {
-    fn sampled_ipl(&self, current: u32) -> u32 {
-        self.ipl.unwrap_or(current)
+    fn sampled_ipl(&self) -> Option<u8> {
+        self.ipl
     }
 
     // FS-UAE 3.2.35 op_4e72_13 consumes the prefetched SR and

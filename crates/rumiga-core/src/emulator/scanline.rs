@@ -153,13 +153,14 @@ impl Emulator {
         if self.memory.timed_cpu_bus() && !self.cpu.is_stopped() {
             return;
         }
-        self.cpu.int_level = self.chipset.cpu_level(
+        let level = self.chipset.cpu_level(
             0,
             self.memory.cia.get_mut().delayed_interrupts()
                 | self.blitter.delayed_interrupt()
                 | self.floppy.delayed_interrupt(),
             u64::from(self.chipset.hpos) * 2,
         );
+        self.cpu.set_irq(level);
     }
 
     fn run_cpu_budget(
