@@ -50,6 +50,16 @@ class Comparison(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, failure):
                     self.compare(check_fields=True)
 
+    def test_dma_control_and_cached_blitter_status_are_distinct(self):
+        for value, matches in ((0x6000, 1), (0x6100, 0)):
+            with self.subTest(value=value):
+                self.output = io.StringIO()
+                trace(self.left, (4, "DMACON", value))
+                trace(self.right)
+                self.compare()
+                self.assertRegex(self.output.getvalue(), r"DMACON\s+1\s+0/1")
+                self.assertIn(f"Matching DMA control bits: {matches}/1", self.output.getvalue())
+
     def test_unrelated_reset_flag_differences_count(self):
         trace(self.right, (1, "SR", 0x2000))
         self.assertEqual(self.compare()['CPU'], 1)

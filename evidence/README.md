@@ -73,8 +73,13 @@ Field samples compare duration, DMA control, interrupt registers, Copper
 list addresses and active Copper PC. FS-UAE samples its frame callback,
 which may interrupt an instruction. Rumiga samples after the line wraps
 and arms the Copper restart, before the first fetch or VERTB request.
-These observations can expose
-drift but cannot establish cycle accuracy or identify an IRQ fault alone.
+These observations can expose drift but cannot establish cycle accuracy
+or identify an IRQ fault alone.
+
+FS-UAE 3.2.35 `src/custom.cpp` stores the last `DMACONR` read's blitter
+status in `dmacon`. Rumiga stores status separately. The comparator keeps
+the raw sample and also compares the writable control bits ($07FF).
+Agreement on control bits says nothing about current blitter status.
 
 ### Reference choices
 

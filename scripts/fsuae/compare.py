@@ -101,6 +101,13 @@ def compare(reference, candidate, *, check_fields=False):
             raise SystemExit(f"Copper PC differs at field {mismatches[0]}")
     if check_fields and (matches != FRAMES or drift):
         raise SystemExit(f"field timing differs: {matches}/{FRAMES} matching lengths, drift {drift:+}")
+    # FS-UAE custom.cpp DMACONR caches the last blitter status in dmacon.
+    # Preserve the raw comparison above and isolate the writable bits here.
+    dma = FIELDS.index("DMACON")
+    controls = [a[0] for a, b in zip(frames_a, frames_b, strict=True)
+                if (a[dma] ^ b[dma]) & 0x07ff]
+    print(f"Matching DMA control bits: {FRAMES - len(controls)}/{FRAMES}. "
+          f"First differing field: {next(iter(controls), '-')}.")
     # A missing difference only establishes agreement up to the PC split.
     prefixes = {field: first.get(field, (split,))[0] for field in PREFIXES}
     prefixes["CPU"] = prefix
