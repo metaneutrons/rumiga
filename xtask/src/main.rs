@@ -17,6 +17,7 @@ mod ci;
 mod commit_policy;
 mod compatibility;
 mod governance;
+mod m68k_next;
 mod supply_chain;
 
 const BUILD_DIRECTORY: &str = "m0-008-firmware-build";
@@ -416,6 +417,7 @@ struct BuildOutputs {
 fn main() -> Result<()> {
     let mut arguments = env::args().skip(1);
     match arguments.next().as_deref() {
+        Some("m68k-next") => m68k_next::run(&arguments.collect::<Vec<_>>()),
         Some("ci") => {
             let arguments = arguments.collect::<Vec<_>>();
             ci::run(&arguments)
@@ -440,7 +442,7 @@ fn main() -> Result<()> {
             supply_chain::build_evidence()
         }
         _ => bail!(
-            "usage: cargo xtask <ci|commit-policy|compatibility-evidence|firmware-evidence|governance-evidence|supply-chain-evidence> [options]"
+            "usage: cargo xtask <ci|commit-policy|compatibility-evidence|firmware-evidence|governance-evidence|m68k-next|supply-chain-evidence> [options]"
         ),
     }
 }

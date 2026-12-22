@@ -1925,6 +1925,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "spdx",
+ "tempfile",
  "time",
  "toml 1.2.3+spec-1.1.0",
  "yaml-rust2",
