@@ -226,3 +226,29 @@ fn jsr_fetches_the_first_target_word_before_accessing_the_chip_stack() {
         &[(460, 0xfc_00de, 0x40000), (480, 0xfc_0200, 0x3fffc)]
     );
 }
+
+// FS-UAE 3.2.35 src/custom.cpp BPLCON0, issyncstopped, GETHPOS/GETVPOS.
+// No external genlock source. The live raster crosses a line while
+// VHPOSR holds the value from the ERSY write.
+#[test]
+fn external_sync_without_a_source_holds_beam_readback_until_released() {
+    let mut code = vec![0x4e71; 3];
+    code.extend([0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001]);
+    code.extend([0x4e71; 5]);
+    code.extend([0x33fc, 0x0102, 0xdf, 0xf100, 0x3039, 0xdf, 0xf006]);
+    code.extend([0x4e71; 130]);
+    code.extend([
+        0x3039, 0xdf, 0xf006, 0x33fc, 0, 0xdf, 0xf100, 0x3039, 0xdf, 0xf006,
+    ]);
+    let mut emu = machine(&code);
+    emu.run_scanline();
+    assert_eq!(emu.cpu.dar[0], 0x3b);
+    let mut emu = Emulator::restore(emu.suspend().snapshot()).unwrap();
+    let mut reads = Vec::new();
+    emu.run_frame_observed(|e, clock| {
+        if clock == 668 || clock == 704 {
+            reads.push(e.cpu.dar[0]);
+        }
+    });
+    assert_eq!(reads, [0x3b, 0x17e]);
+}

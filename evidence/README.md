@@ -98,10 +98,10 @@ drift but cannot establish cycle accuracy or identify an IRQ fault alone.
   later, after DMA is enabled. The 68000 `JSR` test puts the stack in chip
   RAM. Moving the first target fetch ahead of the stack writes avoids a
   false refresh stall. Both UAE sources agree on this order.
-- In the next divergent register read, the guest selects external sync
-  via `BPLCON0`. FS-UAE samples beam position at line 5, horizontal position
-  79 and holds it. Reading `VHPOSR` returns `$0553` while the live counter
-  returns `$1A7F` in Rumiga at dispatch 1,272,483.
+- With no genlock source, FS-UAE `BPLCON0` and `issyncstopped` hold
+  the beam readback while ERSY is set. The Kickstart trace captures
+  line 5 at horizontal position 79. Both machines read `$0553` from
+  `VHPOSR` at dispatch 1,272,482 while the internal raster continues.
 - At dispatch 1,268,863 the Z flag differs after a read-modify-write on
   CIA-B CRB (`$BFDF00`). The reference implementations disagree on reset.
   FS-UAE `CIA_reset` sets both timer control registers on each CIA to `$04`.

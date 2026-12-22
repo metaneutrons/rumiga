@@ -15,7 +15,7 @@ const TRANSFER: u32 = 4;
 
 pub struct CpuBus<'a> {
     memory: &'a mut AmigaMemory,
-    chipset: &'a CustomChipState,
+    chipset: &'a mut CustomChipState,
     start: u64,
     advanced: u64,
     access: u64,
@@ -27,7 +27,7 @@ pub struct CpuBus<'a> {
 impl<'a> CpuBus<'a> {
     pub(crate) fn new(
         memory: &'a mut AmigaMemory,
-        chipset: &'a CustomChipState,
+        chipset: &'a mut CustomChipState,
         start: u64,
         empty_queue: bool,
     ) -> Self {
@@ -104,12 +104,25 @@ impl<'a> CpuBus<'a> {
                 self.memory.custom_regs[index] |= self.requests;
             }
             custom::VPOSR | custom::VHPOSR => {
-                let line = u64::from(LINE_CLOCKS);
-                let start_h = ((self.start - RESET_FETCH_CLOCKS) / 2) % line;
-                let clocks = start_h + (data_clock - self.start) / 2;
-                self.memory.custom_regs[index] = self.chipset.beam_sample(offset, clocks);
+                self.memory.custom_regs[index] = self.chipset.beam_sample(offset, self.data_hpos());
             }
             _ => {}
+        }
+    }
+
+    fn data_hpos(&self) -> u64 {
+        let start_h = ((self.start - RESET_FETCH_CLOCKS) / 2) % u64::from(LINE_CLOCKS);
+        start_h + (self.access - 2).saturating_sub(self.start) / 2
+    }
+
+    fn register_written(&mut self, addr: u32) {
+        if self.timed
+            && addr >= super::SLOW_RAM_BASE
+            && self.memory.decode_address(addr) & !1
+                == super::CUSTOM_BASE + u32::from(custom::BPLCON0)
+        {
+            let value = self.memory.custom_regs[usize::from(custom::BPLCON0 / 2)];
+            self.chipset.external_sync(value, self.data_hpos());
         }
     }
 
@@ -144,11 +157,13 @@ impl AddressBus for CpuBus<'_> {
     fn write_byte(&mut self, addr: u32, value: u8) {
         self.transfer(addr, true);
         self.memory.write_byte(addr, value);
+        self.register_written(addr);
     }
 
     fn write_word(&mut self, addr: u32, value: u16) {
         self.transfer(addr, true);
         self.memory.write_word(addr, value);
+        self.register_written(addr);
     }
 
     fn write_long(&mut self, addr: u32, value: u32) {

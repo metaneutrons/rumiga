@@ -120,6 +120,7 @@ struct ChipsetStateV1 {
     intena: u16,
     intreq: u16,
     long_field: bool,
+    sync_latch: Option<(u16, u16)>,
     vpos: u16,
     hpos: u16,
     color: [u16; 32],

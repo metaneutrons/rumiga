@@ -110,7 +110,7 @@ impl Emulator {
             self.write_trace_line();
             let mut bus = CpuBus::new(
                 &mut self.memory,
-                &self.chipset,
+                &mut self.chipset,
                 clock,
                 self.cpu.prefetch_count == 0,
             );
@@ -126,7 +126,7 @@ impl Emulator {
             self.chipset.hpos = horizontal_position(cycles_used);
             // Sync beam position so CPU reads of VHPOSR see advancing hpos
             self.memory.custom_regs[(custom::VHPOSR / 2) as usize] =
-                (self.chipset.vpos << 8) | (self.chipset.hpos & 0xFF);
+                self.chipset.read_register(custom::VHPOSR);
             self.dispatch_guest_writes();
         }
         // The beam advances one line even if the last instruction spilled
@@ -171,6 +171,9 @@ impl Emulator {
                     continue;
                 };
                 self.memory.custom_regs[usize::from(offset / 2)] = value;
+                if offset == custom::BPLCON0 {
+                    self.chipset.external_sync(value, u64::from(h));
+                }
                 if (custom::COLOR00..=custom::COLOR31).contains(&offset) {
                     self.chipset.write_register(offset, value);
                     self.copper_writes.push(playfield::PaletteWrite {

@@ -28,6 +28,8 @@ crate::state::device_state! {
         pub intreq: u16,
         /// The LOF latch adds one scanline to the current field.
         pub(crate) long_field: bool,
+        /// VPOSR and VHPOSR held while waiting for external sync.
+        pub(crate) sync_latch: Option<(u16, u16)>,
         /// Vertical beam position, including the optional long-field line.
         pub vpos: u16,
         /// Horizontal beam position (0–226 color clocks).
@@ -58,6 +60,7 @@ impl CustomChipState {
             intena: 0,
             intreq: 0,
             long_field: false,
+            sync_latch: None,
             vpos: 0,
             hpos: 0,
             color: [0; PALETTE_SIZE],
@@ -82,15 +85,35 @@ impl CustomChipState {
     /// direct register read, so the two cannot disagree.
     #[must_use]
     pub const fn vposr(&self) -> u16 {
+        if let Some((high, _)) = self.sync_latch {
+            return high;
+        }
         ((self.long_field as u16) << 15)
             | self.video_standard.vposr_standard_bits()
             | ((self.vpos >> 8) & 1)
+    }
+
+    // FS-UAE custom.cpp, BPLCON0 and issyncstopped. Without a genlock
+    // input ERSY holds CPU readback from its rising edge. The internal
+    // raster and CIA clocks continue to run.
+    pub(crate) fn external_sync(&mut self, value: u16, colour_clocks: u64) {
+        if value & 2 == 0 {
+            self.sync_latch = None;
+        } else if self.sync_latch.is_none() {
+            self.sync_latch = Some((
+                self.beam_sample(custom::VPOSR, colour_clocks),
+                self.beam_sample(custom::VHPOSR, colour_clocks),
+            ));
+        }
     }
 
     // FS-UAE custom.cpp, HPOS_SHIFT and VPOS_INC_DELAY. The CPU sees
     // horizontal position one colour clock ahead of the shifted beam.
     // The vertical counter advances when the shifted position reaches 1.
     pub(crate) fn beam_sample(&self, offset: u16, colour_clocks: u64) -> u16 {
+        if let Some((high, low)) = self.sync_latch {
+            return if offset == custom::VPOSR { high } else { low };
+        }
         let line = u64::from(crate::events::LINE_CLOCKS);
         let shifted = colour_clocks + 3;
         let lines = u64::from(self.video_standard.field_last_line(self.long_field)) + 1;
@@ -171,7 +194,9 @@ impl CustomChipState {
         match offset {
             custom::DMACONR => self.dmacon,
             custom::VPOSR => self.vposr(),
-            custom::VHPOSR => (self.vpos << 8) | (self.hpos & 0xFF),
+            custom::VHPOSR => self
+                .sync_latch
+                .map_or((self.vpos << 8) | (self.hpos & 0xff), |(_, low)| low),
             custom::BEAMCON0 => self.video_standard.beamcon0(),
             custom::INTENAR => self.intena,
             custom::INTREQR => self.intreq,

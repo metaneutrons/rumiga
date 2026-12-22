@@ -742,7 +742,7 @@ impl Emulator {
     fn sync_readable_regs(&mut self) {
         let regs = &mut self.memory.custom_regs;
         regs[(custom::VPOSR / 2) as usize] = self.chipset.vposr();
-        regs[(custom::VHPOSR / 2) as usize] = (self.chipset.vpos << 8) | (self.chipset.hpos & 0xFF);
+        regs[(custom::VHPOSR / 2) as usize] = self.chipset.read_register(custom::VHPOSR);
 
         // BBUSY stays clear: a blit completes within the write that starts it,
         // so no emulated time passes while the blitter is busy.
@@ -775,7 +775,13 @@ impl Emulator {
                 self.chipset.write_register(offset, value);
                 self.memory.custom_regs[(custom::VPOSR / 2) as usize] = self.chipset.vposr();
             }
-            custom::BPLCON0 => self.playfield.bplcon0 = value,
+            custom::BPLCON0 => {
+                // Timed writes capture the edge at the bus transfer. Direct
+                // register dispatch uses the current beam position.
+                self.chipset
+                    .external_sync(value, u64::from(self.chipset.hpos));
+                self.playfield.bplcon0 = value;
+            }
             custom::BPLCON1 => self.playfield.bplcon1 = value,
             custom::BPLCON2 => self.playfield.bplcon2 = value,
             custom::BPLCON3 => self.playfield.bplcon3 = value,
@@ -1043,6 +1049,10 @@ impl Emulator {
         digest.write_u16(self.chipset.intreq);
         digest.write_u16(self.chipset.intena);
         digest.write_u16(self.chipset.dmacon);
+        if let Some((high, low)) = self.chipset.sync_latch {
+            digest.write_u16(high);
+            digest.write_u16(low);
+        }
         digest.write_u16(self.chipset.vposr());
         digest.write_u16(self.chipset.vpos);
         digest.write_u16(self.chipset.hpos);

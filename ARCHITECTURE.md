@@ -23,7 +23,9 @@ The [A500 CPU bus](crates/rumiga-core/src/memory/cpu_bus.rs) timestamps
 each word transfer using the 68000 prefetch and internal cycle hooks. The
 first dispatch follows eight clocks of reset prefetch. The bus charges
 waits for CIA accesses and the strobe and refresh slots on the chip bus.
-CPU reads of the beam registers sample at the data cycle.
+CPU reads of the beam registers sample at the data cycle. With external
+sync selected and no incoming signal, readback holds its value until
+`BPLCON0.ERSY` clears. This latch is part of the desktop v1 image.
 
 The CIA timers advance every ten CPU clocks, including while the CPU is
 stopped. Timer rescheduling changes the phase used for CIA bus waits.
