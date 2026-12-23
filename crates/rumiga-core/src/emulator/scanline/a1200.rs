@@ -9,8 +9,10 @@ use m68k::AddressBus;
 
 mod addressing;
 mod arithmetic;
+mod branches;
 mod bus;
 mod interrupts;
+mod peripherals;
 mod prefetch;
 mod transfers;
 

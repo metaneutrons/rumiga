@@ -3,11 +3,11 @@
 
 //! `CPUEMU_21` timing before and after the first data transfer.
 
-use super::{
-    AfterTransfer, CpuBus, CpuClock, Fetch, FetchMode, INTERNAL, MAX_OVERLAP, Pipeline, cmpm,
-    has_destination_extension, indexed_register_store, indirect_clear, indirect_copy,
+use super::opcode::{
+    cmpm, has_destination_extension, indexed_register_store, indirect_clear, indirect_copy,
     memory_arithmetic, predecrement_store, register_load,
 };
+use super::{AfterTransfer, CpuBus, CpuClock, Fetch, FetchMode, INTERNAL, MAX_OVERLAP, Pipeline};
 
 impl CpuBus<'_> {
     // CPUEMU_21. Split at the actual data bus callback, so arbitration
@@ -221,6 +221,69 @@ impl Pipeline<'_, '_> {
                 internal,
             },
         ))
+    }
+
+    // Memory-to-memory MOVE reads its source before fetching any
+    // destination displacement. Both fetches can overlap the read.
+    fn copy_tail(&mut self, source_words: u32, op: u16) -> Option<AfterTransfer> {
+        let displaced = has_destination_extension(op);
+        let indexed = op & 0x1c0 == 0x180;
+        let words = source_words + u32::from(displaced);
+        let displacement = if displaced {
+            Some(self.lookup(words, source_words)?)
+        } else {
+            None
+        };
+        Some(AfterTransfer::MoveToMemory {
+            displacement,
+            internal: if indexed { 4 } else { 2 },
+            irc: self.lookup(words, words)?,
+        })
+    }
+
+    // CPUEMU_21 immediate logic, compares and bit operations fetch
+    // both the immediate and the address extensions before the operand.
+    fn immediate_access(&mut self, op: u16, mut clock: CpuClock) -> Option<(u32, AfterTransfer)> {
+        let (words, limit, internal) = match op & 0xfff8 {
+            0x0818 => (2, 2, 2),
+            0x0c90 => (3, 1, 3),                 // CMPI.L #imm,(An)
+            0x0cb8 if op == 0x0cb8 => (4, 6, 0), // CMPI.L #imm,abs.W
+            0x0cb8 if op == 0x0cb9 => (5, 5, 3), // CMPI.L #imm,abs.L
+            0x0010 | 0x0050 | 0x0210 | 0x0250 | 0x0810 | 0x0c10 | 0x0c50 => (2, 1, 1),
+            0x0028 | 0x0068 | 0x0228 | 0x0268 | 0x0428 | 0x0468 | 0x0628 | 0x0668 | 0x0828
+            | 0x0868 | 0x08a8 | 0x08e8 | 0x0c28 | 0x0c68 => (3, 2, 2),
+            0x00a8 | 0x02a8 | 0x04a8 | 0x06a8 | 0x0ca8 => (4, 4, 2),
+            _ if matches!(
+                op,
+                0x0839 | 0x08b9 | 0x08f9 | 0x0039 | 0x0239 | 0x0c39 | 0x0c79
+            ) =>
+            {
+                (4, 3, 3)
+            }
+            _ => return None,
+        };
+        clock.overlap = clock.overlap.min(limit);
+        let mut head = clock.internal(internal);
+        head += self.extensions(&mut clock, words, head)?;
+        let refill = self.lookup(words, words)?;
+        let tail = match op & 0xffc0 {
+            0x0800 => AfterTransfer::Writeback {
+                refill,
+                internal: INTERNAL,
+            }, // BTST
+            0x0c00 | 0x0c40 | 0x0c80 => AfterTransfer::Writeback {
+                refill,
+                internal: 0,
+            },
+            _ => {
+                let alu = if op >> 8 == 8 { 4 } else { 1 };
+                AfterTransfer::ReadModifyWrite {
+                    internal: alu,
+                    reads: [refill, Fetch::Held, Fetch::Held],
+                }
+            }
+        };
+        Some((head, tail))
     }
 
     fn copy_access(&mut self, op: u16, mut clock: CpuClock) -> Option<(u32, AfterTransfer)> {
