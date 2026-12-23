@@ -5,7 +5,7 @@ from collections import deque
 import subprocess
 from itertools import zip_longest
 
-from record import (A1200, GAMES, ROOT, ROW, TURRICAN_LEVEL, digest, field_count,
+from record import (A1200, GAMES, ROOT, ROW, digest, field_count,
                     profile, trace_env)
 
 REFERENCE_SHA256 = "f23001269799a9bf2d424e8e13c2d7d0b4fdc844c2fee2c930c19f2911e308fe"
@@ -157,8 +157,7 @@ def compare(reference, candidate, *, fields, check_fields=False, checkpoint=None
 def reference_profile(args):
     if args.replay:
         game = f" --game {args.game}" if args.game else ""
-        flag = "--level" if args.replay == TURRICAN_LEVEL else "--interactive"
-        return f"{game} {flag}", args.replay.trace_sha256
+        return f"{game} {args.replay.flag}", args.replay.trace_sha256
     if args.game:
         return f" --game {args.game}", GAMES[args.game].trace_sha256
     if args.workbench:
@@ -173,7 +172,8 @@ def check_reference(parser, args, output):
         parser.error(f"run scripts/fsuae/record.py{flag} first")
     if args.disk and digest(args.disk) != (output / "adf.sha256").read_text().strip():
         parser.error("different disk images, record a matching reference")
-    if args.replay and digest(args.replay.path) != (output / "input.sha256").read_text().strip():
+    if (args.replay and args.replay.path
+            and digest(args.replay.path) != (output / "input.sha256").read_text().strip()):
         parser.error("different input recording, record a matching reference")
     if args.check and digest(reference) != expected:
         parser.error("reference differs from the pinned run, omit --check for diagnosis")
@@ -197,7 +197,7 @@ def main():
                         *([args.disk] if args.disk else [])],
                        cwd=ROOT, stdout=stream, check=True, env=trace_env(args.replay))
     checkpoint = GAMES[args.game].checkpoint if args.game else None
-    if args.replay:
+    if args.replay and args.replay.checkpoint:
         checkpoint = args.replay.checkpoint
     compare(reference, candidate, check_fields=args.check,
             fields=field_count(args.replay),

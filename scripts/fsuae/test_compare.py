@@ -89,6 +89,27 @@ class BootProfile(unittest.TestCase):
             self.assertEqual(compare.reference_profile(args),
                              (" --game turrican2 --level", record.TURRICAN_LEVEL.trace_sha256))
 
+    def test_extended_stardust_keeps_the_cold_boot_and_uses_no_input(self):
+        for flags in ([], ["--game", "turrican2"], ["--game", "stardust", "--interactive"]):
+            with (patch("sys.argv", ["record.py", "--extended", *flags]),
+                  redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                record.profile(argparse.ArgumentParser())
+        with tempfile.TemporaryDirectory() as directory:
+            disk = Path(directory) / "game.adf"
+            disk.write_bytes(bytes(record.ADF_SIZE))
+            game = record.GAMES["stardust"]
+            with (patch.dict(os.environ, {game.disk_env: str(disk), "RUMIGA_MOUSE_INPUT": "other"}),
+                  patch.object(record, "digest", return_value=game.disk_sha256),
+                  patch("sys.argv", ["record.py", "--game", "stardust", "--extended"])):
+                args, output = record.profile(argparse.ArgumentParser())
+                env = record.trace_env(args.replay)
+            self.assertEqual(output, record.OUT / "game-boots/stardust/extended")
+            self.assertEqual(env["RUMIGA_FIELDS"], "2400")
+            self.assertNotIn("RUMIGA_MOUSE_INPUT", env)
+            self.assertEqual(compare.reference_profile(args),
+                             (" --game stardust --extended", record.STARDUST_EXTENDED.trace_sha256))
+            self.assertNotEqual(args.replay.trace_sha256, game.trace_sha256)
+
     def test_a1200_config_and_effective_settings_must_agree(self):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)

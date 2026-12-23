@@ -6,14 +6,15 @@
 use rumiga_core::{emulator::Emulator, memory::MemoryConfig, replay::InputRecording};
 use std::io::{self, BufWriter, Write};
 
-fn record(
-    out: &mut impl Write,
+struct Sample([u32; 29]);
+
+fn sample(
     e: &Emulator,
     clocks: u64,
     frame: u32,
     index: u32,
     boundary: Option<rumiga_core::emulator::FieldBoundary>,
-) -> io::Result<()> {
+) -> Sample {
     // At reset or after a pipeline flush there may be no prefetched opcode.
     // Avoid an extra bus read, especially when PC points into device space.
     let opcode = if e.cpu.prefetch_count == 0 {
@@ -43,10 +44,62 @@ fn record(
         fields[10..12].copy_from_slice(&edge.lists);
         fields[12] = edge.copper_pc;
     }
-    for field in fields.into_iter().chain(e.cpu.dar) {
-        out.write_all(&field.to_le_bytes())?;
+    let mut row = [0; 29];
+    row[..13].copy_from_slice(&fields);
+    row[13..].copy_from_slice(&e.cpu.dar);
+    Sample(row)
+}
+
+impl Sample {
+    fn write(self, out: &mut impl Write) -> io::Result<()> {
+        for field in self.0 {
+            out.write_all(&field.to_le_bytes())?;
+        }
+        Ok(())
     }
-    Ok(())
+
+    // The 68020 fetches directly. Pair its actual IR after the step with
+    // the registers saved before it, including the last step of a field.
+    fn finish(mut self, e: &Emulator, out: &mut impl Write) -> io::Result<()> {
+        if !e.cpu.prefetch_enabled() && e.cpu.ppc == self.0[2] {
+            self.0[3] = e.cpu.ir;
+        }
+        self.write(out)
+    }
+}
+
+fn trace_frame(
+    machine: &mut Emulator,
+    frame: u32,
+    dispatches: &mut u32,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let mut pending: Option<Sample> = None;
+    let mut result = Ok(());
+    let boundary = machine.run_frame_observed(|e, clocks| {
+        if result.is_err() {
+            return;
+        }
+        if let Some(previous) = pending.take() {
+            result = previous.finish(e, out);
+        }
+        if e.cpu.stopped == 0 {
+            pending = Some(sample(e, clocks, 0, *dispatches, None));
+            *dispatches += 1;
+        }
+    });
+    result?;
+    if let Some(previous) = pending {
+        previous.finish(machine, out)?;
+    }
+    sample(
+        machine,
+        machine.total_cycles,
+        frame,
+        *dispatches,
+        Some(boundary),
+    )
+    .write(out)
 }
 
 fn main() -> io::Result<()> {
@@ -80,24 +133,37 @@ fn main() -> io::Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
     let mut dispatches = 0;
     for frame in 1..=fields {
-        let mut result = Ok(());
-        let boundary = machine.run_frame_observed(|e, clocks| {
-            if e.cpu.stopped == 0 {
-                if result.is_ok() {
-                    result = record(&mut out, e, clocks, 0, dispatches, None);
-                }
-                dispatches += 1;
-            }
-        });
-        result?;
-        record(
-            &mut out,
-            &machine,
-            machine.total_cycles,
-            frame,
-            dispatches,
-            Some(boundary),
-        )?;
+        trace_frame(&mut machine, frame, &mut dispatches, &mut out)?;
     }
     out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_fetch_pairs_each_opcode_with_its_own_pre_step_state() {
+        let mut machine = Emulator::new(MemoryConfig::a1200());
+        machine.memory.overlay = false;
+        machine.cpu.pc = 0x100;
+        machine.cpu.set_sr(0x2700);
+        machine.memory.chip_ram_mut()[0x100..0x106].copy_from_slice(&[
+            0x70, 0x07, // MOVEQ #7,D0
+            0x4e, 0x72, 0x27, 0x00, // STOP #$2700
+        ]);
+        let mut bytes = Vec::new();
+        let mut count = 0;
+        trace_frame(&mut machine, 1, &mut count, &mut bytes).unwrap();
+        assert_eq!(count, 2);
+        let (words, tail) = bytes.as_chunks::<4>();
+        assert!(tail.is_empty());
+        let rows: Vec<_> = words.iter().copied().map(u32::from_le_bytes).collect();
+        assert_eq!(rows.len(), 3 * 29);
+        assert_eq!(&rows[..5], &[0, 0, 0x100, 0x7007, 0x2700]);
+        assert_eq!(rows[13], 0);
+        assert_eq!(&rows[29..34], &[0, 1, 0x102, 0x4e72, 0x2700]);
+        assert_eq!(rows[29 + 13], 7);
+        assert_eq!(&rows[58..60], &[1, 2]);
+    }
 }

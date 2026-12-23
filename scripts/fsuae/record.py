@@ -21,10 +21,11 @@ FRAMES = 1200
 
 @dataclass(frozen=True)
 class Replay:
-    path: Path
+    path: Path | None
     fields: int
     trace_sha256: str
     checkpoint: tuple[int, ...] | None = None
+    flag: str = "--interactive"
 
 
 WORKBENCH_REPLAY = Replay(HERE / "workbench13.input", 4000,
@@ -34,7 +35,10 @@ TURRICAN_REPLAY = Replay(HERE / "turrican2.input", 2500,
                          (0x20DD4, 0x20DDC, 0x22218, 0x2221E, 0x22222))
 TURRICAN_LEVEL = Replay(HERE / "turrican2-level.input", 4250,
                         "11ec9297b9882c15e7f9e900e4a9b07e2c68a80f72d00b1f9ed3af09898639b3",
-                        (0x331E, 0x3326, 0x3328, 0x332C, 0x3330))
+                        (0x331E, 0x3326, 0x3328, 0x332C, 0x3330), flag="--level")
+STARDUST_EXTENDED = Replay(None, 2400,
+                           "7b1c33c8cc56cd1fba8e1ad92273552ce7675b3438e8673db873e9021c409319",
+                           flag="--extended")
 
 
 @dataclass(frozen=True)
@@ -80,7 +84,7 @@ def field_count(replay):
 def trace_env(replay):
     env = os.environ.copy()
     env.pop("RUMIGA_MOUSE_INPUT", None)
-    if replay:
+    if replay and replay.path:
         env["RUMIGA_MOUSE_INPUT"] = str(replay.path)
     env["RUMIGA_FIELDS"] = str(field_count(replay))
     return env
@@ -95,6 +99,8 @@ def profile(parser):
     parser.add_argument("--workbench", action="store_true",
                         help="boot DF0 with RUMIGA_WORKBENCH13_ADF at normal speed")
     inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--extended", action="store_true",
+                        help="run Super Stardust for 2,400 fields without input")
     inputs.add_argument("--level", action="store_true",
                         help="start Turrican II, move right and fire in the first level")
     inputs.add_argument("--interactive", action="store_true",
@@ -104,6 +110,8 @@ def profile(parser):
     args.machine = A500
     args.disk = None
     args.replay = None
+    if args.extended and args.game != "stardust":
+        parser.error("--extended requires --game stardust")
     if args.level and args.game != "turrican2":
         parser.error("--level requires --game turrican2")
     if args.game:
@@ -117,6 +125,9 @@ def profile(parser):
         if digest(args.disk) != game.disk_sha256:
             parser.error(f"Unexpected {args.game} disk 1, expected SHA-256 {game.disk_sha256}")
         destination = OUT / "game-boots" / args.game
+        if args.extended:
+            args.replay = STARDUST_EXTENDED
+            return args, destination / "extended"
         if args.level:
             args.replay = TURRICAN_LEVEL
             return args, destination / "level"
@@ -227,7 +238,7 @@ def record(output, machine, disk, replay=None):
         reference = output / "fsuae-full.bin"
         if disk:
             (output / "adf.sha256").write_text(identity + "\n")
-        if replay:
+        if replay and replay.path:
             (output / "input.sha256").write_text(digest(replay.path) + "\n")
         trace.replace(reference)
         (output / "rom.sha256").write_text(digest(machine.rom) + "\n")
