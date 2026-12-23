@@ -422,12 +422,520 @@ Pixel and audio output equality and later gameplay remain untested.
 
 ### Super Stardust
 
-Super Stardust differs at reset (SR `$2700` vs `$2704`) and at dispatch 1 in
-elapsed base clocks (2 vs 4). The first PC split is at dispatch 429,473
-(`$F80CC0` vs `$F80CA4`). The checkpoint occurs in fields 237 and 283 respectively.
-All pairs list FS-UAE first. One base clock is half a colour clock.
-Rumiga's 68020 observer lacks a prefetched opcode and records `0xffffffff`
-for unavailable values. Strict checks reject missing opcodes.
+Use the A1200 PAL profile above with the PSG first disk in DF0. Allow
+about 7 GiB for both pairs of traces. The extended run uses a separate
+directory and reference hash. It exercises a Paula period change in
+field 1,218 without changing the 1,200-field boot test.
+
+```sh
+python3 -B scripts/fsuae/record.py --game stardust
+python3 -B scripts/fsuae/compare.py --game stardust --check
+python3 -B scripts/fsuae/record.py --game stardust --extended
+python3 -B scripts/fsuae/compare.py --game stardust --extended --check
+```
+
+Both checks pass with zero final drift. They cover execution from
+cold reset with disk 1 and no input. Pixel and audio output equality
+and gameplay remain unverified.
+
+| Run | Matching dispatches | Matching field lengths | First disk checkpoint |
+| --- | ---: | ---: | ---: |
+| Standard | 9,928,710 | 1,200 / 1,200 | Field 237 |
+| Extended | 17,427,278 | 2,400 / 2,400 | Field 237 |
+
+Neither run has unavailable opcodes. At every field boundary the
+cumulative dispatch count, interrupt registers, raw DMACON, Copper
+list pointers and Copper PC agree. For each emulator the first
+1,200 fields of the extended trace match its standard trace byte
+for byte.
+
+At the first dispatch (`$F800D2`), FS-UAE 3.2.35 had SR `$2700` and Rumiga
+had `$2704`. The library's reset sets Z. The [cold reset test](../crates/rumiga-core/src/emulator.rs)
+checks the branch taken after loading a ROM with Z cleared as in
+`newcpu.cpp` (`m68k_reset2`). The 68020 fetches opcodes directly.
+The [observer](../desktop/examples/uae_trace.rs) pairs the pre-step
+registers with the fetched IR after the step, without extra bus reads.
+Both machines now start with opcode `$4FF8` and SR `$2700`.
+
+Dispatch 1 was two base clocks late. FS-UAE `cfgfile.cpp`
+(`set_68020_compa`) selects four CPU cycles per colour clock. A base
+clock is half a colour clock. The [scanline test](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+checks the 2:1 conversion and the [host test](../desktop/src/state/tests.rs)
+checks that a leftover CPU cycle survives a save and restore.
+
+Dispatch 8 used to reach `$F800E0` one base clock early after DBF at
+`$F800E6`. FS-UAE's `cpuemu_21.cpp` (`op_51c8_21`) consumes the displacement
+and refills the queue. With CACR clear, the two longword ROM reads each
+cost three CPU clocks. The measured branch takes nine CPU clocks (34 to
+43), including the displacement and overlapping internal work. Rumiga's
+cached timing gave six. Both now dispatch the target at relative base
+clock 17.
+
+A diagnostic build recorded CPU ticks, the holding register and outstanding
+memory cycles in `newcpu.cpp`. Its first 12 fields matched the pinned trace
+byte for byte. Reset prefetch ends at CPU tick 9. Dispatch 554 at tick
+3,640 still belongs to line 3, one CPU tick before HSYNC. The
+[68020 bus model](../crates/rumiga-core/src/memory/fetch_020.rs) tracks that
+phase separately from whole timestamps. The scanline tests use synthetic
+ROMs measured on the same PAL A1200 profile. They cover DBcc outcomes,
+short branches, queue alignment, VERTB and HSYNC. The [instruction cache](../crates/rumiga-core/src/memory/instruction_cache.rs)
+tracks the holding address, 64 direct-mapped tags and the supervisor
+bit. The tests cover CACR enable, freeze and clear, and a [V1 round
+trip](../desktop/src/state/tests.rs) checks timing after a warm restart.
+The [68020 timing code](../crates/rumiga-core/src/memory/fetch_020.rs)
+uses the same instruction paths for ROM and Chip RAM. A cache miss
+in Chip RAM requires a bus grant. The interpreter still reads live instruction bytes.
+Stale cached code after self-modification is outside this comparison.
+
+Dispatch 429,175 used to differ in SR (`$2700` / `$2708`, FS-UAE first)
+after `CMPI.W #$1111,(A1)` at `$F80100`. A separate 12-field probe in
+FS-UAE `memory.cpp` (`dummy_wget`) recorded `$6604` from the data bus at
+`$F00000` and `$57C8` at a later read of the same address. Its trace
+matched the pinned prefix. Rumiga previously returned `$FFFF`. Stepping
+the same Kickstart in Rumiga now gives `$6604` and `$57C8` in the bus
+latch after the reads at `$F80100` and `$F80E5A`, respectively.
+
+On the stock A1200, `get_word_ce020_prefetch` exposes the upper half of the
+following aligned longword. `get_long_ce020_prefetch` keeps the sample
+from the first extension word. The [memory bus](../crates/rumiga-core/src/memory.rs)
+uses the instruction-stream callbacks and looks ahead only in RAM and
+ROM. Synthetic ROMs on FS-UAE verified both instruction alignments, byte
+lanes, odd word reads, repeated words in long reads and both empty PCMCIA
+windows. The same comparison now gives SR `$2700` on both machines.
+
+Dispatch 429,177 used to be seven base clocks early after the write to
+`$DA8000` at `$F8010A`. An instrumented FS-UAE 3.2.35 run in
+`custom.cpp` (`wait_cpu_cycle_write_ce020`) matched the pinned first
+12 fields byte for byte. The two stores to that register took different
+numbers of CPU ticks.
+
+| PC | Start | Bus request | DMA grant | Write strobe | End |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `$F8010A` | 2,824,481 | 2,824,493 | 2,824,496 | 2,824,500 | 2,824,502 |
+| `$F80152` | 2,824,522 | 2,824,534 | 2,824,536 | 2,824,540 | 2,824,542 |
+
+The [CPU bus](../crates/rumiga-core/src/memory/cpu_bus.rs) aligns each
+request to the next colour clock and checks for DMA conflicts. This covers
+uncached ROM `MOVE.B/W #imm,abs.L` and `CLR.B/W abs.L` writes to Gayle,
+including its rejection of unselected CIA pages. The [synthetic ROM
+tests](../crates/rumiga-core/src/emulator/scanline/a1200.rs) reproduce the 21-
+and 20-tick stores and additional refresh waits. The NOP following the
+first write consumes no additional ticks. A [host round-trip test](../desktop/src/state/tests.rs)
+checks the remaining overlap after a store crosses HSYNC.
+
+Dispatch 429,185 used to be 15 base clocks early after `CLR.B $BFE001`
+at `$F80166`. The two CIA-A writes below shared the same E-clock reference
+at CPU tick 2,549,673. A diagnostic build recorded these ticks in FS-UAE
+3.2.35 `cia.cpp` around `cia_wait_pre` and `cia_wait_post`. The first
+12 fields of its execution trace matched the pinned prefix byte for byte.
+
+| PC | CIA-A register | Bus request | Write strobe | End |
+| --- | --- | ---: | ---: | ---: |
+| `$F80166` | PRA | 2,824,561 | 2,824,581 | 2,824,593 |
+| `$F8016C` | DDRA | 2,824,604 | 2,824,621 | 2,824,633 |
+
+On the A1200, the E-clock spans 20 CPU ticks. The same uncached ROM
+stores now wait for the next E-clock edge, write eight ticks later and
+release the bus after another twelve ticks. The [CIA tests](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+cover both reset alignments, a request on VSYNC and timer writes that
+change the reference. The [host test](../desktop/src/state/tests.rs)
+restores a timer write across HSYNC and checks the next dispatch times.
+
+At dispatch 429,188, `MOVE.W D0,$009A(A4)` at `$F8017E` writes
+`$7FFF` to INTENA. FS-UAE requested the bus at CPU tick 2,824,649,
+received the grant at 2,824,652 and strobed the write at 2,824,656.
+Retirement at 2,824,658 took 15 ticks from dispatch. The displacement
+fetch and slot arbitration remove the six-base-clock lead at `$F80182`.
+The same FS-UAE build traced `MOVEC` to CACR and the subsequent DBcc
+loops. The uncached and cached synthetic ROM tests check the separate
+costs of data transfers and instruction fetches.
+
+The first PC split used to follow opcode `$F201` at `$F80CA0`. The
+stock A1200 profile has no coprocessor. FS-UAE takes vector 11, changes
+A7 from `$3F4` to `$3EC` and dispatches `$F80CC0` at index 429,473.
+Rumiga previously continued at `$F80CA4`. At index 1,026,939, D1
+previously read zero instead of `$FFFFFFFF`. The 68EC020 places the
+low 24 address bits on the bus. After `NOT.L (A0)` with A0 equal to
+`$08000000`, a read at zero sees the complemented longword. The
+[profile](../crates/rumiga-core/src/emulator.rs) sets the bus mask
+while leaving the logical address registers intact.
+
+At index 1,631,973, the clock probe at `$FBDF60` read zero from
+`$DC001C`. FS-UAE returned the prefetched word `$6632`. With
+`rtc=none`, `memory.cpp` and `cia.cpp` route this page to the floating
+bus. Two synthetic alignments returned `$7201` and `$6602`. On line
+zero the A1200 profile returned `$00F8` from DENISEID and `$2300` from
+VPOSR, consistent with FS-UAE `custom.cpp`. The former OCS value at
+`$F8FA44` had sign-extended to `$FFFFFFFF` in A0 at index 1,636,686.
+
+At `$F81C6C`, a displaced JSR stops the fetch queue. FS-UAE wrote the
+return address to `$03F0`, then fetched `$04DC` and `$04E0` in separate
+chip slots. The call took 25 CPU ticks (2,845,921 to 2,845,946). The
+synthetic ROM calls a JMP in chip RAM twice and checks both target
+alignments. At reset offset `$100` the first call costs 26 ticks. The
+second costs 25 with the cache disabled and nine with it enabled.
+A separate cached CMP.W / DBEQ loop checks six and eight ticks per
+instruction. Charging seven for DBEQ used to accumulate a one-tick
+error on each taken branch.
+
+At dispatch 432,701 in field 11, line 16, `ADDQ.B #1,(d16,A6)` at
+`$F81E9A` previously left Rumiga five base clocks early. The FS-UAE
+probe in `custom.cpp` recorded the read request for `$087F` at CPU tick
+2,848,292, a read strobe at 2,848,296 and a write request at 2,848,298.
+The second grant came at 2,848,300, the write strobe at 2,848,304 and
+the next dispatch at 2,848,306. The [bus tests](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+check the combined duration of both accesses at
+both instruction alignments. They also cover the two ROM operands of
+`CMPM.B` at `$F81A12` (11 ticks), the displaced `CMPA.L` at `$F81D54`
+(12 ticks) and a cached `RTS` at `$F81D14` (16 ticks including both
+stack reads and three internal clocks overlapping the final read).
+
+At `$F80FEC` a register-only `MOVE.B` fetches the longword at
+`$F80FF4`. Its successor uses the remaining internal clock. Losing the
+held address had delayed the target of the second branch at dispatch
+1,024,389. At `$F81B60`, `JMP (d16,A6)` requests `$05AC` and `$05B0`
+in separate chip slots at ticks 7,019,271 and 7,019,278. The vector at
+`$05AE` runs at 7,019,286. The tests also exercise indexed jumps,
+reads from the FAST32 configuration bank (`memory.cpp`, `fill_ce_banks`)
+and `MOVEM.L` across a longword boundary. In the synthetic ROM at
+offset `$100`, loading five registers from `$1000` takes 46 ticks.
+Starting at `$1002` requires ten reads and takes 86 ticks.
+
+The earlier PC split at 1,639,227 followed an INTENA write at
+`$F816F4`. In FS-UAE `custom.cpp` the strobe at 11,354,332 changes
+readback immediately. IPL follows three colour clocks later.
+`m68k_run_2ce` still dispatches `$F816FC` and then `RTS` at `$F816FE`
+before entering `$F811F8` at tick 11,354,397. The synthetic interrupt
+test checks both INTENA/INTREQ write orders with register and Chip RAM
+instructions at both alignments. A [V1 host test](../desktop/src/state/tests.rs)
+checks an outstanding write across HSYNC and restoration.
+
+The timer latch writes at `$F8BBEA` and `$F8BBF0` take 45 and 48 CPU
+ticks. In the cached loop at `$F8BC06` the five instructions take
+34, 2, 6, 32 and 6 ticks. Both byte reads still wait for the CIA bus.
+The diagnostic FS-UAE trace matched the pinned first 43 fields byte
+for byte. The timer loop reaches `$F8BC10` at dispatch 1,681,297 after
+8,193 reads of timer A high.
+
+FS-UAE treats the custom register bank as CHIP16. A diagnostic long
+read at `$DFF004` sampled VPOSR and VHPOSR at ticks 132 and 140,
+yielding `$23000025`. The external sync bit in BPLCON0 latches the
+beam at the write strobe. At `$F8BBA0` this happened at tick 11,358,284,
+two ticks before retirement. Reading the held position gave `$1D1D`
+instead of the previous `$1D1E` at dispatch 1,639,570.
+
+The timer high-byte write at tick 11,364,637 changes the next register
+access phase. In FS-UAE `cia.cpp` the timer divider retains its phase
+across this write and VSYNC. The combined timer reads at 12,019,965
+and 12,020,045 returned `$8003` and `$7FFF`. The tests check the
+three startup edges and preservation of the divider in the host state.
+
+For a format-zero RTE, the interpreter probes the format before
+reading the frame. Only one format read occupies the bus in FS-UAE
+`op_4e73_21`. The RTE tests check supervisor and user mode returns.
+The signed and unsigned DIVL probes match `op_4c40_21`, with 48
+internal clocks and a total of 51 or 52 ticks.
+
+At dispatch 1,982,099 the DMACON write at `$F8B9C4` used to load
+COP1LC immediately. FS-UAE `custom.cpp` waits for a DMA slot in
+`COP_start_delay`. In `do_cycles_ce020` Copper synchronization
+uses absolute colour clock boundaries. For synthetic ROM entry offsets
+`$100` and `$102`, the first list word is visible at dispatch 6 and
+the second at 10 and 11 respectively.
+
+In field 52, line 25, `MOVE.B (A4)+,(A5)+` at `$F96542` took 12 base
+clocks in FS-UAE and ten in Rumiga. The A1200 now reserves the two
+odd slots per sprite from `custom.cpp` (`do_sprites_1`). The
+[DMA tests](../crates/rumiga-core/src/emulator/dma.rs) check the bus
+across HSYNC. The [sprite tests](../crates/rumiga-core/src/sprites.rs)
+check the control and data strides for all four FMODE settings.
+In field 56 the displaced OR.W at `$FC011E` takes five base clocks.
+The synthetic ROMs also cover CLR and both directions of MOVE SR,
+including the six internal clocks after the fetch for MOVE Dn,SR.
+
+In field 56 the first late BSR.W at `$F80844` followed an interrupted
+RTE. The FS-UAE 3.2.35 diagnostic build produced a byte-identical
+prefix through field 60. At dispatch 2,110,127, RTE had prefetched
+`$F80840` and `$F80844` in user mode before entering another interrupt.
+On the second RTE only `$F80840` missed. Rumiga's supervisor tag for
+`$F80844` delayed the return by one CPU tick. The stack write at
+`$2700` then missed its grant at tick 15,609,000. Both machines now
+dispatch `$F819BC` at tick 15,609,013.
+
+The [RTE test](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+unmasks a pending level 3 interrupt by returning to user mode. The
+handler clears INTREQ just before the second RTE. In `op_4e73_21`
+IPL is sampled again between the frame reads and the target prefetch.
+For reset offset `$100` the two returns, LEA and BSR.W take 79, 40,
+four and 15 CPU ticks respectively. The test also checks the user
+cache tag. The instruction interpreter and the m68k pin are unchanged.
+
+The same suite checks memory-to-memory MOVE, immediate operations,
+shifts, register extension, multiplication and MOVEM.W against
+`cpuemu_21.cpp`. At `$F829FC`, BCLR D0,D1 overlapped the preceding
+transfer and left four ticks for AND.L. Its unaligned longword read
+used two slots and its write used one. At `$F82822`, CMPI.B sent
+the request for `$273F` five CPU ticks after dispatch. The word
+MOVEM at `$F8CCBC` used three writes and took 29 ticks.
+
+In field 57 a pair of SUB.W postincrements at `$F88664` and
+`$F88666` must see the following DBF in the prefetch queue. FS-UAE
+recorded separate reads and writes for both instructions, taking 19
+and 20 ticks on the first iteration. The indexed TST.L at `$FD9D36`
+requested `$BD98` at tick 15,958,483 and retired at 15,958,490.
+The DMACONR read at `$F86A34` sampled BZERO at tick 15,960,044.
+The synthetic one-word blit checks the sequence `$0240`, `$2240`,
+`$0260`, `$2260` across a word read, control write and byte read,
+as observed in FS-UAE `custom.cpp`.
+
+In field 57, line 240, the first MOVEM.L read at `$F86D34` reached
+slot 56 at tick 16,097,260. Rumiga reserved the slot for the line
+blitter, even though the single-dot mode suppressed the destination
+write. FS-UAE `blitter.cpp` (`decide_blitter_line`) still reads C
+and skips the D transfer. The [blitter](../crates/rumiga-core/src/blitter.rs)
+now uses the same dot decision for arbitration and drawing. The
+single-register MOVEM test isolates that slot. With BLTCON1 set to
+`$0051` the read takes 23 or 18 ticks depending on reset alignment.
+With `$0053` it takes 19 or 14, exactly one bus slot less.
+
+In field 58 DIVS.W at `$FE1828` runs from tick 16,327,003 to
+16,327,059. In the immediate DIVS.W and DIVU.W tests, fetching two
+words and adding 52 internal ticks without overlap takes 56 or 57
+ticks depending on alignment (`op_81fc_21`, `op_80fc_21`).
+
+STOP at `$F81472` starts at tick 16,336,930. The first interrupt
+frame write requests the bus at 16,447,538. The handler at `$F811F8`
+starts at 16,447,589 with the Copper at `$C10`. The core now carries
+the two-colour-clock poll across HSYNC and times the three frame
+writes, vector read and handler fetches on wake. The synthetic STOP
+tests measure handler entry at ticks 189 and 193 for a new COPER
+request, and 283,365 and 283,361 for the next field's VERTB
+(`op_4e72_21`, `do_specialties`, `Exception_normal`).
+
+The diagnostic build with POTGO logging matched the first 71 fields
+byte for byte. At dispatch 2,214,467, MOVE.W at `$FBB00A` reads
+`$5500` from POTGOR. After driving both pins high, Kickstart wrote
+`$0F00` and left the unused port floating. FS-UAE `inputdevice.cpp`
+reported 511 on both capacitors. The synthetic test drives and
+releases each pin, checking `$5500`, `$5500`, `$1500` and `$1500`.
+Rumiga retains digital levels in POTGOR without modelling analogue
+charge curves. At `$FBAFFC` BTST D1,abs.L fetches the address and
+IRC before reading CIA-A. The reference takes 28 ticks and the
+following BNE takes zero (`op_0139_21`).
+
+In field 61, Scc at `$FBAEB4` leaves one tick for LSR.W. At
+`$FBAEEA` the queue contains EOR.W followed by BEQ.W. Recognising
+the one-word EOR prevents an extra fetch. The operand read takes
+slot 225, with the next dispatch on line 3. At `$FC51DA` the
+indexed ADDA.W takes ten ticks, then JSR requests the stack at
+17,066,953. At `$FC56AC` ANDI.B prefetches the untaken branch's
+fallthrough at `$FC56B4`. BCLR there takes 28 ticks. The synthetic
+tests also cover absolute short CLR, CMPI.L, ORI.B, displaced word
+division and MOVE with PC-relative and absolute addressing.
+
+The first transfer into the interrupt frame in field 84 exposed
+two disk timing errors. FS-UAE `disk.cpp` calls DISK_update on
+DSKLEN, a changed DSKSYNC and DSKBYTR. In field 40, line 279,
+DSKLEN at `$FC03FA` accounts for 168 slots before the motor starts.
+At HSYNC the position is eight bits with 472 ticks left over.
+Counting the entire line produced 31 bits and 1,413 ticks.
+The synthetic reset alignments give 27 bits and remainders of
+537 and 793 for either write, or 793 and 1,049 for the read.
+
+At the start of field 84 both drives now reach bit 23,698 with
+6,774 words remaining and DSKPT at `$E566`. FS-UAE `disk_dmal`
+returns `$14`. The two FIFO words own slots 9 and 11. The CPU
+must arbitrate before the FIFO drains, even when requesting the
+second half of a slot. With the Copper using the even slots, the
+second frame write waits from slot 9 to 13. The handler starts
+at tick 23,552,705 with the Copper at `$C14`. The instrumented
+FS-UAE capture matched the first 86 fields byte for byte.
+
+In field 94 the postincrement AND.L pair at `$FC6104` reads two
+longwords, each after three effective-address ticks. At `$FC63FC`
+ASL.W should overlap a preceding byte write. The next MOVE.L
+has an index word `$6008` that resembles a branch. FS-UAE still
+prefetches `$FC6404` at tick 26,656,366. At reset offset `$102`
+the [synthetic test](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+measures three ticks for the shift instead of seven.
+
+In field 95 CLR.B at `$FC5B88` uses a brief indexed destination.
+The CLR test covers all three widths and the internal tick between
+IRC and the store. A JSR from `$F8489A` then enters Chip RAM. At
+dispatch 2,258,016 MOVE.L A1,-(A7) at `$00D63C` took two base clocks
+in Rumiga and eight in FS-UAE. The instrumented reference matched
+the pinned capture byte for byte through field 98. It fetched
+`$00D644` in slot 66 and wrote `$002658` in slot 68. Both now reach
+`$00D63E` at the same relative time.
+
+The [Chip RAM tests](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+copy a subroutine using MOVE.L #imm,abs.W. An immediate containing
+the RTS opcode is data. With reset offset `$100` the first call takes
+26 CPU ticks. The push, LEA, MOVE.L, pop and RTS take 16, 8, 8, 12
+and 15 ticks. With CACR.EI enabled the second call takes nine ticks
+and the same sequence takes 12, 0, 6, 10 and 11 ticks. Instruction
+cache hits avoid fetches while the stack still needs the chip bus.
+A second program checks both paths of Bcc. Each branch takes eight
+ticks. In the boot trace BEQ.S at `$00D654` falls through and needs
+two Chip RAM fetches at slots 210 and 212.
+
+
+In field 102, line 45, dispatch 2,296,473 at `$FC1798` saw
+INTREQ `$1048` one CPU tick early. FS-UAE 3.2.35 `cia.cpp` logged
+Timer B underflow at 28,709,420, the dispatch at 28,709,449 with
+`$1040`, then ICRA at 28,709,450. The synthetic Timer B test
+distinguishes ticks 369 and 370. The [serial test](../crates/rumiga-core/src/cia.rs)
+checks the opposite phase. In field 56 the keyboard request starts
+at HSYNC at tick 15,646,665. INTREQ changes 30 ticks later and
+IPL follows at 15,646,707, after both dispatches at 15,646,706.
+The core keeps the remaining CIA interrupt delay in half base clocks.
+
+In field 119, line 12, RTS at `$F82946` requests `$9848` at
+tick 33,510,696. FS-UAE `disk_dmal` assigns slots 9 and 11 to
+the FIFO. The Copper takes slots 10 and 12. The previous instruction
+already drained the first word. Its slot stays reserved until the
+end of slot 9. The stack read gets slot 13, and both machines reach
+`$FAF47A` after 15 base clocks. The [FIFO test](../crates/rumiga-core/src/floppy/read.rs)
+checks reservation through the final transfer and release at HSYNC.
+Without the Copper the synthetic RTS takes 15 CPU ticks with the
+disk active and 11 with it idle.
+
+In field 157, line 88, AND.W at `$0600FC` uses a brief PC-relative
+index. FS-UAE `op_c07b_21` spends six CPU ticks on the effective
+address and requests `$060110` at tick 44,379,582. The read uses
+slot 41. RTS starts at 44,379,591, returns to `$06005E` and
+MOVE.B D0,-(A1) writes in slot 47. The Chip RAM tests cover
+byte, word and longword AND and a byte store following RTS.
+The diagnostic FS-UAE build matched the pinned prefix through
+field 158 byte for byte.
+
+On line 89 at dispatch 2,428,739, MOVE.B -(A3),-(A1) at
+`$0600C8` took three base clocks instead of eight. In
+`op_1120_21` the source predecrement overlaps up to two CPU ticks.
+The source read and destination write each require a grant.
+The synthetic copy loop takes 16 CPU ticks per byte plus 16 for
+each taken DBF with the instruction cache disabled. With CACR.EI
+the taken DBF overlaps completely, while the last DBF still takes
+eight ticks. Both reset alignments give the same loop timings.
+
+In field 169, line 133, MOVE.L at `$070CFC` took three base clocks
+instead of twelve. Its PC-relative displacement uses the same
+effective-address timing as an address-register displacement.
+The [Chip RAM tests](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+exercise both operand widths of MOVEA, all three widths of MOVE,
+word ADD and SUB, and immediate long ADD. At reset offset `$100`,
+FS-UAE `op_203a_21` fetches `$1008` in slot 41 and reads `$1020`
+in slot 43. ADDI.L uses slots 45 and 47. MOVE.L (d16,PC),(A1)+
+reads the same operand in slot 49 before writing it. Each of the
+three instructions takes 16 CPU ticks.
+
+In field 169, line 148, dispatch 3,003,113 reached `$0706E2`
+one base clock early after MULU.W at `$0706DE`. FS-UAE
+`op_c0fc_21` and `op_c1fc_21` overlap at most two of 23
+internal ticks with the final prefetch. Two consecutive immediate
+multiplies in Chip RAM take 29 and 32 ticks at both reset offsets.
+With register operands the sequence MULU, MULS, MULU, MULS takes
+29, 25, 27 and 25 ticks. Both tests failed with unrestricted overlap.
+
+In field 172, line 206, CLR.B (A0) at `$070EC4` took two base
+clocks instead of eight. In `op_4210_21` the indirect destination
+allows two ticks of overlap, followed by IRC and one tick before
+the write. The Chip RAM test clears byte, word and longword first
+indirectly, then with predecrement. The six instructions alternate
+between 16 and 12 CPU ticks. At `$070F44` and `$070F48`, MOVE
+reads the predecrement source before fetching the destination
+displacement. The synthetic longword, word and byte copies take
+24 ticks each at either alignment (`op_2160_21`, `op_3160_21`,
+`op_1160_21`).
+
+In field 175, line 91, AND.B abs.L,D0 at `$078636` took 18 base
+clocks in FS-UAE and two in Rumiga. The diagnostic build matched
+the pinned prefix through field 176. It fetched `$078640` in slot
+55 and dispatched `$07863C` at CPU tick 49,498,066. In the
+[Chip RAM tests](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+reading CIA-A takes 43 or 39 ticks depending on reset alignment,
+with the following BSET taking 82. On line 99, MOVE.L at `$079552`
+reads an unaligned operand in slots 85 and 87, prefetches in 89
+and writes in 91. MOVE.W at `$079558` reads `$0796C0` in slot 98
+before writing DMACON in 103. Both traces now take the same path
+at `$0700B4` on line 300.
+
+In field 181, line 4, DBF at `$078E90` returned to `$078E46` two
+base clocks late. The diagnostic build matched through field 183.
+At tick 51,124,114 MOVE.L requested the first of two words at
+`$DFF0A6` and `$DFF0A8`. FS-UAE `mem_access_delay_long_write_ce020`
+accounts for both CHIP16 strobes together, leaving 16 ticks of
+overlap at 51,124,130. After two ADDA.L instructions DBF still
+has 12 ticks available. All three dispatch at the same time.
+A cached loop writing two colour registers reproduces this case.
+
+The following synthetic sequences were measured with FS-UAE
+3.2.35 CPUEMU_21 at both reset offsets. Durations are in CPU ticks.
+
+| First affected field and PC | Sequence | Durations |
+| --- | --- | --- |
+| 176, `$070B02` | NOT.B/W/L (A1) | 24, 16, 16 |
+| 180, `$078D58` | MOVE.B/W/L (d16,A4),(A1) | 24, 24, 24 |
+| 180, `$078DE8` | ST, SF and SEQ to (d16,A1) | 16, 16, 16 |
+| 180, `$078DDA` | NOT.B/W/L (A1)+ | 28, 20, 36 |
+| 181, `$078E4E` | AND.W/B/L (A1),D0 | 17, 12, 12 |
+| 181, `$078E58` | ADDA.W, TST.L, ADDA.L, NOP | 16, 0, 16, 2 |
+| 215, `$0790F0` | AND.W, LSR.W, AND.B, LSR.B | 8, 2, 6, 2 |
+| 235, `$07029E` | MOVE.L #imm,abs.L | 28 |
+| 235, `$070306` | DIVU.W, DIVS.W with register divisors | 48, 54 |
+| 235, `$07031C` | MULS.W, MULU.W with brief indexes | 37, 40 |
+| 237, `$070868` | MOVE.W/L/B (A1)+,abs.L | 40, 40, 32 |
+| 237, `$070898` | SUBQ.B/W and ADDQ.W/L to abs.L | 32, 28, 32, 28 |
+| 238, `$07036A` | CMPI.B/W/L to abs.L | 24, 28, 28 |
+
+In field 215, line 5, AND.W retains only two ticks of overlap
+after fetching `$0790F8` in slot 176. The shifts start at 60,788,598
+and 60,788,600. In field 235, line 242, MOVE.L uses slots 120 and
+122 for the extension stream and 125 for the write. DIVU.W starts
+with six ticks of overlap. MULS.W fetches `$070324` in slot 195 and
+reads `$011E58` in 197. The diagnostic trace matched through field
+237. The five-PC disk checkpoint beginning at `$070646` matches
+at dispatch 3,725,474 in field 237, line 303.
+
+In field 238, line 254, SUBI.B at `$070398` shares its extension
+timing with ADDI.B and their word forms. The diagnostic build with
+queue logging matched through field 240. At `$0703B2` LEA fetches
+`$0703BC` in slot 112. The following MOVE.W (d16,PC),D1 has
+displacement `$6F9E`. Treating the extension as Bcc lost that
+fetch. The two displacement tests check that LEA takes eight
+ticks and MOVE.W takes 16.
+
+In field 534 the first interrupt dispatch at `$079572` used to be
+784 base clocks early. The instrumented FS-UAE build matched the
+pinned trace through field 535. MOVE.W at `$070660` writes BLTSIZE
+in slot 129 of line 16. The first two stack writes receive slots
+131 and 134. The blitter delays the third until line 18, slot 73.
+The CPU and interrupt entry share one interpreter step. The core
+must apply the size write before arbitrating the frame transfers.
+The synthetic COPER test starts a 16-word blit with priority on
+the last instruction before level 3 entry. With either BLTSIZE
+or BLTSIZH the handler starts at CPU tick 417 or 429 depending
+on reset alignment (FS-UAE `Exception_normal`, `dma_cycle`).
+
+In the extended run the first timing difference appeared at dispatch
+10,037,134 in field 1,218, line 184. MOVEM.W at `$070650` took 1,338
+base clocks in FS-UAE and 1,334 in Rumiga. The first PC split followed
+in field 1,220, line 300 at dispatch 10,055,357.
+
+A separate FS-UAE build tracing `audio.cpp` (`AUDxPER`, `audio_dmal`)
+and `custom.cpp` (`alloc_cycle`) reproduced the first 1,222 fields of
+the extended reference byte for byte. In field 1,218, line zero,
+MOVE.W at `$079110` writes 335 to AUD0PER just before HSYNC. On line
+one at `$079114` both emulators had 335 in the period register. The
+running counter had reloaded 335 in FS-UAE and 339 in Rumiga.
+FS-UAE grants AUD0 slot 13 on line 184, delaying the blitter.
+The [bus](../crates/rumiga-core/src/memory/cpu_bus.rs) now applies the
+period at the write strobe. The [DMA scheduler](../crates/rumiga-core/src/emulator/dma.rs)
+advances Paula at the end of each AGA slot. The synthetic period test
+checks reloads one slot before, at and one slot after the boundary.
+A diagnostic restart from field 1,180 also reproduced the corrected
+counter, sample pointer `$07A2B4` and remaining length of 57 words
+at `$070654` on line 184.
 
 ## Local A500 capture
 
