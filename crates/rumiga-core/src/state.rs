@@ -131,6 +131,15 @@ impl MachineState {
         if !self.memory.cia.valid_timing() {
             return Err(StateError("CIA timing"));
         }
+        if !self.audio.dma.valid() {
+            return Err(StateError("audio timing"));
+        }
+        if self.copper.irq_delay > crate::cia::PAULA_DELAY
+            || self.copper.irq_mask & !0x3fff != 0
+            || (self.copper.irq_mask == 0) != (self.copper.irq_delay == 0)
+        {
+            return Err(StateError("Copper interrupt"));
+        }
         if !self.blitter.valid_state() {
             return Err(StateError("blitter timing"));
         }

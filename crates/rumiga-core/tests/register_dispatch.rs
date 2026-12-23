@@ -180,10 +180,15 @@ mod register_dispatch_golden_vectors {
     }
 
     #[test]
-    fn test_copjmp1_strobe_restarts_copper_from_cop1lc() {
+    fn test_copjmp1_strobe_restarts_enabled_copper_from_cop1lc() {
         // WinUAE: writing any value to COPJMP1 ($DFF088) restarts the Copper
-        // from the address in COP1LC.
+        // from the address in COP1LC. With DMA off the dummy read and
+        // reload are tested in cpu_jump_with_copper_dma_off_waits_for_two_slots.
         let mut emu = make_emulator();
+        emu.dispatch_register_write(
+            custom::DMACON,
+            0x8000 | custom::DMA_MASTER | custom::DMA_COPPER,
+        );
         emu.dispatch_register_write(custom::COP1LCH, 0x0000);
         emu.dispatch_register_write(custom::COP1LCL, 0x4000);
         emu.dispatch_register_write(custom::COPJMP1, 0x0000);

@@ -10,7 +10,42 @@ use crate::{
     sprites::{SpriteEngine, SpriteFetch},
 };
 
+// End of the last complete line simulated ahead of the renderer.
+// Only a stalled transfer spanning two or more HSYNCs needs to retain it.
+#[derive(Clone)]
+pub struct SpillRaster {
+    chips: super::CustomChipState,
+    pf: super::PlayfieldState,
+    copper: super::CopperState,
+    sprites: SpriteEngine,
+}
+
+struct SlotPrediction {
+    reserved: bool,
+    interrupts: u16,
+}
+
 impl CustomBus<'_> {
+    pub(crate) fn cpu_level(
+        &mut self,
+        requests: u16,
+        line_clock: u64,
+        previous: Option<&SpillRaster>,
+    ) -> u8 {
+        let delayed = self.memory.cia.get_mut().delayed_interrupts()
+            | self.blitter.delayed_interrupt()
+            | self.floppy.delayed_interrupt()
+            | self.audio.delayed_interrupts()
+            | self.copper.irq_mask;
+        let mut pending = requests;
+        let slots = line_clock / 2;
+        if self.copper.enabled && slots >= u64::from(crate::events::LINE_CLOCKS) {
+            let h = (slots % u64::from(crate::events::LINE_CLOCKS)) as u16;
+            pending |= self.next_line_slot(previous, h).interrupts;
+        }
+        self.chipset.cpu_level(pending, delayed, line_clock)
+    }
+
     pub(super) fn advance_blitter(&mut self, clocks: u32) -> u16 {
         let requests = self.blitter.advance(
             self.memory.chip_ram_mut(),
@@ -33,11 +68,15 @@ impl CustomBus<'_> {
     // Strobe, refresh, sprites, bitplanes and Copper all precede the blitter
     // and CPU. Both arbiters must see the same owner across HSYNC.
     pub(crate) fn reserved_slot(&self, line: &BitplaneLine, h: u16, next_line: bool) -> bool {
-        if h == HPOS_MAX || matches!(h, 1 | 3 | 5) || self.floppy.disk_slot(h) {
+        if h == HPOS_MAX
+            || matches!(h, 1 | 3 | 5)
+            || self.floppy.disk_slot(h)
+            || self.audio.owns_slot(h)
+        {
             return true;
         }
         if next_line {
-            self.next_line_reserved(h)
+            self.next_line_slot(line.spill.as_deref(), h).reserved
         } else {
             line.dma.plane(h).is_some()
                 || self.copper.wants_bus(h)
@@ -48,24 +87,61 @@ impl CustomBus<'_> {
     // A CPU transfer can cross HSYNC before the scanline runner commits
     // the next line. Resolve bus ownership on a copy so that the runner
     // still applies Copper writes and bitplane reads exactly once.
-    fn next_line_reserved(&self, h: u16) -> bool {
+    fn raster(&self) -> SpillRaster {
         let mut chips = self.chipset.clone();
+        // Track only new requests. The live latch is sampled separately.
+        chips.intreq = 0;
+        SpillRaster {
+            chips,
+            pf: self.playfield.clone(),
+            copper: self.copper.clone(),
+            sprites: self.sprites.clone(),
+        }
+    }
+
+    fn next_line_slot(&self, previous: Option<&SpillRaster>, h: u16) -> SlotPrediction {
+        let mut raster = previous.cloned().unwrap_or_else(|| self.raster());
+        self.project_line(&mut raster, h)
+    }
+
+    fn project_line(&self, raster: &mut SpillRaster, h: u16) -> SlotPrediction {
+        let SpillRaster {
+            chips,
+            pf,
+            copper,
+            sprites,
+        } = raster;
+        // The real scanline runner latches DIW before advancing VPOS.
+        pf.diw_active = pf.vertical_window(chips);
         let restart = chips.advance_scanline();
-        let mut pf = self.playfield.clone();
         let mut display = BitplaneDma::default();
-        let mut copper = self.copper.clone();
         if restart {
             copper.restart_vertical_blank();
+            sprites.vertical_blank();
         }
         // Use the same DDF comparator as the real line. A Copper MOVE
         // before DDFSTRT can enable planes that were off at HSYNC.
         let mut clock = 0;
-        for slot in (0..h).step_by(2) {
+        for slot in 0..h.min(HPOS_MAX) {
+            // Carry sprite control pairs forward only when retaining a
+            // complete line. A new VSTOP can reserve slots many lines later.
+            if h == crate::events::LINE_CLOCKS
+                && self.memory.timed_cpu_bus()
+                && let Some(fetch) = sprites.fetch_slot(chips, slot)
+            {
+                sprites.fetch_slot_word(fetch, self.memory.chip_ram());
+            }
+            if !super::CopperState::clock_slot(slot) {
+                continue;
+            }
             if !copper.enabled || copper.state == CopperExecState::Idle {
+                if h == crate::events::LINE_CLOCKS && chips.dmaen(custom::DMA_SPRITE) {
+                    continue;
+                }
                 break;
             }
             let end = u32::from(slot) * 2 + 2;
-            display.prepare(&pf, &chips, clock..end);
+            display.prepare(pf, chips, clock..end);
             clock = end;
             if display.plane(slot).is_some() {
                 continue;
@@ -80,12 +156,35 @@ impl CustomBus<'_> {
                         copper.enabled = chips.dmaen(custom::DMA_COPPER);
                     }
                     custom::BPLCON0 => pf.bplcon0 = value,
+                    custom::DDFSTRT => pf.ddfstrt = value,
+                    custom::DDFSTOP => {
+                        pf.ddfstop = value;
+                        display.set_stop(slot, value);
+                    }
+                    custom::DIWSTRT => pf.diwstrt = value,
+                    custom::DIWSTOP => pf.diwstop = value,
+                    custom::SPR0PTH..=custom::SPR7PTL => {
+                        sprites.write_pointer(offset, value, self.memory.timed_cpu_bus());
+                    }
+                    custom::COP1LCH..=custom::COP2LCL => {
+                        copper.write_list_pointer(offset, value, self.memory.chip_ram().len());
+                    }
+                    custom::INTREQ if (h - slot) * 2 >= u16::from(crate::cia::PAULA_DELAY) => {
+                        // Only the IPL sample observes this prediction.
+                        // The raster runner commits the register write later.
+                        chips.write_register(offset, value);
+                    }
                     _ => {}
                 }
             }
         }
-        display.prepare(&pf, &chips, clock..u32::from(h) * 2 + 1);
-        display.plane(h).is_some() || copper.wants_bus(h) || self.sprite_slot(&chips, h).is_some()
+        display.prepare(pf, chips, clock..u32::from(h) * 2 + 1);
+        SlotPrediction {
+            reserved: display.plane(h).is_some()
+                || copper.wants_bus(h)
+                || self.memory.timed_cpu_bus() && sprites.fetch_slot(chips, h).is_some(),
+            interrupts: chips.intreq,
+        }
     }
 
     // The leading clocks of a spilled instruction have already advanced
@@ -111,10 +210,13 @@ impl CustomBus<'_> {
             let sprites = SpriteEngine::overlaps_dma_window(clock, end)
                 && self.memory.timed_cpu_bus()
                 && self.chipset.dmaen(custom::DMA_SPRITE);
+            let audio = advance_devices && self.audio.active();
             let disk = advance_devices && self.floppy.has_grants();
-            if !disk && !blit && (next_line || !line.dma.active() && !copper && !sprites) {
+            if !audio && !disk && !blit && (next_line || !line.dma.active() && !copper && !sprites)
+            {
                 if advance_devices {
                     self.floppy.advance_ipl(end - clock);
+                    self.copper.advance_ipl(end - clock);
                 }
                 break;
             }
@@ -122,6 +224,11 @@ impl CustomBus<'_> {
                 .expect("horizontal position");
             let stalled =
                 blit && self.blitter.needs_free_slot() && self.reserved_slot(line, h, next_line);
+            if audio && clock.is_multiple_of(2) {
+                requests |=
+                    self.audio
+                        .tick_dma(h, self.memory.chip_ram(), self.chipset.intreq | requests);
+            }
             if disk && clock.is_multiple_of(2) && self.floppy.disk_slot(h) {
                 self.floppy.drain_word(self.memory.chip_ram_mut());
             }
@@ -153,7 +260,22 @@ impl CustomBus<'_> {
             if advance_devices {
                 self.floppy.advance_ipl(elapsed);
             }
+            if !next_line {
+                self.copper.advance_ipl(elapsed);
+            }
             clock += elapsed;
+            if next_line
+                && advance_devices
+                && clock.is_multiple_of(u32::from(crate::events::LINE_CLOCKS) * 2)
+            {
+                // A nasty blit can hold the CPU through multiple lines.
+                // Latch fresh Paula grants and carry the Copper across VSYNC.
+                self.audio.hsync();
+                let raster = line
+                    .spill
+                    .get_or_insert_with(|| alloc::boxed::Box::new(self.raster()));
+                self.project_line(raster, crate::events::LINE_CLOCKS);
+            }
         }
         requests
     }
@@ -177,6 +299,15 @@ impl CustomBus<'_> {
         if matches!(offset, custom::BPL1MOD | custom::BPL2MOD) {
             line.dma
                 .before_modulo_write(h, offset, self.memory.read_custom_reg(offset));
+        }
+        // FS-UAE 3.2.35 INTREQ_0 publishes the register immediately,
+        // then sends the change to IPL three colour clocks later.
+        if offset == custom::INTREQ && value & custom::INT_SETCLR != 0 {
+            let rising = value & 0x3fff & !self.chipset.intreq;
+            if rising != 0 {
+                self.copper.irq_mask = rising;
+                self.copper.irq_delay = crate::cia::PAULA_DELAY;
+            }
         }
         self.memory.custom_regs[usize::from(offset / 2)] = value;
         if offset == custom::BPLCON0 {
@@ -217,6 +348,114 @@ impl CustomBus<'_> {
 mod tests {
     use crate::{emulator::Emulator, memory::MemoryConfig, playfield::BitplaneLine};
 
+    // FS-UAE 3.2.35 INTREQ_0, send_intreq_do. The CPU can read the
+    // new INTREQ immediately but still samples the lower IPL for six clocks.
+    #[test]
+    fn copper_request_reaches_ipl_three_slots_after_the_move() {
+        use crate::custom;
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.memory.chip_ram_mut()[..4].copy_from_slice(&[0x00, 0x9c, 0x88, 0x00]);
+        e.chipset.intena = custom::INT_MASTER | custom::INT_RBF;
+        e.copper.enabled = true;
+        e.copper.strobe_cop1();
+        let mut line = BitplaneLine::new();
+        let mut bus = e.split_bus().1;
+        bus.advance_dma(&mut line, 0, 6, true);
+        assert_eq!(bus.memory.read_custom_reg(custom::INTREQR), custom::INT_RBF);
+        assert_eq!(bus.chipset.cpu_level(0, bus.copper.irq_mask, 6), 0);
+        bus.advance_dma(&mut line, 6, 8, true);
+        assert_eq!(bus.chipset.cpu_level(0, bus.copper.irq_mask, 8), 0);
+        bus.advance_dma(&mut line, 8, 10, true);
+        assert_eq!(bus.chipset.cpu_level(0, bus.copper.irq_mask, 10), 5);
+    }
+
+    // FS-UAE 3.2.35 INTREQ_0. The final prefetch can see a Copper
+    // request across HSYNC before the renderer runs the next line.
+    #[test]
+    fn spill_polls_the_new_copper_request_after_paula_delay() {
+        use crate::custom;
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.memory.chip_ram_mut()[..4].copy_from_slice(&[0x00, 0x9c, 0x88, 0x00]);
+        e.chipset.intena = custom::INT_MASTER | custom::INT_RBF;
+        e.copper.enabled = true;
+        e.copper.strobe_cop1();
+        let mut bus = e.split_bus().1;
+        assert_eq!(bus.cpu_level(0, 454 + 8, None), 0);
+        assert_eq!(bus.cpu_level(0, 454 + 10, None), 5);
+        assert_eq!((bus.copper.pc, bus.chipset.intreq), (0, 0));
+    }
+
+    // FS-UAE 3.2.35 events_dmal_hsync and COP_start_delay. A transfer
+    // held across two HSYNCs must see new grants and the VSYNC restart.
+    #[test]
+    fn stalled_cpu_sees_fresh_audio_and_copper_slots_on_each_line() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.chipset.vpos = 310;
+        e.copper.state = crate::copper::CopperExecState::Idle;
+        e.copper.enabled = true;
+        e.chipset.dmacon = crate::custom::DMA_MASTER | crate::custom::DMA_AUD0;
+        e.audio.update_dma(&e.chipset);
+        e.chipset.dmacon = 0;
+        e.audio.update_dma(&e.chipset);
+        let mut line = BitplaneLine::new();
+        let mut bus = e.split_bus().1;
+        bus.advance_devices(&mut line, 0, 0..454);
+        assert!(bus.reserved_slot(&line, 13, true));
+        assert!(!bus.reserved_slot(&line, 0, true));
+        bus.advance_devices(&mut line, 454, 454..908);
+        assert!(!bus.reserved_slot(&line, 13, true));
+        assert!(bus.reserved_slot(&line, 0, true));
+        assert_eq!(bus.chipset.vpos, 310);
+        assert_eq!(bus.copper.pc, 0);
+    }
+
+    // FS-UAE 3.2.35 COPJMP2 and decide_line. During a long CPU wait
+    // the Copper retargets its own jump and moves DDFSTRT by eight slots.
+    #[test]
+    fn projected_copper_uses_its_new_list_and_fetch_window() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.chipset.vpos = 50;
+        e.chipset.dmacon = 0x380;
+        e.playfield.diw_active = true;
+        e.playfield.diwstop = 0xfdd1;
+        e.playfield.ddfstrt = 0x38;
+        e.playfield.ddfstop = 0xd0;
+        e.playfield.bplcon0 = 0x4200;
+        e.copper.enabled = true;
+        e.copper.strobe_cop1();
+        let ram = e.memory.chip_ram_mut();
+        ram[..8].copy_from_slice(&[0, 0x86, 0, 0x20, 0, 0x8a, 0, 0]);
+        ram[0x20..0x28].copy_from_slice(&[0, 0x92, 0, 0x40, 0xff, 0xff, 0xff, 0xfe]);
+        let line = BitplaneLine::new();
+        let bus = e.split_bus().1;
+        assert!(!bus.reserved_slot(&line, 57, true));
+        assert!(bus.reserved_slot(&line, 65, true));
+        assert_eq!((bus.copper.cop2lc, bus.playfield.ddfstrt), (0, 0x38));
+    }
+
+    // FS-UAE 3.2.35 do_sprites_1. A sprite starting before PAL line 25
+    // still reserves the control pair at its newly fetched VSTOP.
+    #[test]
+    fn projected_sprite_stop_survives_a_multiline_wait() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.chipset.vpos = 24;
+        e.chipset.dmacon = 0x2a0;
+        e.copper.enabled = true;
+        e.copper.strobe_cop1();
+        let ram = e.memory.chip_ram_mut();
+        ram[..8].copy_from_slice(&[1, 0x22, 0, 0x20, 0xff, 0xff, 0xff, 0xfe]);
+        ram[0x20..0x24].copy_from_slice(&[12, 0x38, 27, 0x81]);
+        let bus = e.split_bus().1;
+        let mut raster = bus.raster();
+        bus.project_line(&mut raster, crate::events::LINE_CLOCKS);
+        assert!(!bus.next_line_slot(Some(&raster), 21).reserved);
+        bus.project_line(&mut raster, crate::events::LINE_CLOCKS);
+        for h in [21, 23] {
+            assert!(bus.next_line_slot(Some(&raster), h).reserved);
+        }
+        assert_eq!(bus.sprites.sprites[0].pt, 0);
+    }
+
     // FS-UAE 3.2.35 do_sprites_1 and dma_cycle. On PAL line 25
     // SPR3CTL owns slot 35. A CPU request there must wait for 36.
     #[test]
@@ -256,6 +495,34 @@ mod tests {
             }
         }
         assert_eq!(bus.sprites.sprites[3].pt, 0x10c);
+    }
+
+    // FS-UAE 3.2.35 decide_blitter / canblit. In field 381 a blit
+    // spans the DIW start line. Plane 4 and 2 reserve slots 41 and 43
+    // of the next line before the CPU retires the pending ADD.W.
+    #[test]
+    fn spill_uses_the_vertical_window_latched_at_hsync() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.chipset.dmacon = 0x300;
+        e.playfield.diwstrt = 0x2881;
+        e.playfield.diwstop = 0xfdd1;
+        e.playfield.ddfstrt = 0x28;
+        e.playfield.ddfstop = 0xd8;
+        e.playfield.bplcon0 = 0x5000;
+        for (vpos, active, expected) in [(40, false, true), (253, true, false)] {
+            e.chipset.vpos = vpos;
+            e.playfield.diw_active = active;
+            let line = BitplaneLine::new();
+            let bus = e.split_bus().1;
+            for h in 40..44 {
+                assert_eq!(
+                    bus.reserved_slot(&line, h, true),
+                    expected && h % 2 == 1,
+                    "line {vpos}, slot {h}"
+                );
+            }
+            assert_eq!(bus.playfield.diw_active, active);
+        }
     }
 
     // Workbench 1.3D, fields 3753 and 3788. A MOVEM crosses from line

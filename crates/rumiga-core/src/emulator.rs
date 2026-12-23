@@ -37,6 +37,7 @@ use rumiga_platform::{BoundedQueue, OverflowPolicy, QueueAdmission};
 use crate::replay::{InputEvent, InputRecorder, InputRecording, ReplayError};
 
 mod dma;
+pub(crate) use dma::SpillRaster;
 mod scanline;
 mod suspend;
 
@@ -209,38 +210,9 @@ pub struct FieldBoundary {
 impl Emulator {
     /// Update the dynamic disk status byte read by the CPU from CIA-A PRA.
     pub fn update_disk_status(&mut self) {
-        let mut st: u8 = 0x3C; // default: all status bits high (active-low deasserted)
-        if self.floppy.any_drive_selected() {
-            let dr = self.floppy.first_selected_drive();
-            let d = &self.floppy.drives[dr];
-
-            // DSKTRACK0 (bit 4, active low)
-            if d.cyl == 0 {
-                st &= !0x10;
-            }
-
-            // DSKCHANGE (bit 2, active low)
-            // Active (0) if there is no disk OR if the disk changed latch is true
-            if d.data.is_none() || d.disk_changed {
-                st &= !0x04;
-            }
-
-            // An empty drive asserts /WPRO. The internal A500 drive
-            // reports /RDY directly even when its motor is off.
-            if d.data.is_none() {
-                st &= !0x08;
-            }
-            let ready = if d.motor || (dr == 0 && self.memory.timed_cpu_bus()) {
-                d.dskready
-            } else {
-                self.floppy.drive_id_bit() != 0
-            };
-            if ready {
-                st &= !0x20;
-            }
-        }
-        self.memory.disk_status = st;
+        self.split_bus().1.update_disk_status();
     }
+
     /// Create a new emulator with the given memory configuration.
     ///
     /// Schedules the initial `HSync` event.
@@ -750,15 +722,8 @@ impl Emulator {
         regs[(custom::BEAMCON0 / 2) as usize] = self.chipset.video_standard().beamcon0();
         // SERDATR ($018): TBE (bit 13) + TSRE (bit 12) = transmit buffer empty
         regs[(0x018 / 2) as usize] = 0x3000;
-        // POTGOR exposes the four data pins, not the direction bits.
-        // The mouse pulls its two inputs high. The other port is floating.
-        let potgo = regs[usize::from(custom::POTGO / 2)];
-        let outputs = (potgo >> 1) & 0x5500;
-        let mut pins = (potgo & outputs) | (0x0500 & !outputs);
-        if self.mouse_right {
-            pins &= !(1 << 10);
-        }
-        regs[usize::from(custom::POTGOR / 2)] = pins;
+        regs[usize::from(custom::POTGOR / 2)] =
+            potgor(regs[usize::from(custom::POTGO / 2)], self.mouse_right);
         // JOY0DAT ($00A): Port 1 mouse quadrature counters
         regs[(0x00A / 2) as usize] =
             (u16::from(self.mouse_y_counter) << 8) | u16::from(self.mouse_x_counter);
@@ -777,6 +742,7 @@ impl Emulator {
         (
             &mut self.cpu,
             CustomBus {
+                mouse_right: self.mouse_right,
                 memory: &mut self.memory,
                 chipset: &mut self.chipset,
                 copper: &mut self.copper,
@@ -793,18 +759,64 @@ impl Emulator {
 
 /// Devices that can progress while the CPU owns an instruction.
 pub(crate) struct CustomBus<'a> {
+    mouse_right: bool,
     pub(crate) memory: &'a mut AmigaMemory,
     pub(crate) chipset: &'a mut CustomChipState,
     pub(crate) copper: &'a mut CopperState,
     pub(crate) playfield: &'a mut PlayfieldState,
     pub(crate) blitter: &'a mut BlitterState,
     pub(crate) floppy: &'a mut FloppyController,
-    audio: &'a mut AudioState,
+    pub(crate) audio: &'a mut AudioState,
     sprites: &'a mut SpriteEngine,
     copper_writes: &'a mut Vec<playfield::PaletteWrite>,
 }
 
+fn potgor(potgo: u16, mouse_right: bool) -> u16 {
+    // POTGOR exposes the four data pins, not the direction bits.
+    // The mouse pulls its two inputs high. The other port is floating.
+    let outputs = (potgo >> 1) & 0x5500;
+    let mut pins = (potgo & outputs) | (0x0500 & !outputs);
+    if mouse_right {
+        pins &= !(1 << 10);
+    }
+    pins
+}
+
 impl CustomBus<'_> {
+    fn update_disk_status(&mut self) {
+        let mut st: u8 = 0x3C; // default: all status bits high (active-low deasserted)
+        if self.floppy.any_drive_selected() {
+            let dr = self.floppy.first_selected_drive();
+            let d = &self.floppy.drives[dr];
+
+            // DSKTRACK0 (bit 4, active low)
+            if d.cyl == 0 {
+                st &= !0x10;
+            }
+
+            // DSKCHANGE (bit 2, active low)
+            // Active (0) if there is no disk OR if the disk changed latch is true
+            if d.data.is_none() || d.disk_changed {
+                st &= !0x04;
+            }
+
+            // An empty drive asserts /WPRO. The internal A500 drive
+            // reports /RDY directly even when its motor is off.
+            if d.data.is_none() {
+                st &= !0x08;
+            }
+            let ready = if d.motor || (dr == 0 && self.memory.timed_cpu_bus()) {
+                d.dskready
+            } else {
+                self.floppy.drive_id_bit() != 0
+            };
+            if ready {
+                st &= !0x20;
+            }
+        }
+        self.memory.disk_status = st;
+    }
+
     #[allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
     pub(crate) fn dispatch_register_write(&mut self, offset: u16, value: u16) {
         match offset {
@@ -832,7 +844,11 @@ impl CustomBus<'_> {
             custom::DMACON => {
                 self.chipset.write_register(offset, value);
                 self.copper.enabled = self.chipset.dmaen(custom::DMA_COPPER);
-                if self.copper.enabled
+                self.audio.update_dma(self.chipset);
+                // On the timed bus COP_start_delay must win a slot before
+                // loading COP1LC. Untimed CPUs still restart immediately.
+                if !self.memory.timed_cpu_bus()
+                    && self.copper.enabled
                     && self.copper.state == crate::copper::CopperExecState::Restart
                 {
                     self.copper.reset();
@@ -846,21 +862,15 @@ impl CustomBus<'_> {
                 self.memory.custom_regs[(custom::INTENAR / 2) as usize] = self.chipset.intena;
             }
             custom::COPCON => self.copper.danger = value & 2 != 0,
-            custom::COP1LCH => {
-                self.copper.cop1lc = (self.copper.cop1lc & 0x0000_FFFF) | (u32::from(value) << 16);
-                self.copper.cop1lc &= (self.memory.chip_ram().len() as u32).wrapping_sub(1);
+            custom::COP1LCH..=custom::COP2LCL => {
+                self.copper
+                    .write_list_pointer(offset, value, self.memory.chip_ram().len());
             }
-            custom::COP1LCL => {
-                self.copper.cop1lc = (self.copper.cop1lc & 0xFFFF_0000) | u32::from(value & 0xFFFE);
-                self.copper.cop1lc &= (self.memory.chip_ram().len() as u32).wrapping_sub(1);
-            }
-            custom::COP2LCH => {
-                self.copper.cop2lc = (self.copper.cop2lc & 0x0000_FFFF) | (u32::from(value) << 16);
-                self.copper.cop2lc &= (self.memory.chip_ram().len() as u32).wrapping_sub(1);
-            }
-            custom::COP2LCL => {
-                self.copper.cop2lc = (self.copper.cop2lc & 0xFFFF_0000) | u32::from(value & 0xFFFE);
-                self.copper.cop2lc &= (self.memory.chip_ram().len() as u32).wrapping_sub(1);
+            custom::COPJMP1 | custom::COPJMP2
+                if self.memory.timed_cpu_bus() && !self.copper.enabled =>
+            {
+                self.copper.ir1 = offset;
+                self.copper.state = crate::copper::CopperExecState::JumpRead;
             }
             custom::COPJMP1 => self.copper.strobe_cop1(),
             custom::COPJMP2 => self.copper.strobe_cop2(),
@@ -884,10 +894,31 @@ impl CustomBus<'_> {
                     bplcon3: self.playfield.bplcon3,
                 });
             }
-            custom::AUD0VOL | custom::AUD1VOL | custom::AUD2VOL | custom::AUD3VOL => {
-                // WinUAE audio.cpp, update_volume: seven writable bits, capped at 64.
-                let channel = usize::from((offset - custom::AUD0VOL) / 0x10);
-                self.audio.channels[channel].volume = (value & 0x7f).min(64);
+            custom::POTGO => {
+                self.memory.custom_regs[usize::from(custom::POTGOR / 2)] =
+                    potgor(value, self.mouse_right);
+            }
+            custom::AUD0LCH..=custom::AUD3DAT => {
+                let channel = usize::from((offset - custom::AUD0LCH) / 0x10);
+                let ch = &mut self.audio.channels[channel];
+                match offset - u16::try_from(channel).expect("audio channel") * 16 {
+                    custom::AUD0LCH => {
+                        ch.ptr_reload = (ch.ptr_reload & 0xffff) | (u32::from(value) << 16);
+                    }
+                    custom::AUD0LCL => {
+                        ch.ptr_reload = (ch.ptr_reload & 0xffff_0000) | u32::from(value & !1);
+                    }
+                    custom::AUD0LEN => ch.len = value,
+                    custom::AUD0PER => ch.period = if value == 0 { u16::MAX } else { value.max(4) },
+                    custom::AUD0VOL => ch.volume = (value & 0x7f).min(64),
+                    custom::AUD0DAT => {
+                        ch.dat = value;
+                        if !self.chipset.dmaen(custom::DMA_AUD0 << channel) {
+                            self.chipset.intreq |= custom::INT_AUD0 << channel;
+                        }
+                    }
+                    _ => {}
+                }
             }
             o if (custom::BPL1PTH..=custom::BPL6PTL).contains(&o) => {
                 let reg_idx = ((o - custom::BPL1PTH) / 2) as usize;
@@ -902,25 +933,9 @@ impl CustomBus<'_> {
                     }
                 }
             }
-            o if (custom::SPR0PTH..=custom::SPR7PTL).contains(&o) => {
-                let reg_idx = ((o - custom::SPR0PTH) / 2) as usize;
-                let sprite = reg_idx / 2;
-                if sprite < 8 {
-                    if reg_idx & 1 == 0 {
-                        self.sprites.sprites[sprite].pt = (self.sprites.sprites[sprite].pt
-                            & 0x0000_FFFF)
-                            | (u32::from(value) << 16);
-                    } else {
-                        self.sprites.sprites[sprite].pt = (self.sprites.sprites[sprite].pt
-                            & 0xFFFF_0000)
-                            | u32::from(value & 0xFFFE);
-                    }
-                    // Only the untimed renderer uses PTL to trigger a control fetch.
-                    if reg_idx & 1 == 1 && !self.memory.timed_cpu_bus() {
-                        self.sprites.sprites[sprite].armed = false;
-                        self.sprites.sprites[sprite].active = false;
-                    }
-                }
+            custom::SPR0PTH..=custom::SPR7PTL => {
+                self.sprites
+                    .write_pointer(offset, value, self.memory.timed_cpu_bus());
             }
             o if (custom::SPR0POS..=custom::SPR7DATB).contains(&o) => {
                 let reg_idx = ((o - custom::SPR0POS) / 2) as usize;
@@ -1268,6 +1283,53 @@ mod tests {
         assert_eq!(emu.memory.disk_status, 0x30);
         emu.insert_floppy(0, Vec::new());
         assert_eq!(emu.memory.disk_status, 0x38);
+    }
+
+    // FS-UAE 3.2.35 custom.cpp COPJMP and compute_spcflag_copper:
+    // DMA enable leaves the dummy read and the pointer load outstanding.
+    #[test]
+    fn cpu_jump_with_copper_dma_off_waits_for_two_slots() {
+        for (reg, target) in [(custom::COPJMP1, 0x200), (custom::COPJMP2, 0x400)] {
+            let mut e = Emulator::new(MemoryConfig::a500());
+            e.copper.pc = 0x100;
+            e.copper.cop1lc = 0x200;
+            e.copper.cop2lc = 0x400;
+            e.dispatch_register_write(reg, 0);
+            e.dispatch_register_write(custom::DMACON, 0x8280);
+            assert_eq!(e.copper.pc, 0x100);
+            e.copper.dma_slot(&[], 0, 10, false);
+            assert_eq!(e.copper.pc, 0x102);
+            e.copper.dma_slot(&[], 0, 12, false);
+            assert_eq!(e.copper.pc, target);
+        }
+    }
+
+    // FS-UAE 3.2.35 audio.cpp AUDxDAT, idle state 0 to 2.
+    #[test]
+    fn manual_audio_data_requests_the_corresponding_interrupt() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        for ch in 0..4 {
+            let reg = custom::AUD0DAT + ch * 16;
+            e.chipset.dmacon = custom::DMA_MASTER | (custom::DMA_AUD0 << ch);
+            e.dispatch_register_write(reg, 0);
+            assert_eq!(e.chipset.intreq, 0);
+            e.chipset.dmacon = 0;
+            e.dispatch_register_write(reg, 0x1234);
+            assert_eq!(e.audio.channels[usize::from(ch)].dat, 0x1234);
+            assert_eq!(e.chipset.intreq, custom::INT_AUD0 << ch);
+            e.chipset.intreq = 0;
+        }
+    }
+
+    // FS-UAE inputdevice.cpp POTGO updates the output before POTGOR
+    // is read by the next instruction in the same scanline.
+    #[test]
+    fn potgo_drives_the_pin_before_the_next_scanline() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        for (value, pins) in [(0xc000, 0x4500), (0x8000, 0x0500)] {
+            e.dispatch_register_write(custom::POTGO, value);
+            assert_eq!(e.memory.read_custom_reg(custom::POTGOR), pins);
+        }
     }
 
     // FS-UAE 3.2.35 inputdevice.cpp POTGOR, mouse and unused port.

@@ -99,6 +99,8 @@ const MAX_WORDS: usize = 256 / 4 + 2;
 /// Transient scanline data. A machine can only be suspended between lines.
 pub struct BitplaneLine {
     pub(crate) dma: BitplaneDma,
+    pub(crate) spill: Option<alloc::boxed::Box<crate::emulator::SpillRaster>>,
+    pub(crate) disk_sync: Option<u16>,
     pub(crate) boundary: Option<crate::emulator::FieldBoundary>,
     pub(crate) pointers: [u32; MAX_PLANES],
     pub(crate) words: [[u16; MAX_PLANES]; MAX_WORDS],
@@ -111,6 +113,8 @@ impl BitplaneLine {
     pub(crate) fn new() -> Self {
         Self {
             dma: BitplaneDma::default(),
+            spill: None,
+            disk_sync: None,
             boundary: None,
             pointers: [0; MAX_PLANES],
             words: [[0; MAX_PLANES]; MAX_WORDS],

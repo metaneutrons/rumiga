@@ -87,6 +87,28 @@ impl SpriteEngine {
         start <= u32::from(Self::LAST_SLOT) * 2 && end > u32::from(Self::FIRST_SLOT) * 2
     }
 
+    pub(crate) fn write_pointer(&mut self, offset: u16, value: u16, timed: bool) {
+        let reg = usize::from((offset - crate::custom::SPR0PTH) / 2);
+        let sprite = &mut self.sprites[reg / 2];
+        if reg.is_multiple_of(2) {
+            sprite.pt = (sprite.pt & 0x0000_ffff) | (u32::from(value) << 16);
+        } else {
+            sprite.pt = (sprite.pt & 0xffff_0000) | u32::from(value & !1);
+            // Only the untimed renderer uses PTL to trigger a control fetch.
+            if !timed {
+                sprite.armed = false;
+                sprite.active = false;
+            }
+        }
+    }
+
+    pub(crate) fn vertical_blank(&mut self) {
+        for sprite in &mut self.sprites {
+            sprite.active = false;
+            sprite.armed = false;
+        }
+    }
+
     // FS-UAE 3.2.35 custom.cpp do_sprites_1. Each channel has two
     // odd slots. The control pair takes priority over a start match.
     pub(crate) fn fetch_slot(

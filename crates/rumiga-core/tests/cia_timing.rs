@@ -412,6 +412,11 @@ fn move_long_can_take_vertb_before_the_next_instruction_across_field_wrap() {
     assert_eq!(first, Some((141_704, 0xff_0000, 0, custom::INT_VERTB)));
 }
 
+fn enable_vblank_copper(code: &mut Vec<u16>) {
+    write_copper_list(code, &[(0x180, 0xabc), (0x182, 0x333), (0xffff, 0xfffe)]);
+    code.extend([0x33fc, 0x1000, 0xdf, 0xf082, 0x33fc, 0x8280, 0xdf, 0xf096]);
+}
+
 // FS-UAE 3.2.35 do_specialties polls STOP every four CPU clocks.
 // The two alignments see VERTB at +10 and +8. Only the former puts
 // the first stack write on Copper slot 8 after the six idle clocks.
@@ -425,11 +430,7 @@ fn stop_preserves_poll_phase_and_arbitrates_the_wake_frame() {
     ] {
         let (rom, mut code) = vblank_program();
         if copper {
-            write_copper_list(
-                &mut code,
-                &[(0x180, 0xabc), (0x182, 0x333), (0xffff, 0xfffe)],
-            );
-            code.extend([0x33fc, 0x1000, 0xdf, 0xf082, 0x33fc, 0x8280, 0xdf, 0xf096]);
+            enable_vblank_copper(&mut code);
         }
         if shift {
             code.extend([0x6002, 0x4e71]); // BRA.S costs ten clocks
@@ -507,6 +508,44 @@ fn untaken_branches_retain_the_previous_ipl_until_a_poll() {
         code.push(0x7401);
         let entry = vblank_entry(rom, &code);
         assert_eq!(entry, Some((clock, marker)), "branch {branch:04x?}");
+    }
+}
+
+// FS-UAE 3.2.35 op_10c0_13 and op_30c0_13 poll after the store,
+// before the final prefetch. IPL3 is visible eight clocks into line 0.
+// MOVEQ #1,D2 marks whether the next instruction ran before entry.
+#[test]
+fn postincrement_store_polls_after_chip_bus_contention() {
+    for (opcode, padding, copper, expected) in [
+        (0x10c1, 35_369, false, (141_704, 1)), // prefetch at +4
+        (0x10c1, 35_370, false, (141_704, 0)), // refresh delays it to +8
+        (0x30c1, 35_370, false, (141_704, 0)), // MOVE.W D1,(A0)+
+        (0x10c1, 35_338, true, (141_714, 0)),  // Copper restart delays it to +18
+    ] {
+        let (rom, mut code) = vblank_program();
+        if copper {
+            enable_vblank_copper(&mut code);
+        }
+        code.extend(vec![0x4e71; padding]);
+        code.extend([opcode, 0x7401]);
+        assert_eq!(
+            vblank_entry(rom, &code),
+            Some(expected),
+            "{opcode:04x} after {padding} NOPs"
+        );
+    }
+}
+
+// FS-UAE 3.2.35 op_1100_13 and op_3100_13 sample IPL twice.
+// The prefetch at +6 misses IPL3. The write at +10 sees it.
+#[test]
+fn predecrement_store_polls_again_after_prefetch() {
+    for opcode in [0x1f01, 0x3f01] {
+        let (rom, mut code) = vblank_program();
+        code.extend(vec![0x4e71; 35_371]);
+        code.extend([opcode, 0x7401]);
+        let (_, marker) = vblank_entry(rom, &code).expect("entered VERTB");
+        assert_eq!(marker, 0, "opcode {opcode:04x}");
     }
 }
 
@@ -807,16 +846,15 @@ fn copper_fetches_alternate_slots_and_signals_inside_the_scanline() {
     assert_eq!(samples, expected);
 }
 
-fn write_copper_list(code: &mut Vec<u16>, list: &[(u16, u16)]) {
-    for (i, &(reg, value)) in list.iter().enumerate() {
-        code.extend([
-            0x23fc,
-            reg,
-            value,
-            0,
-            0x1000 + 4 * u16::try_from(i).unwrap(),
-        ]);
+fn write_chip_pairs(code: &mut Vec<u16>, base: u16, words: &[(u16, u16)]) {
+    for (i, &(high, low)) in words.iter().enumerate() {
+        let address = base + 4 * u16::try_from(i).unwrap();
+        code.extend([0x23fc, high, low, 0, address]);
     }
+}
+
+fn write_copper_list(code: &mut Vec<u16>, list: &[(u16, u16)]) {
+    write_chip_pairs(code, 0x1000, list);
 }
 
 fn copper_program() -> Vec<u16> {
@@ -834,6 +872,62 @@ fn copper_rom(list: &[(u16, u16)]) -> Vec<u16> {
     write_copper_list(&mut code, list);
     code.extend([0x33fc, 0x1000, 0xdf, 0xf082, 0x33fc, 0x8280, 0xdf, 0xf096]);
     code
+}
+
+// FS-UAE 3.2.35 compute_spcflag_copper and COP_start_delay.
+// A DMACON write in chip RAM races its own final prefetch. An even
+// data slot leaves the prefetch free. An odd slot gives the vertical
+// restart the bus first, so the CPU waits one colour clock.
+#[test]
+fn copper_restart_arbitrates_the_dmacon_prefetch() {
+    for (prior, enable, start) in [
+        (0, 0x8280, 282),
+        (0x8080, 0x8200, 302),
+        (0x8200, 0x8080, 302),
+    ] {
+        for (shift, elapsed, pc) in [(false, 20, 0x1000), (true, 22, 0x1002)] {
+            let mut code = vec![0x13fc, 3, 0xbf, 0xe201, 0x13fc, 2, 0xbf, 0xe001];
+            write_copper_list(
+                &mut code,
+                &[(0x180, 0xf00), (0x182, 0xf0), (0xffff, 0xfffe)],
+            );
+            // MOVE.W #enable,DMACON followed by two NOPs and BRA.S -2.
+            write_chip_pairs(
+                &mut code,
+                0x2000,
+                &[
+                    (0x33fc, enable),
+                    (0xdf, 0xf096),
+                    (0x4e71, 0x4e71),
+                    (0x60fe, 0x4e71),
+                ],
+            );
+            code.extend([0x33fc, 0x1000, 0xdf, 0xf082]);
+            if prior != 0 {
+                code.extend([0x33fc, prior, 0xdf, 0xf096]);
+            }
+            if shift {
+                code.extend([0x6002, 0x4e71]); // shift by ten clocks
+            }
+            code.extend([0x4ef8, 0x2000]);
+            let mut samples = Vec::new();
+            machine(&code).run_frame_observed(|e, clock| {
+                if matches!(e.cpu.pc, 0x2000 | 0x2008 | 0x200a) {
+                    samples.push((clock, e.copper.pc));
+                }
+            });
+            let begin = start + if shift { 10 } else { 0 };
+            assert_eq!(
+                samples,
+                [
+                    (begin, 0),
+                    (begin + elapsed, pc),
+                    (begin + elapsed + 4, pc + 2)
+                ],
+                "prior={prior:04x} enable={enable:04x} shift={shift}"
+            );
+        }
+    }
 }
 
 // FS-UAE 3.2.35 PAL dispatch trace. MOVE.L starts at clock 448.

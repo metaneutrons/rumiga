@@ -489,7 +489,9 @@ pub const INT_DSKSYN: u16 = 0x1000;
 /// EXTER — External interrupt (CIA-B).
 pub const INT_EXTER: u16 = 0x2000;
 /// Master interrupt enable (bit 14).
-pub const INT_SETCLR: u16 = 0x4000;
+pub const INT_MASTER: u16 = 0x4000;
+/// Set selected bits on a write to INTENA or INTREQ, otherwise clear them.
+pub const INT_SETCLR: u16 = 0x8000;
 
 #[cfg(test)]
 mod tests {

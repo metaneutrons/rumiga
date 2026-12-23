@@ -303,3 +303,36 @@ fn v1_resumes_a_buffered_dd_read_without_replaying_the_track() {
             == encode_state(restored.suspend().state()).unwrap()
     );
 }
+
+#[test]
+fn v1_preserves_active_audio_and_copper_interrupt_latches() {
+    use rumiga_core::{audio::AudioPhase, custom};
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.dispatch_register_write(custom::AUD3LEN, 148);
+    machine.dispatch_register_write(custom::AUD3PER, 199);
+    machine.dispatch_register_write(custom::DMACON, 0x8208);
+    machine.run_scanline();
+    machine.run_scanline();
+    machine.run_scanline();
+    machine.copper.irq_mask = custom::INT_RBF;
+    machine.copper.irq_delay = 4;
+    let paused = machine.suspend();
+    assert!(matches!(
+        paused.state().audio.channels[3].phase,
+        AudioPhase::Playing(_)
+    ));
+    assert_ne!(paused.state().audio.dma.grants, 0);
+    let image = encode_state(paused.state()).unwrap();
+    let loaded = decode_state(&image).unwrap();
+    assert!(encode_state(loaded.state()).unwrap() == image);
+    let mut original = paused.resume();
+    let mut restored = loaded.resume();
+    for _ in 0..4 {
+        original.run_scanline();
+        restored.run_scanline();
+    }
+    assert!(
+        encode_state(original.suspend().state()).unwrap()
+            == encode_state(restored.suspend().state()).unwrap()
+    );
+}

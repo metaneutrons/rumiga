@@ -30,6 +30,10 @@ impl CustomBus<'_> {
     }
 
     pub(crate) fn clock_disk(&mut self, h: u16) {
+        if h == crate::events::LINE_CLOCKS {
+            self.floppy.tick_scanline();
+            self.update_disk_status();
+        }
         if self.floppy.timed_read() {
             if self.floppy.rotate(
                 h,
@@ -43,6 +47,20 @@ impl CustomBus<'_> {
         }
     }
 
+    // Disk events are relative to the drive's current line. A transfer
+    // spanning HSYNC can see a sync mark before the next CPU dispatch.
+    fn disk_sync_until(&mut self, line: &mut playfield::BitplaneLine, end: u32, base: u16) -> u16 {
+        let mut sync = 0;
+        while let Some(h) = line.disk_sync
+            && u32::from(h) * 2 <= end
+        {
+            self.clock_disk(h - base);
+            line.disk_sync = self.floppy.sync_slot().map(|slot| base + slot);
+            sync = custom::INT_DSKSYN;
+        }
+        sync
+    }
+
     // FS-UAE 3.2.35 hsync_handler_post schedules CIAA_tod_inc within
     // the first CPU clock of the sync-end line. A transfer may cross
     // that edge before the instruction retires and vpos advances.
@@ -52,25 +70,37 @@ impl CustomBus<'_> {
         clock: u64,
         clocks: core::ops::Range<u32>,
     ) -> u16 {
+        let mut sync = self.disk_sync_until(line, clocks.end.min(CYCLES_PER_LINE), 0);
         // A CPU instruction can cross HSYNC and consume a disk slot
         // before the scanline runner catches up. Grant the FIFO once.
         let mut requests = if clocks.start < CYCLES_PER_LINE && clocks.end >= CYCLES_PER_LINE {
-            let previous = self.advance_dma(line, clocks.start, CYCLES_PER_LINE, true);
+            let mut previous = self.advance_dma(line, clocks.start, CYCLES_PER_LINE, true);
+            // FS-UAE DISK_hsync precedes the field callback. DMA can
+            // shift the final bit of DSKSYNC on the last line.
+            self.clock_disk(crate::events::LINE_CLOCKS);
+            previous |= self.floppy.take_interrupts();
             if self.chipset.last_field_line() {
                 // INTENAR reflects the actual data strobe. The chipset
                 // applies the queued CPU write at instruction retirement.
-                line.boundary = Some(self.field_boundary());
+                let mut boundary = self.field_boundary();
+                boundary.intreq |= previous | sync;
+                line.boundary = Some(boundary);
             }
-            self.clock_disk(crate::events::LINE_CLOCKS);
+            self.audio.hsync();
+            line.disk_sync = self
+                .floppy
+                .sync_slot()
+                .map(|h| crate::events::LINE_CLOCKS + h);
             previous | self.advance_dma(line, CYCLES_PER_LINE, clocks.end, true)
         } else {
             self.advance_dma(line, clocks.start, clocks.end, true)
         };
-        requests |= self.floppy.take_interrupts();
-        if let Some(edge) = self.chipset.vertb_clock()
-            && clocks.start < edge
-            && edge <= clocks.end
-        {
+        if clocks.end > CYCLES_PER_LINE {
+            sync |= self.disk_sync_until(line, clocks.end, crate::events::LINE_CLOCKS);
+        }
+        requests |= sync | self.floppy.take_interrupts();
+        let edge = self.chipset.vertb_clock();
+        if clocks.start < edge && edge <= clocks.end {
             requests |= custom::INT_VERTB;
         }
         let cia = self.memory.cia.get_mut();
@@ -84,13 +114,14 @@ impl CustomBus<'_> {
         let end = clock + u64::from(clocks.end - clocks.start);
         // FS-UAE CIA_vsync_prehandler changes the E-clock reference at
         // the field edge, even if a CPU transfer starts on that edge.
-        if self.chipset.last_field_line()
-            && clocks.start < CYCLES_PER_LINE
-            && clocks.end >= CYCLES_PER_LINE
-        {
+        let vsync = edge - 2;
+        if vsync != 0 && clocks.start < vsync && vsync <= clocks.end {
+            cia.sync_bus(clock + u64::from(vsync - clocks.start));
+        }
+        if clocks.start < CYCLES_PER_LINE && clocks.end >= CYCLES_PER_LINE {
             let edge = clock + u64::from(CYCLES_PER_LINE - clocks.start);
             requests |= cia.advance(clock, edge);
-            cia.sync_bus(edge);
+            cia.cia_b.tick_tod();
             requests | cia.advance(edge, end)
         } else {
             requests | cia.advance(clock, end)
@@ -113,6 +144,9 @@ impl Emulator {
         if self.chipset.vpos == 0 && self.events.take_due(EventType::VSync) {
             self.chipset.intreq |= custom::INT_VERTB;
         }
+        if self.cpu_lead < CYCLES_PER_LINE && self.events.take_due(EventType::Blitter) {
+            self.chipset.intreq |= custom::INT_BLIT;
+        }
         self.sync_readable_regs();
         self.transmit_key();
         self.copper_writes.clear();
@@ -126,9 +160,6 @@ impl Emulator {
         if vertical_blank && self.playfield.bplcon0 & 4 != 0 {
             self.chipset.long_field = !self.chipset.long_field;
         }
-        self.memory.cia.get_mut().cia_b.tick_tod();
-        self.floppy.tick_scanline();
-        self.update_disk_status();
 
         // Floppy DMA: advance the selected drive according to the configured speed.
         if !self.floppy.timed_read() && self.chipset.dmaen(crate::custom::DMA_DISK) {
@@ -153,13 +184,8 @@ impl Emulator {
         if self.memory.timed_cpu_bus() && !self.cpu.is_stopped() {
             return;
         }
-        let level = self.chipset.cpu_level(
-            0,
-            self.memory.cia.get_mut().delayed_interrupts()
-                | self.blitter.delayed_interrupt()
-                | self.floppy.delayed_interrupt(),
-            u64::from(self.chipset.hpos) * 2,
-        );
+        let clock = u64::from(self.chipset.hpos) * 2;
+        let level = self.split_bus().1.cpu_level(0, clock, None);
         self.cpu.set_irq(level);
     }
 
@@ -169,7 +195,14 @@ impl Emulator {
         line: &mut playfield::BitplaneLine,
     ) {
         let mut cycles_used = self.cpu_lead;
+        line.disk_sync = self.floppy.sync_slot();
         self.split_bus().1.advance_dma(line, 0, cycles_used, false);
+        // A blitter stall can consume a whole additional scanline. No CPU
+        // step crosses this HSYNC, so advance_devices cannot clock the drive.
+        if cycles_used >= CYCLES_PER_LINE {
+            self.memory.cia.get_mut().cia_b.tick_tod();
+            self.split_bus().1.clock_disk(crate::events::LINE_CLOCKS);
+        }
         let mut handler = NoOpHleHandler;
         while cycles_used < CYCLES_PER_LINE {
             self.process_gayle_ide_interrupts();
@@ -216,8 +249,11 @@ impl Emulator {
                 bus.finish(nominal)
             };
             let crossed_vertb = interrupts & custom::INT_VERTB != 0
-                && self.chipset.last_field_line()
+                && self.chipset.vpos != 0
                 && self.chipset.intreq & custom::INT_VERTB == 0;
+            let deferred_blit = line.spill.is_some()
+                && interrupts & custom::INT_BLIT != 0
+                && self.chipset.intreq & custom::INT_BLIT == 0;
             self.chipset.intreq |= interrupts;
             cycles_used += elapsed;
             // Update HPOS based on cycles consumed (2 CPU cycles = 1 color clock)
@@ -226,6 +262,12 @@ impl Emulator {
                 self.memory.custom_regs[(custom::VHPOSR / 2) as usize] =
                     self.chipset.read_register(custom::VHPOSR);
                 self.dispatch_guest_writes();
+            }
+            // The CPU may have waited for completion beyond a field edge.
+            // Publish BLIT on the line where the stalled CPU resumes.
+            if deferred_blit && self.chipset.intreq & custom::INT_BLIT != 0 {
+                self.chipset.intreq &= !custom::INT_BLIT;
+                self.events.schedule(EventType::Blitter, 0);
             }
             // The step has crossed the next field's VERTB edge. Publish it
             // when the raster catches up, unless this step acknowledged it.
@@ -438,10 +480,7 @@ impl Emulator {
         self.copper.restart_vertical_blank();
         self.frame_ready = true;
         // Reset sprites for new frame — they re-fetch pos/ctl from DMA
-        for sprite in &mut self.sprites.sprites {
-            sprite.active = false;
-            sprite.armed = false;
-        }
+        self.sprites.vertical_blank();
         self.memory.cia.get_mut().vsync();
         // Reset mouse deltas at frame boundary
         self.mouse_dx = 0;
@@ -454,6 +493,202 @@ mod interrupt_tests {
     use super::*;
     use crate::memory::MemoryConfig;
     use m68k::AddressBus;
+
+    // FS-UAE 3.2.35 DISK_handler, PAL DD. The first 31 cells
+    // of this line leave one bit of $4489 for slot 7 of the next.
+    #[test]
+    fn disk_sync_is_visible_inside_a_transfer_across_hsync() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.mount_boot_floppy(0, alloc::vec![0; 901_120]);
+        e.floppy.selected = 0xe;
+        e.floppy.drives[0].motor = true;
+        e.floppy.drives[0].mfm_track = alloc::vec![0, 0x4489];
+        e.floppy.write_dsksync(0x4489);
+        let mut line = playfield::BitplaneLine::new();
+        let mut bus = e.split_bus().1;
+        let edge = CYCLES_PER_LINE + 14;
+        for (start, end, expected) in [
+            (0, edge - 2, 0),
+            (edge - 2, edge, custom::INT_DSKSYN),
+            (edge, edge + 4, 0),
+        ] {
+            let irq = bus.advance_devices(&mut line, u64::from(start), start..end);
+            assert_eq!(irq & custom::INT_DSKSYN, expected);
+        }
+    }
+
+    // FS-UAE 3.2.35 disk_doupdate_read, wordsync_detected and
+    // DISK_hsync. A match in a DMA read reaches INTREQ before VSYNC.
+    #[test]
+    fn disk_dma_sync_on_the_last_line_precedes_the_field_sample() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.chipset.vpos = 311;
+        e.mount_boot_floppy(0, alloc::vec![0; 901_120]);
+        e.floppy.selected = 0xe;
+        e.floppy.drives[0].motor = true;
+        e.floppy.drives[0].mfm_track = alloc::vec![0x4489, 0];
+        e.floppy.write_dsksync(0x4489);
+        e.floppy.write_dsklen(0x8002, 0x400);
+        e.floppy.write_dsklen(0x8002, 0x400);
+        let mut line = playfield::BitplaneLine::new();
+        e.split_bus()
+            .1
+            .advance_devices(&mut line, 0, 0..CYCLES_PER_LINE);
+        assert_ne!(line.boundary.unwrap().intreq & custom::INT_DSKSYN, 0);
+    }
+
+    // FS-UAE 3.2.35 INTREQ_0. In field 2917 the acknowledge precedes
+    // the AUD3 transfer in slot 19, both inside a single MOVE.W.
+    #[test]
+    fn audio_request_after_intreq_write_survives_retirement() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.dispatch_register_write(custom::DMACON, 0x8208);
+        e.audio.hsync();
+        e.chipset.intreq = custom::INT_AUD3;
+        let mut line = playfield::BitplaneLine::new();
+        let mut bus = CpuBus::new(e.split_bus().1, &mut line, RESET_FETCH_CLOCKS + 34, false);
+        bus.write_word(0xdf_f09c, custom::INT_AUD3);
+        let (_, requests) = bus.finish(6);
+        e.chipset.intreq |= requests;
+        e.dispatch_guest_writes();
+        assert_eq!(e.chipset.intreq & custom::INT_AUD3, custom::INT_AUD3);
+    }
+
+    // FS-UAE 3.2.35 AUDxPER. A byte boundary two slots after
+    // the write reloads the new period before the trailing prefetch.
+    #[test]
+    fn period_reload_uses_the_data_strobe() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        let ch = &mut e.audio.channels[0];
+        ch.phase = crate::audio::AudioPhase::Playing(0);
+        ch.period = 455;
+        ch.period_counter = 3;
+        ch.high_byte = false;
+        let mut line = playfield::BitplaneLine::new();
+        let mut bus = CpuBus::new(e.split_bus().1, &mut line, RESET_FETCH_CLOCKS + 332, false);
+        bus.write_word(0xdf_f0a6, 456);
+        bus.finish(6);
+        assert_eq!(e.audio.channels[0].period_counter, 456);
+    }
+
+    // FS-UAE 3.2.35 op_33e8_13 fetches twice after the write.
+    // send_intena_do enables the already pending AUD2 at the second poll.
+    #[test]
+    fn intena_reaches_the_second_prefetch_after_a_write() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.chipset.intena = custom::INT_MASTER;
+        e.chipset.intreq = custom::INT_AUD2;
+        let mut line = playfield::BitplaneLine::new();
+        let mut bus = CpuBus::new(e.split_bus().1, &mut line, RESET_FETCH_CLOCKS + 80, false);
+        bus.write_word(0xdf_f09a, custom::INT_SETCLR | custom::INT_AUD2);
+        bus.read_word(0x1000);
+        assert_eq!(bus.sampled_ipl(), Some(0));
+        bus.read_word(0x1002);
+        assert_eq!(bus.sampled_ipl(), Some(4));
+    }
+
+    // FS-UAE 3.2.35 CIA_vsync_prehandler and VERTB. A blitter wait
+    // starts one line before the last and ends in the next field.
+    #[test]
+    fn stalled_transfer_rephases_cia_and_sees_vertb_after_wrap() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.chipset.vpos = 310;
+        let mut line = playfield::BitplaneLine::new();
+        let mut bus = e.split_bus().1;
+        let end = 2 * CYCLES_PER_LINE;
+        let t = 8;
+        let irq = bus.advance_devices(&mut line, t, 0..end);
+        assert_eq!(irq & custom::INT_VERTB, 0);
+        let edge = t + u64::from(end);
+        assert_eq!(bus.memory.cia.get_mut().wait(edge), 0);
+        let irq = bus.advance_devices(&mut line, edge, end..end + 2);
+        assert_ne!(irq & custom::INT_VERTB, 0);
+    }
+
+    // FS-UAE 3.2.35 decide_blitter, A500 PAL. A high-priority A->D
+    // copy outlasts the field. INT_BLIT must not appear at VSYNC just
+    // because the CPU read waiting on that copy has already retired.
+    #[test]
+    fn blit_completion_is_not_visible_in_the_preceding_field() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.chipset.vpos = 310;
+        let mut rom = alloc::vec![0; 256 * 1024];
+        // MOVE.L DMACONR,D0 followed by BRA.S to itself.
+        rom[..16].copy_from_slice(&[
+            0, 4, 0, 0, 0, 0xfc, 0, 8, 0x20, 0x39, 0, 0xdf, 0xf0, 2, 0x60, 0xfe,
+        ]);
+        e.load_rom(&rom);
+        e.dispatch_register_write(custom::DMACON, 0x8640);
+        e.dispatch_register_write(custom::BLTCON0, 0x09f0);
+        e.dispatch_register_write(custom::BLTSIZE, 8 << 6);
+        for _ in 0..2 {
+            e.run_scanline();
+            assert_eq!(e.chipset.intreq & custom::INT_BLIT, 0);
+        }
+        assert_eq!(e.chipset.vpos, 0);
+        assert!(e.events.is_pending(EventType::Blitter));
+        for _ in 0..3 {
+            e.run_scanline();
+        }
+        assert_ne!(e.chipset.intreq & custom::INT_BLIT, 0);
+        assert!(!e.events.is_pending(EventType::Blitter));
+    }
+
+    // FS-UAE 3.2.35 DISK_hsync runs on every line, including an entire
+    // line spent waiting for the blitter. At normal DD speed 227 slots
+    // advance the spindle by 31 cells with 1413 ticks left over.
+    #[test]
+    fn full_line_cpu_stall_clocks_the_drive_once_per_hsync() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.insert_floppy(0, alloc::vec![0; 901_120]);
+        e.floppy.drives[0].motor = true;
+        e.cpu_lead = 2 * CYCLES_PER_LINE;
+        for expected in [(31, 1413), (63, 997)] {
+            e.run_scanline();
+            let drive = &e.floppy.drives[0];
+            assert_eq!((drive.mfm_pos, drive.bit_ticks), expected);
+        }
+    }
+
+    // FS-UAE DISK_hsync changes /RDY before an instruction that spans
+    // HSYNC can sample CIA-A PRA in the new line.
+    #[test]
+    fn drive_ready_changes_during_the_crossing_instruction() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.insert_floppy(0, alloc::vec![0; 901_120]);
+        e.floppy.selected = 0xe;
+        e.floppy.drives[0].motor = true;
+        e.floppy.drives[0].dskready_up_time = 1;
+        e.update_disk_status();
+        let mut line = playfield::BitplaneLine::new();
+        let mut bus = e.split_bus().1;
+        bus.advance_devices(&mut line, 0, 0..CYCLES_PER_LINE - 2);
+        assert_ne!(bus.memory.disk_status & 0x20, 0);
+        bus.advance_devices(
+            &mut line,
+            u64::from(CYCLES_PER_LINE - 2),
+            CYCLES_PER_LINE - 2..CYCLES_PER_LINE + 4,
+        );
+        assert_eq!(bus.memory.disk_status & 0x20, 0);
+    }
+
+    // FS-UAE 3.2.35 cia.cpp checkalarm and RethinkICRB. The TOD carry
+    // starts the 15-clock propagation delay at HSYNC, even inside a step.
+    #[test]
+    fn tod_carry_interrupt_is_timed_from_the_line_edge() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        let cia = &mut e.memory.cia.get_mut().cia_b;
+        cia.tod_running = true;
+        cia.tod = [0xff, 0x0f, 0];
+        cia.icr_mask = 4;
+        let mut line = playfield::BitplaneLine::new();
+        let mut bus = e.split_bus().1;
+        let edge = CYCLES_PER_LINE;
+        let before = bus.advance_devices(&mut line, 0, edge - 4..edge + 14);
+        assert_eq!(before & custom::INT_EXTER, 0);
+        let after = bus.advance_devices(&mut line, 18, edge + 14..edge + 15);
+        assert_ne!(after & custom::INT_EXTER, 0);
+    }
 
     // FS-UAE 3.2.35 send_intreq_do calls rethink_cias three colour
     // clocks after the data strobe. An uncleared CIA still drives Paula.

@@ -17,6 +17,8 @@ mod sequences;
 use devices::{FloppyStateV1, MemoryStateV1};
 use m68k::CpuCore;
 use rumiga_core::audio::AudioChannel;
+use rumiga_core::audio::AudioDma;
+use rumiga_core::audio::AudioPhase;
 use rumiga_core::audio::AudioSnapshot;
 use rumiga_core::audio::ChannelMix;
 use rumiga_core::blitter::BlitterSnapshot;
@@ -163,6 +165,12 @@ struct BlitterSnapshotV1 {
     done: bool,
 }
 
+// Only trailing, reset latches may be omitted from v1 sequences.
+// The core validates the Copper mask and delay as an inseparable pair.
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "CopperState")]
 struct CopperStateV1 {
@@ -175,6 +183,10 @@ struct CopperStateV1 {
     state: CopperExecState,
     enabled: bool,
     danger: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    irq_mask: u16,
+    #[serde(default, skip_serializing_if = "is_default")]
+    irq_delay: u8,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -254,6 +266,15 @@ pub(super) struct SpriteStateV1 {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(remote = "AudioPhase")]
+enum AudioPhaseV1 {
+    Idle,
+    Prime,
+    First,
+    Playing(u16),
+}
+
+#[derive(Serialize, Deserialize)]
 #[serde(remote = "AudioChannel")]
 pub(super) struct AudioChannelV1 {
     ptr: u32,
@@ -268,6 +289,8 @@ pub(super) struct AudioChannelV1 {
     high_byte: bool,
     dma_enabled: bool,
     irq_pending: bool,
+    #[serde(default, with = "AudioPhaseV1", skip_serializing_if = "is_default")]
+    phase: AudioPhase,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -275,6 +298,14 @@ pub(super) struct AudioChannelV1 {
 pub(super) struct ChannelMixV1 {
     left_pct: u8,
     right_pct: u8,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "AudioDma")]
+struct AudioDmaV1 {
+    irq_delay: [u8; 4],
+    requests: u8,
+    grants: u8,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -289,6 +320,8 @@ struct AudioSnapshotV1 {
     filter_state_r: f32,
     filter_active: bool,
     filter_initialized: bool,
+    #[serde(default, with = "AudioDmaV1", skip_serializing_if = "is_default")]
+    dma: AudioDma,
 }
 
 #[derive(Serialize, Deserialize)]
