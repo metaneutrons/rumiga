@@ -233,6 +233,10 @@ enum CopperExecStateV1 {
     JumpRead,
     JumpLoad,
     CompareDelay,
+    /// CPU jump while the Copper is waiting. The first slot stays free.
+    WaitJump,
+    /// Discard the old list word without claiming a transfer.
+    WaitLoad,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -255,6 +259,10 @@ struct PlayfieldStateV1 {
     color: [u16; 32],
     #[serde(with = "super::fixed")]
     color_aga: [u32; 256],
+    // The original v1 tuple ends at the palette. Append the latch
+    // only when the guest explicitly enabled the high window bits.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    diwhigh_written: bool,
 }
 
 #[derive(Serialize, Deserialize)]

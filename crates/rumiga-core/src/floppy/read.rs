@@ -54,6 +54,13 @@ fn track_bit(track: &[u16], pos: u32) -> u16 {
 }
 
 impl FloppyController {
+    // FS-UAE drive_insert combines two draws for the angular position.
+    // Keep the result on the circular DD track even when bit 31 is set.
+    pub(super) fn insert_position(&self) -> u32 {
+        let draws = noise(self.vsync_count);
+        (draws[0] | (draws[1] << 16)) % TRACK_BITS
+    }
+
     pub(crate) fn vsync(&mut self) {
         self.vsync_count = self.vsync_count.wrapping_add(1);
     }
@@ -111,7 +118,10 @@ impl FloppyController {
                 } else if pos as usize == GAP_SPLICE {
                     // A small variation of the gap length once per revolution.
                     let random = noise(self.vsync_count.wrapping_add(u32::from(vpos)));
-                    pos += 1 + (random[0] >> 4) % 3;
+                    // FS-UAE inputdevice_vsync consumes the first draw
+                    // for inputdelay before line zero reaches DISK_hsync.
+                    let draw = usize::from(vpos == 0 && self.vsync_count != 0);
+                    pos += 1 + (random[draw] >> 4) % 3;
                 }
             }
             self.drives[drive].mfm_pos = pos;
@@ -351,6 +361,39 @@ mod tests {
         assert_eq!(disk.take_interrupts(), custom::INT_DSKSYN);
         assert_eq!(disk.fifo_len, 2);
         assert_eq!(&disk.fifo[..2], &[0xaaaa, 0xabcd]);
+    }
+
+    // FS-UAE 3.2.35 disk_doupdate_read, PAL DD. At the first
+    // HSYNC after VSYNC the splice skips two bits, not one.
+    #[test]
+    fn first_scanline_splice_follows_the_vsync_draw() {
+        let mut disk = spinning();
+        disk.vsync_count = 781;
+        disk.drives[0].mfm_pos = 1856;
+        disk.drives[0].bit_ticks = 330;
+        disk.rotate(LINE_CLOCKS, 0, true, false);
+        assert_eq!(disk.drives[0].mfm_pos, 1889);
+    }
+
+    // FS-UAE drive_insert on a stopped DD drive. The new medium
+    // starts at its own angular position, retaining the drive phase.
+    #[test]
+    fn runtime_media_change_keeps_the_drive_clock() {
+        for (vsync, ticks, pos) in [
+            (1364, 1179, 64709),
+            (2192, 1492, 75744),
+            (5260, 1547, 32439),
+        ] {
+            let mut disk = spinning();
+            disk.drives[0].motor = false;
+            disk.vsync_count = vsync;
+            disk.drives[0].bit_ticks = ticks;
+            let image = disk.eject_disk(0).unwrap();
+            disk.insert_disk(0, image);
+            let d = &disk.drives[0];
+            assert_eq!((d.mfm_pos, d.bit_ticks), (pos, ticks));
+            assert!(d.disk_changed);
+        }
     }
 
     #[test]

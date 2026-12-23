@@ -436,7 +436,7 @@ python3 -B scripts/fsuae/compare.py --game stardust --extended --check
 
 Both checks pass with zero final drift. They cover execution from
 cold reset with disk 1 and no input. Pixel and audio output equality
-and gameplay remain unverified.
+remain unverified. The level replay below tests gameplay separately.
 
 | Run | Matching dispatches | Matching field lengths | First disk checkpoint |
 | --- | ---: | ---: | ---: |
@@ -936,6 +936,71 @@ checks reloads one slot before, at and one slot after the boundary.
 A diagnostic restart from field 1,180 also reproduced the corrected
 counter, sample pointer `$07A2B4` and remaining length of 57 words
 at `$070654` on line 184.
+
+### Super Stardust first playable level
+
+Use FS-UAE 3.2.35 CPUEMU_21 and the same stock A1200 PAL profile.
+Rebuild the private probe after updating `probe.inc`. The [level replay](../scripts/fsuae/stardust-level.input)
+needs PSG disks 1, 6 and 2. Provide `disk6.adf` and `disk2.adf` beside
+disk 1 or set `RUMIGA_SUPER_STARDUST_DISK6_ADF` and
+`RUMIGA_SUPER_STARDUST_DISK2_ADF`. Both hosts check all three SHA-256
+digests in [record.py](../scripts/fsuae/record.py). Allow 62 GiB for
+the two uncompressed traces.
+
+```sh
+python3 -B scripts/fsuae/record.py --game stardust --level
+python3 -B scripts/fsuae/compare.py --game stardust --level --check
+```
+
+The 8,100-field cold start matched FS-UAE at all 283,978,316
+dispatches and all field boundaries with zero final drift. This
+includes opcode words, PC, SR, address and data registers, VPOS,
+interrupt registers, DMA control, Copper pointers and relative
+clocks at dispatch. The raw cached blitter bits also matched.
+A local streaming verifier checked the two binary traces with the
+same field and dispatch criteria as [compare.py](../scripts/fsuae/compare.py).
+
+Before the [68020 division fix](https://github.com/metaneutrons/m68k-rs/commit/1e91550a84bc58c73012744163e71a9606d77e25),
+the previous CPU pin `58948fa` first differed at dispatch 78,559,195 in
+field 2,436, line 128, after `DIVU.W` at `$05F798`. The 68020 leaves N and Z
+undefined on unsigned word division overflow. FS-UAE sets N and clears
+Z, yielding SR `$200A` instead of `$2002`. The comparison checks the full SR.
+
+The first divergence with input was dispatch 5,431,088 in field 501,
+line 259. After `OR.B D0,$BFE001` at `$0786D2`, Rumiga reached `$0786D8`
+in four base clocks. FS-UAE took 31. The 020 fetches the absolute
+address and IRC before the read and waits for both CIA strobes.
+[Operand regressions](../crates/rumiga-core/src/emulator/scanline/a1200/operands.rs)
+use synthetic ROMs at both reset alignments, including the decimal
+predecrement and long postincrement operations on the firing path.
+
+The hosts eject DF0 after fields 1,300, 2,130 and 5,200 and insert
+disks 6, 1 and 2 after fields 1,364, 2,192 and 5,260 respectively.
+The stopped drive retains its fractional bit clock. FS-UAE `drive_insert`
+gave starting positions 64,709, 75,744 and 32,439 on the DD track.
+The [drive tests](../crates/rumiga-core/src/floppy/read.rs) also check
+the first splice after `inputdevice_vsync` consumes a random draw.
+
+In field 6,168, eight low-resolution AGA planes in FMODE 3 use eight
+slots per 32-slot group. Each fetch reads four words. The remaining
+24 slots are available to other bus clients. The [fetch tests](../crates/rumiga-core/src/playfield/dma.rs)
+check the plane order, vacant slots and pointer advances. In field
+6,206, line 300, the Copper requested level 3 at base clock 881,860,972.
+The CPU sampled the new level at 881,860,978. The [DMA tests](../crates/rumiga-core/src/emulator/dma.rs)
+exercise both halves of the final clock and the separate blitter delay.
+
+After the fire press at the end of field 7,950, dispatch 279,902,484
+reads CIA-A port A bit 7 at `$0435F6`. In field 7,951 the branch at
+`$0435FE` falls through to `$043600`, then `$043608` and `$043C32`.
+After release at the end of field 7,970 the same branch skips
+`$043600` in field 7,973 (test at dispatch 280,482,512). This checks
+a response to live input in the first level. Later play, rendered
+pixels and audio samples are outside this comparison.
+
+A separate diagnostic run sampled the full 2 MiB of Chip RAM at
+50-field intervals from field 7,450 through 8,100. All 14 Rumiga
+samples matched the FS-UAE memory dumps byte for byte. The standard
+replay compares CPU and chipset traces without dumping memory.
 
 ## Local A500 capture
 

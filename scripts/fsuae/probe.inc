@@ -2,6 +2,7 @@
 // Included only in the private FS-UAE 3.2.35 reference build.
 // Sample live registers without invoking MakeSR or performing guest reads.
 #include <stdint.h>
+#include "disk.h"
 static uint32_t dispatches;
 static bool complete;
 
@@ -81,7 +82,15 @@ extern "C" int rumiga_sample(uint32_t frame)
         row[13+i] = regs.regs[i];
     if (fwrite(row, sizeof(row), 1, out) != 1 || (frame && fflush(out)))
         abort();
-    if (frame) rumiga_input(frame);
+    if (frame) {
+        char key[40];
+        snprintf(key, sizeof key, "RUMIGA_DF0_AT_%u", frame);
+        if (const char *image = getenv(key)) {
+            if (*image) disk_insert_force(0, image, false);
+            else disk_eject(0);
+        }
+        rumiga_input(frame);
+    }
     return complete;
 }
 

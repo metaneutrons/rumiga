@@ -134,6 +134,13 @@ fn main() -> io::Result<()> {
     let mut dispatches = 0;
     for frame in 1..=fields {
         trace_frame(&mut machine, frame, &mut dispatches, &mut out)?;
+        if let Some(image) = std::env::var_os(format!("RUMIGA_DF0_AT_{frame}")) {
+            if image.is_empty() {
+                drop(machine.eject_floppy(0));
+            } else {
+                machine.insert_floppy(0, std::fs::read(image)?);
+            }
+        }
     }
     out.flush()
 }

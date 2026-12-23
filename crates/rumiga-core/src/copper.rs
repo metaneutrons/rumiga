@@ -31,6 +31,10 @@ pub enum CopperExecState {
     JumpLoad,
     /// Free slot between a WAIT or SKIP fetch and the first comparison.
     CompareDelay,
+    /// CPU jump while the Copper is waiting. The first slot stays free.
+    WaitJump,
+    /// Discard the old list word without claiming a transfer.
+    WaitLoad,
 }
 
 /// Action produced by the Copper on a given cycle.
@@ -177,7 +181,11 @@ impl CopperState {
                 self.state = CopperExecState::JumpLoad;
                 None
             }
-            CopperExecState::JumpLoad => {
+            CopperExecState::WaitJump => {
+                self.state = CopperExecState::WaitLoad;
+                None
+            }
+            CopperExecState::JumpLoad | CopperExecState::WaitLoad => {
                 if self.ir1 & 0x1fe == crate::custom::COPJMP1 {
                     self.strobe_cop1();
                 } else {
@@ -255,7 +263,11 @@ impl CopperState {
             && hpos < crate::chipset::HPOS_MAX
             && !matches!(
                 self.state,
-                CopperExecState::Idle | CopperExecState::Execute | CopperExecState::CompareDelay
+                CopperExecState::Idle
+                    | CopperExecState::Execute
+                    | CopperExecState::CompareDelay
+                    | CopperExecState::WaitJump
+                    | CopperExecState::WaitLoad
             )
     }
 

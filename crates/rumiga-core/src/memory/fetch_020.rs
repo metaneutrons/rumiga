@@ -153,8 +153,15 @@ impl Pipeline<'_, '_> {
         Some(clock.fetch(read.cost(self.bus, *clock, ticks)))
     }
 
-    fn brief_index(&mut self, clock: &mut CpuClock) -> Option<u32> {
-        if self.source()?.get(2)? & 1 != 0 {
+    fn short_index(&self) -> Option<bool> {
+        // x_get_disp_ea_ce020 also consumes just one extension for
+        // full-format, null base displacement without indirection.
+        let source = self.source()?;
+        Some(source.get(2)? & 1 == 0 || source.get(3)? & 0x3f == 0x10)
+    }
+
+    fn single_word_index(&mut self, clock: &mut CpuClock) -> Option<u32> {
+        if !self.short_index()? {
             return None;
         }
         let ea = clock.internal(4);
@@ -199,6 +206,7 @@ pub(super) enum AfterTransfer {
         format_addr: u32,
     },
     BitSet,
+    DecimalDestination(Fetch),
     ReadModifyWrite {
         internal: u32,
         reads: [Fetch; 3],
@@ -231,6 +239,18 @@ impl AfterTransfer {
         overlap: u32,
     ) -> (u32, Self) {
         let delay = match self {
+            // ABCD and SBCD read both bytes before the IRC refill
+            // and eleven internal clocks (op_c108_21, op_8108_21).
+            Self::DecimalDestination(irc) => {
+                return (
+                    ticks,
+                    Self::MoveToMemory {
+                        irc,
+                        displacement: None,
+                        internal: 11,
+                    },
+                );
+            }
             Self::ReadModifyWrite { internal, reads } => {
                 let mut elapsed = 0;
                 for read in reads {
@@ -269,6 +289,7 @@ impl AfterTransfer {
         match self {
             Self::RteProbe
             | Self::RteFrame { .. }
+            | Self::DecimalDestination(_)
             | Self::BitSet
             | Self::Branch { .. }
             | Self::ReadModifyWrite { .. }
@@ -307,7 +328,7 @@ pub(super) fn refill_shift(pc: u32, bytes: &[u8]) -> Option<bool> {
 }
 
 impl AmigaMemory {
-    fn program_bytes(&self, pc: u32) -> Option<&[u8]> {
+    pub(super) fn program_bytes(&self, pc: u32) -> Option<&[u8]> {
         if self.stock_020() && !self.overlay && pc < super::CHIP_WINDOW_END {
             self.chip_ram.get(pc as usize..)
         } else {
@@ -420,8 +441,8 @@ impl AmigaMemory {
     fn jump_head(&self, cpu: &CpuCore, clock: &mut CpuClock) -> Option<u32> {
         let (limit, ticks) = match cpu.ir {
             0x4ed0..=0x4ed7 => (6, INTERNAL),
-            0x4ee8..=0x4eef => (8, INTERNAL),
-            0x4ef9 => (6, 2 * INTERNAL),
+            0x4ee8..=0x4eef | 0x4efa => (8, INTERNAL),
+            0x4ef8 | 0x4ef9 => (6, 2 * INTERNAL),
             0x4ef0..=0x4ef7 | 0x4efb if self.program_bytes(cpu.ppc)?.get(2)? & 1 == 0 => {
                 (0, INTERNAL)
             }

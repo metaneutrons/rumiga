@@ -84,6 +84,8 @@ pub struct PlayfieldState {
     pub diw_active: bool,
     /// Display window high bits (ECS).
     pub diwhigh: u16,
+    /// Explicit high bits, including zero, until a low window register is written.
+    pub diwhigh_written: bool,
     /// Bitplane control register 3 (AGA bank select / LOCT).
     pub bplcon3: u16,
     /// Bitplane control register 4 (AGA sprite bank / playfield XOR).
@@ -117,6 +119,7 @@ impl PlayfieldState {
             diwstop: 0,
             diw_active: false,
             diwhigh: 0,
+            diwhigh_written: false,
             bplpt: [0; MAX_PLANES],
             bpldat: [0; MAX_PLANES],
             color: [0; 32],
@@ -150,7 +153,7 @@ impl PlayfieldState {
         let mut hstop = self.diwstop & 0xFF;
         let mut vstop = self.diwstop >> 8;
 
-        if self.diwhigh != 0 {
+        if self.diwhigh_written {
             // Vertical start high bits: bits 0-2 (ECS/AGA)
             vstart |= (self.diwhigh & 0x7) << 8;
             // Horizontal start high bit: bit 5
@@ -394,6 +397,21 @@ impl PlayfieldState {
     fn fetch_groups(start: u16, stop: u16) -> u16 {
         // DDFSTOP arms one last whole eight-clock fetch unit.
         (stop - start).div_ceil(8) + 1
+    }
+}
+
+impl PlayfieldState {
+    // FS-UAE calcdiw and DIWSTRT/DIWSTOP clear the DIWHIGH latch
+    // even if the low word itself does not change.
+    pub(crate) fn write_window(&mut self, offset: u16, value: u16) {
+        use crate::custom::{DIWHIGH, DIWSTOP, DIWSTRT};
+        match offset {
+            DIWSTRT => self.diwstrt = value,
+            DIWSTOP => self.diwstop = value,
+            DIWHIGH => self.diwhigh = value,
+            _ => return,
+        }
+        self.diwhigh_written = offset == DIWHIGH;
     }
 }
 
@@ -736,11 +754,26 @@ mod tests {
     }
 
     #[test]
+    fn explicit_zero_high_bits_disable_legacy_window_extension() {
+        use crate::custom::{DIWHIGH, DIWSTOP, DIWSTRT};
+        let mut pf = PlayfieldState::new();
+        pf.write_window(DIWSTRT, 0x0181);
+        pf.write_window(DIWSTOP, 0x0281);
+        assert_eq!(pf.display_window().3, 258);
+        for (reg, val) in [(DIWSTRT, 0x0181), (DIWSTOP, 0x0281)] {
+            pf.write_window(DIWHIGH, 0);
+            assert_eq!(pf.display_window().3, 2);
+            pf.write_window(reg, val);
+            assert_eq!(pf.display_window().3, 258);
+        }
+    }
+
+    #[test]
     fn diwhigh_decoding() {
         let mut pf = PlayfieldState::new();
         pf.diwstrt = 0x2C81;
         pf.diwstop = 0x2CC1;
-        pf.diwhigh = 0x2020; // hstart bit 8 = 1, hstop bit 8 = 1
+        pf.write_window(crate::custom::DIWHIGH, 0x2020); // hstart bit 8 = 1, hstop bit 8 = 1
         let (hstart, hstop, vstart, vstop) = pf.display_window();
         assert_eq!(hstart, 0x181); // 0x81 | 0x100
         assert_eq!(hstop, 0x1C1); // 0xC1 | 0x100

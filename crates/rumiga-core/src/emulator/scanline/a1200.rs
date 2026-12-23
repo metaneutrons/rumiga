@@ -12,6 +12,7 @@ mod arithmetic;
 mod branches;
 mod bus;
 mod interrupts;
+mod operands;
 mod peripherals;
 mod prefetch;
 mod transfers;

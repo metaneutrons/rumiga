@@ -1,20 +1,36 @@
 # Rumiga
 
-Rumiga is an experimental Amiga emulator written in Rust. Its first target is
-a **PAL Amiga 500 with a Motorola 68000, the Original Chip Set (OCS) and
-512 KiB of chip RAM**. The baseline has no expansion RAM. An extra 512 KiB of
-slow RAM is a separate test configuration.
+Rumiga is an experimental Amiga emulator written in Rust. Its two PAL test
+machines are an **Amiga 500** with a 68000, OCS and 512 KiB of chip RAM
+and an **Amiga 1200** with a 68020, AGA and 2 MiB of chip RAM. Neither
+machine has expansion RAM. An A500 with 512 KiB of additional slow RAM
+is a separate configuration.
 
-The goal is to reproduce the same observable hardware behavior as a matching
-WinUAE or FS-UAE configuration. The [private FS-UAE comparison](evidence/README.md#a500-differential-run-with-fs-uae)
-checks all 13,482,178 instruction starts in a 1,200-field Kickstart 1.3
-boot with one empty drive. It compares timing, CPU registers, interrupts,
-DMA control and Copper pointers against FS-UAE 3.2.35.
-The CPU runs on a scanline budget. [Timing tests](crates/rumiga-core/tests/cia_timing.rs)
-cover CIA waits, the keyboard startup handshake, timer interrupts, STOP,
-chip RAM refresh, beam reads and contention between OCS bitplane DMA,
-the CPU, Copper and blitter. Mid-line register changes and transfers
-spanning scanlines still limit cycle accuracy.
+## Game tests against FS-UAE
+
+Both games reach the first playable level from a cold start. Rumiga and
+FS-UAE 3.2.35 follow the same instruction sequence and finish every field
+at the same relative clock in these recorded runs.
+
+| Game and test configuration | Input in the first level | PAL fields | Matching instruction starts |
+| --- | --- | ---: | ---: |
+| [Turrican II](evidence/README.md#turrican-ii-first-playable-level) · A500, Kickstart 1.3 | Move right and fire | 4,250 | 53,684,693 |
+| [Super Stardust](evidence/README.md#super-stardust-first-playable-level) · A1200, Kickstart 3.1 | Press and release fire | 8,100 | 283,978,316 |
+
+The [Turrican II replay](scripts/fsuae/turrican2-level.input) keeps disk 1
+in DF0. The [Super Stardust replay](scripts/fsuae/stardust-level.input)
+uses disks 1 → 6 → 1 → 2. In field 7,951 both CPUs enter the firing
+routine. After release both skip it in field 7,973.
+
+The comparison checks the PC, opcode, CPU registers, timing, interrupts,
+DMA control and Copper pointers. Separate checks found identical chip RAM
+at 15 points in Turrican II and 14 in Super Stardust. These results cover
+the recorded inputs through the first level's opening seconds. Later levels,
+pixel equality and audio output remain unverified.
+
+To repeat the runs, see the [private media and reference setup](evidence/README.md#private-pal-game-boots-with-fs-uae).
+The repository includes the input recordings and expected hashes. Supply
+your own ROMs and disk images.
 
 ## Run a first experiment
 
@@ -52,6 +68,10 @@ They need no Kickstart image, Node.js installation or embedded SDK.
 - [CPU comparisons](crates/rumiga-core/tests/cpu_differential.rs) run selected
   instruction sequences on `m68k` and the independent `m68000` interpreter.
   They compare registers, condition codes and memory after each instruction.
+- [Bus timing tests](crates/rumiga-core/tests/cia_timing.rs) cover CIA waits,
+  interrupts, STOP, refresh and contention between DMA and the CPU.
+- [A1200 tests](crates/rumiga-core/src/emulator/scanline/a1200/) check
+  68020 instruction timing with synthetic ROMs at both reset alignments.
 - [OCS regressions](crates/rumiga-core/tests/ocs_regressions.rs) cover Copper
   writes, sprite DMA, Paula volume and the preservation of guest memory
   during vertical blanking.
@@ -59,6 +79,11 @@ They need no Kickstart image, Node.js installation or embedded SDK.
   ROM to set up a bitplane and inspect the resulting pixels.
 
 ## Run with Kickstart 1.3
+
+The [empty-drive comparison](evidence/README.md#a500-differential-run-with-fs-uae)
+matches 13,482,178 instruction starts over 1,200 fields. A separate
+[Workbench 1.3D replay](evidence/README.md#opening-the-workbench-disk)
+moves the pointer, double-clicks the disk icon and opens its window.
 
 Supply your own 256 KiB A500 ROM. Set `RUMIGA_A500_KICK13_ROM` to its absolute
 path or place it at `assets/kick.a500.34.005.rom`. This command selects only

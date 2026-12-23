@@ -61,20 +61,15 @@ impl CustomBus<'_> {
         sync
     }
 
-    // FS-UAE 3.2.35 hsync_handler_post schedules CIAA_tod_inc within
-    // the first CPU clock of the sync-end line. A transfer may cross
-    // that edge before the instruction retires and vpos advances.
-    pub(crate) fn advance_devices(
+    fn advance_line_dma(
         &mut self,
         line: &mut playfield::BitplaneLine,
-        clock: u64,
-        clocks: core::ops::Range<u32>,
-        phases: [u32; 2],
+        clocks: &core::ops::Range<u32>,
     ) -> u16 {
         let mut sync = self.disk_sync_until(line, clocks.end.min(CYCLES_PER_LINE), 0);
         // A CPU instruction can cross HSYNC and consume a disk slot
         // before the scanline runner catches up. Grant the FIFO once.
-        let mut requests = if clocks.start < CYCLES_PER_LINE && clocks.end >= CYCLES_PER_LINE {
+        let requests = if clocks.start < CYCLES_PER_LINE && clocks.end >= CYCLES_PER_LINE {
             let mut previous = self.advance_dma(line, clocks.start, CYCLES_PER_LINE, true);
             // FS-UAE DISK_hsync precedes the field callback. DMA can
             // shift the final bit of DSKSYNC on the last line.
@@ -99,7 +94,29 @@ impl CustomBus<'_> {
         if clocks.end > CYCLES_PER_LINE {
             sync |= self.disk_sync_until(line, clocks.end, crate::events::LINE_CLOCKS);
         }
-        requests |= sync | self.floppy.take_interrupts();
+        // dmal_func drains the disk FIFO on the grant edge. A 68020
+        // instruction can retire on that edge, before the next DMA step.
+        // disk_slot excludes words already drained in this scanline.
+        if self.chipset.aga && self.floppy.has_grants() && clocks.end.is_multiple_of(2) {
+            let slot = u16::try_from((clocks.end % CYCLES_PER_LINE) / 2).expect("horizontal slot");
+            if self.floppy.disk_slot(slot) {
+                self.floppy.drain_word(self.memory.chip_ram_mut());
+            }
+        }
+        requests | sync | self.floppy.take_interrupts()
+    }
+
+    // FS-UAE 3.2.35 hsync_handler_post schedules CIAA_tod_inc within
+    // the first CPU clock of the sync-end line. A transfer may cross
+    // that edge before the instruction retires and vpos advances.
+    pub(crate) fn advance_devices(
+        &mut self,
+        line: &mut playfield::BitplaneLine,
+        clock: u64,
+        clocks: core::ops::Range<u32>,
+        phases: [u32; 2],
+    ) -> u16 {
+        let mut requests = self.advance_line_dma(line, &clocks);
         let edge = self.chipset.vertb_clock();
         if clocks.start < edge && edge <= clocks.end {
             requests |= custom::INT_VERTB;
@@ -128,10 +145,21 @@ impl CustomBus<'_> {
             let edge = (clock + u64::from(CYCLES_PER_LINE - clocks.start)) * 2;
             requests |= cia.advance_ticks(start, edge);
             cia.cia_b.tick_tod();
-            requests | cia.advance_ticks(edge, end)
+            requests |= cia.advance_ticks(edge, end);
         } else {
-            requests | cia.advance_ticks(start, end)
+            requests |= cia.advance_ticks(start, end);
         }
+        // FS-UAE send_intreq_do rechecks the held CIA lines when
+        // the INTREQ clear reaches Paula's internal interrupt latch.
+        if self.chipset.aga && requests & (custom::INT_PORTS | custom::INT_EXTER) != 0 {
+            for (until, _, changed) in self.chipset.ipl_writes {
+                if end < until {
+                    requests &=
+                        !(changed & !self.chipset.intreq & (custom::INT_PORTS | custom::INT_EXTER));
+                }
+            }
+        }
+        requests
     }
 }
 
@@ -195,7 +223,8 @@ impl Emulator {
             return;
         }
         let clock = u64::from(self.chipset.hpos) * 2;
-        let level = self.split_bus().1.cpu_level(0, clock, None);
+        let phase = self.cpu_clock.phase;
+        let level = self.split_bus().1.cpu_level(0, clock, phase, None);
         self.cpu.set_irq(level);
     }
 
@@ -371,7 +400,7 @@ impl Emulator {
     fn render_line(&mut self, vpos: u16, line: &mut playfield::BitplaneLine) {
         // Preserve the untimed path for non-OCS modes only.
         if line.planes == 0
-            && !self.playfield.ocs_fetch_mode()
+            && !self.playfield.timed_fetch_mode(self.chipset.aga)
             && self.playfield.dma_line(&self.chipset)
         {
             line.fetch_untimed(&mut self.playfield, self.memory.chip_ram());

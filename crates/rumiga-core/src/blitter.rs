@@ -91,7 +91,7 @@ crate::state::device_state! {
 
 impl BlitterSnapshot {
     pub(crate) fn valid_state(&self) -> bool {
-        self.irq_delay <= IRQ_DELAY
+        self.irq_delay <= IRQ_DELAY + 1
             && self.word_clocks <= 12
             && self.hblitsize <= 2048
             && self.vblitsize <= 32768
@@ -286,7 +286,7 @@ impl BlitterState {
         let b = self.bltcon0 & USE_B != 0;
         let c = self.bltcon0 & USE_C != 0;
         let d = self.bltcon0 & USE_D != 0;
-        2 * (2 + u8::from(b) + u8::from(d && (c || self.bltcon1 & 0x18 != 0)))
+        2 * (2 + u8::from(b) + u8::from(d && c || self.fill_idle()))
     }
 
     pub(crate) fn arm_dma(&mut self) {
@@ -325,11 +325,17 @@ impl BlitterState {
         }
     }
 
+    // FS-UAE blit_cycle_diagram_fill. Only a D transfer without C
+    // needs the extra fill phase, including in the final drain.
+    fn fill_idle(&self) -> bool {
+        self.bltcon1 & 0x18 != 0 && !self.line_mode() && self.bltcon0 & (USE_C | USE_D) == USE_D
+    }
+
     // Idle phases in the main cycle diagram need a free DMA slot,
-    // but do not prevent a CPU transfer. The final idle phase runs
-    // even on a reserved slot (FS-UAE decide_blitter).
+    // but do not prevent a CPU transfer. Only a non-fill drain
+    // can retire its idle phase on a reserved slot (decide_blitter).
     pub(crate) fn needs_free_slot(&self) -> bool {
-        self.busy || self.wants_bus()
+        self.busy || self.wants_bus() || self.pending_d.is_some() && self.fill_idle()
     }
 
     pub(crate) fn defer_slot(&mut self) {
@@ -366,7 +372,13 @@ impl BlitterState {
 
     /// Advance the active transfer. An interrupt already in flight is
     /// independent of the current DMA enable bits.
-    pub(crate) fn advance(&mut self, ram: &mut [u8], enabled: bool, mut clocks: u32) -> u16 {
+    pub(crate) fn advance(
+        &mut self,
+        ram: &mut [u8],
+        enabled: bool,
+        aga: bool,
+        mut clocks: u32,
+    ) -> u16 {
         let mut requests = self.advance_irq(clocks);
         if !enabled {
             return requests;
@@ -380,7 +392,11 @@ impl BlitterState {
                 if self.pending_d.is_some() {
                     self.word_clocks = 4;
                 }
-                self.irq_delay = IRQ_DELAY;
+                // FS-UAE 3.2.35 blitter_interrupt runs on a CCK edge.
+                // The stock AGA raster samples the end of the last DMA
+                // slot one base clock earlier. Account for the edge before
+                // consuming any clocks left over from this transfer.
+                self.irq_delay = IRQ_DELAY + u8::from(aga);
                 requests |= self.advance_irq(clocks);
                 break;
             }
@@ -773,6 +789,27 @@ mod tests {
         // Where A=1, take B; where A=0, take C
         let expected = (a & b) | (!a & c);
         assert_eq!(apply_minterm(a, b, c, 0xCA), expected);
+    }
+
+    // FS-UAE 3.2.35 decide_blitter and blit_cycle_diagram_fill.
+    #[test]
+    fn final_fill_idle_needs_a_free_slot_only_without_c() {
+        for (channels, fill, blocked) in [
+            (USE_D, 0, false),
+            (USE_D, 0x08, true),
+            (USE_D, 0x10, true),
+            (USE_C | USE_D, 0x10, false),
+        ] {
+            let mut blit = BlitterState::new();
+            blit.bltcon0 = channels;
+            blit.bltcon1 = fill;
+            blit.start_legacy_size_blit(0x41);
+            blit.advance(&mut [0; 8], true, false, u32::from(blit.word_cost()));
+            assert!(!blit.busy);
+            assert!(blit.pending_d.is_some());
+            assert!(!blit.wants_bus());
+            assert_eq!(blit.needs_free_slot(), blocked);
+        }
     }
 
     #[test]

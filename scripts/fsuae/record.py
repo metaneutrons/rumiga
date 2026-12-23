@@ -26,6 +26,7 @@ class Replay:
     trace_sha256: str
     checkpoint: tuple[int, ...] | None = None
     flag: str = "--interactive"
+    swaps: tuple[tuple[int, int], ...] = ()  # field and DF0 disk number, zero ejects
 
 
 WORKBENCH_REPLAY = Replay(HERE / "workbench13.input", 4000,
@@ -39,6 +40,15 @@ TURRICAN_LEVEL = Replay(HERE / "turrican2-level.input", 4250,
 STARDUST_EXTENDED = Replay(None, 2400,
                            "7b1c33c8cc56cd1fba8e1ad92273552ce7675b3438e8673db873e9021c409319",
                            flag="--extended")
+STARDUST_LEVEL = Replay(HERE / "stardust-level.input", 8100,
+                        "ab0b955297415e598504c5abb471c8a51174d4af16d35f1fa66f76d57838d668",
+                        (0x435F6, 0x435FE, 0x43600, 0x43608, 0x43C32), flag="--level",
+                        swaps=((1300, 0), (1364, 6), (2130, 0),
+                               (2192, 1), (5200, 0), (5260, 2)))
+STARDUST_DISKS = {
+    2: "2e4f1fbca9dd194882870e8cea88be4bb5c4d3ad7d38218acf9ad24287b010c2",
+    6: "326de9523dead5065bddfbaee51181582444c9ce6c6cbd6d2c5d4d08eba8da37",
+}
 
 
 @dataclass(frozen=True)
@@ -81,8 +91,29 @@ def field_count(replay):
     return replay.fields if replay else FRAMES
 
 
-def trace_env(replay):
-    env = os.environ.copy()
+def swap_images(replay, disk, run):
+    if not replay or not replay.swaps:
+        return {}
+    images = {0: "", 1: "boot.adf" if run else str(disk)}
+    for number, expected in STARDUST_DISKS.items():
+        key = f"RUMIGA_SUPER_STARDUST_DISK{number}_ADF"
+        name = f"disk{number}.adf"
+        source = Path(os.environ.get(key, disk.with_name(name))).resolve()
+        if (not source.is_file() or source.stat().st_size != ADF_SIZE
+                or digest(source) != expected):
+            raise ValueError(f"Set {key} to private Super Stardust disk {number} "
+                             f"with SHA-256 {expected}")
+        if run:
+            (run / name).write_bytes(source.read_bytes())
+            images[number] = name
+        else:
+            images[number] = str(source)
+    return {f"RUMIGA_DF0_AT_{field}": images[number] for field, number in replay.swaps}
+
+
+def trace_env(replay, disk=None, run=None):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RUMIGA_DF0_AT_")}
+    env.update(swap_images(replay, disk, run))
     env.pop("RUMIGA_MOUSE_INPUT", None)
     if replay and replay.path:
         env["RUMIGA_MOUSE_INPUT"] = str(replay.path)
@@ -102,7 +133,7 @@ def profile(parser):
     inputs.add_argument("--extended", action="store_true",
                         help="run Super Stardust for 2,400 fields without input")
     inputs.add_argument("--level", action="store_true",
-                        help="start Turrican II, move right and fire in the first level")
+                        help="replay the first level of Turrican II or Super Stardust")
     inputs.add_argument("--interactive", action="store_true",
                         help="double-click the Workbench disk icon or leave the Turrican II intro")
     parser.add_argument("--game", choices=GAMES, help="cold boot the pinned first disk in DF0")
@@ -112,8 +143,8 @@ def profile(parser):
     args.replay = None
     if args.extended and args.game != "stardust":
         parser.error("--extended requires --game stardust")
-    if args.level and args.game != "turrican2":
-        parser.error("--level requires --game turrican2")
+    if args.level and not args.game:
+        parser.error("--level requires --game")
     if args.game:
         if args.workbench:
             parser.error("--game cannot be used with Workbench")
@@ -129,7 +160,7 @@ def profile(parser):
             args.replay = STARDUST_EXTENDED
             return args, destination / "extended"
         if args.level:
-            args.replay = TURRICAN_LEVEL
+            args.replay = STARDUST_LEVEL if args.game == "stardust" else TURRICAN_LEVEL
             return args, destination / "level"
         if args.interactive:
             if args.game != "turrican2":
@@ -231,7 +262,8 @@ def record(output, machine, disk, replay=None):
             identity = digest(run / drive)
         config = write_config(run, drive, machine)
         trace = run / "reference.bin"
-        env = dict(trace_env(replay), HOME=directory, RUMIGA_TRACE=str(trace))
+        env = trace_env(replay, disk, run)
+        env.update(HOME=directory, RUMIGA_TRACE=str(trace))
         subprocess.run([executable, config], cwd=run, env=env, check=True, timeout=120)
         check_settings(run, output, drive, machine)
         check_trace(trace, fields)

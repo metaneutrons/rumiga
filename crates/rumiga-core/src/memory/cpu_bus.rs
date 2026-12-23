@@ -158,11 +158,11 @@ impl<'a> CpuBus<'a> {
         }
         self.advance_to(self.access);
         let line_clock = self.line_clock(self.access);
-        self.ipl = Some(self.devices.cpu_level(
-            self.requests,
-            line_clock,
-            self.line.spill.as_deref(),
-        ));
+        self.ipl =
+            Some(
+                self.devices
+                    .cpu_level(self.requests, line_clock, 0, self.line.spill.as_deref()),
+            );
     }
 
     fn transfer(&mut self, addr: u32, write: bool) {
@@ -335,7 +335,21 @@ impl<'a> CpuBus<'a> {
         {
             let strobe = self.start * 2 + u64::from(clock.phase + ticks - COLOUR / 2);
             match offset {
+                custom::COPJMP1 | custom::COPJMP2
+                    if self.devices.copper.enabled
+                        && self.devices.copper.state == crate::copper::CopperExecState::Execute =>
+                {
+                    // A CPU strobe during WAIT starts at the current
+                    // even slot, or at the next even slot for an odd write.
+                    self.devices.memory.reg_write_log.pop();
+                    self.devices.dispatch_register_write(offset, value);
+                }
                 custom::INTENA | custom::INTREQ => {
+                    if offset == custom::INTREQ && value & custom::INT_SETCLR == 0 {
+                        // Acknowledge requests that arrived before the strobe.
+                        self.devices.chipset.intreq |= self.requests;
+                        self.requests = 0;
+                    }
                     let old_enable = self.devices.chipset.intena;
                     let old_request = self.devices.chipset.intreq;
                     self.devices.memory.reg_write_log.pop();
@@ -344,11 +358,46 @@ impl<'a> CpuBus<'a> {
                         .chipset
                         .delay_ipl_write(strobe, old_enable, old_request);
                 }
-                custom::AUD0PER | custom::AUD1PER | custom::AUD2PER | custom::AUD3PER => {
-                    // AUDxPER takes effect at the strobe. The last half
+                custom::AUD0PER
+                | custom::AUD1PER
+                | custom::AUD2PER
+                | custom::AUD3PER
+                | custom::AUD0DAT
+                | custom::AUD1DAT
+                | custom::AUD2DAT
+                | custom::AUD3DAT => {
+                    // AUDxPER or AUDxDAT takes effect at the strobe. The last half
                     // of a 020 transfer can cross the next Paula reload.
                     self.devices.memory.reg_write_log.pop();
                     self.devices.dispatch_register_write(offset, value);
+                }
+                custom::DMACON => {
+                    let h =
+                        u16::try_from(self.line_clock(strobe / 2) / 2).expect("one instruction");
+                    self.devices.memory.reg_write_log.pop();
+                    // On enable compute_spcflag_copper excludes the
+                    // slot in which DMACON was written.
+                    let enabled = self.devices.copper.enabled;
+                    let paused = self.devices.blitter.busy
+                        && !self.devices.chipset.dmaen(custom::DMA_BLITTER)
+                        && !self.line_clock(strobe / 2).is_multiple_of(2)
+                        && !self.devices.reserved_slot(
+                            self.line,
+                            h % LINE_CLOCKS,
+                            h >= LINE_CLOCKS,
+                        );
+                    self.devices.write_at_slot(self.line, h, offset, value);
+                    // decide_blitter processes the entire strobe slot on
+                    // resume, even when the 020 reached its second half.
+                    if paused && self.devices.chipset.dmaen(custom::DMA_BLITTER) {
+                        self.requests |= self.devices.advance_blitter(1);
+                    }
+                    if !enabled && self.devices.copper.enabled {
+                        self.devices.copper.enabled = false;
+                        let end = clock.phase + ticks;
+                        self.advance_to_phase(self.start + u64::from(end / 2), end & 1);
+                        self.devices.copper.enabled = true;
+                    }
                 }
                 custom::BLTSIZE | custom::BLTSIZV | custom::BLTSIZH => {
                     // The size transfer precedes exception entry even
@@ -490,6 +539,7 @@ impl<'a> CpuBus<'a> {
             self.ipl = Some(self.devices.cpu_level(
                 self.requests,
                 self.line_clock(sample / 2),
+                (sample & 1) as u32,
                 self.line.spill.as_deref(),
             ));
             self.access_020 = Some(Access020::Active {
@@ -537,11 +587,25 @@ impl<'a> CpuBus<'a> {
         }
     }
 
-    fn transfer_020(&mut self, addr: u32, write: bool, split: bool) {
-        let Some(access) = self.access_020 else {
-            return;
-        };
-        let memory = &mut *self.devices.memory;
+    fn record_entry_transfer_020(
+        &mut self,
+        access: Access020,
+        addr: u32,
+        write: bool,
+        split: bool,
+    ) -> bool {
+        let memory = &*self.devices.memory;
+        // CPUEMU_21 op_4e40 goes directly to Exception_normal.
+        // TRAP uses the same format-0 frame, vector and handler refill
+        // as a waking interrupt, without an interrupted instruction.
+        if write
+            && self.interrupt.is_none()
+            && let Access020::Pending { pc, .. } = access
+            && matches!(memory.program_bytes(pc), Some([0x4e, 0x40..=0x4f, ..]))
+        {
+            self.access_020 = Some(Access020::Wake);
+            self.interrupt = Some(InterruptEntry::default());
+        }
         if let Some(entry) = &mut self.interrupt {
             if let Some(slot) = entry.transfers.iter_mut().find(|t| t.is_none()) {
                 *slot = Some(EntryTransfer {
@@ -549,8 +613,19 @@ impl<'a> CpuBus<'a> {
                     split,
                 });
             }
+            return true;
+        }
+        false
+    }
+
+    fn transfer_020(&mut self, addr: u32, write: bool, split: bool) {
+        let Some(access) = self.access_020 else {
+            return;
+        };
+        if self.record_entry_transfer_020(access, addr, write, split) {
             return;
         }
+        let memory = &*self.devices.memory;
         let cia = (CIA_BANK_START..CIA_END).contains(&addr);
         // FS-UAE fill_ce_banks. Empty $C0..$DF banks still arbitrate
         // on the chip bus. Empty fast RAM and the banks from $E0 (including
@@ -933,7 +1008,9 @@ impl AddressBus for CpuBus<'_> {
 
     fn write_word(&mut self, addr: u32, value: u16) {
         self.transfer(addr, true);
-        self.transfer_020(addr, true, false);
+        // mem_access_delay_word_write_ce020 splits a word
+        // straddling a 32-bit bank boundary into two byte transfers.
+        self.transfer_020(addr, true, addr & 3 == 3);
         self.store_word(addr, value);
     }
 
