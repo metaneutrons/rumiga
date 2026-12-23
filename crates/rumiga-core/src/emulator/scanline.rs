@@ -69,6 +69,7 @@ impl CustomBus<'_> {
         line: &mut playfield::BitplaneLine,
         clock: u64,
         clocks: core::ops::Range<u32>,
+        phases: [u32; 2],
     ) -> u16 {
         let mut sync = self.disk_sync_until(line, clocks.end.min(CYCLES_PER_LINE), 0);
         // A CPU instruction can cross HSYNC and consume a disk slot
@@ -103,6 +104,13 @@ impl CustomBus<'_> {
         if clocks.start < edge && edge <= clocks.end {
             requests |= custom::INT_VERTB;
         }
+        // FS-UAE CIA_vsync_prehandler changes the E-clock reference at
+        // the field edge, even if a CPU transfer starts on that edge.
+        let vsync = edge - 2;
+        if vsync != 0 && clocks.start < vsync && vsync <= clocks.end {
+            self.memory
+                .sync_cia_bus(clock + u64::from(vsync - clocks.start));
+        }
         let cia = self.memory.cia.get_mut();
         let sync_end = self.chipset.video_standard().vsync_end_line();
         if let Some(lines) = sync_end.checked_sub(self.chipset.vpos)
@@ -111,20 +119,18 @@ impl CustomBus<'_> {
         {
             cia.cia_a.tick_tod();
         }
-        let end = clock + u64::from(clocks.end - clocks.start);
-        // FS-UAE CIA_vsync_prehandler changes the E-clock reference at
-        // the field edge, even if a CPU transfer starts on that edge.
-        let vsync = edge - 2;
-        if vsync != 0 && clocks.start < vsync && vsync <= clocks.end {
-            cia.sync_bus(clock + u64::from(vsync - clocks.start));
-        }
+        // The beam uses whole base clocks. CIA timers can tick in the
+        // second half of one. Keep that offset at both ends of a step,
+        // including a zero-base-clock step with a half-clock carry.
+        let start = clock * 2 + u64::from(phases[0]);
+        let end = (clock + u64::from(clocks.end - clocks.start)) * 2 + u64::from(phases[1]);
         if clocks.start < CYCLES_PER_LINE && clocks.end >= CYCLES_PER_LINE {
-            let edge = clock + u64::from(CYCLES_PER_LINE - clocks.start);
-            requests |= cia.advance(clock, edge);
+            let edge = (clock + u64::from(CYCLES_PER_LINE - clocks.start)) * 2;
+            requests |= cia.advance_ticks(start, edge);
             cia.cia_b.tick_tod();
-            requests | cia.advance(edge, end)
+            requests | cia.advance_ticks(edge, end)
         } else {
-            requests | cia.advance(clock, end)
+            requests | cia.advance_ticks(start, end)
         }
     }
 }
@@ -174,11 +180,15 @@ impl Emulator {
         // Sync INTREQR/INTENAR so the CPU reads correct values in interrupt handlers
         self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq;
         self.memory.custom_regs[(custom::INTENAR / 2) as usize] = self.chipset.intena;
-        self.update_interrupt_level();
+        self.update_interrupt_level(self.total_cycles + u64::from(self.cpu_lead));
         line.boundary
     }
 
-    fn update_interrupt_level(&mut self) {
+    fn update_interrupt_level(&mut self, now: u64) {
+        if self.chipset.ipl_writes[0].0 != 0 {
+            self.chipset
+                .advance_ipl((now + RESET_FETCH_CLOCKS) * 2 + u64::from(self.cpu_clock.phase));
+        }
         // A running, timed CPU retains the last IPL sample until a bus
         // poll replaces it. STOP and untimed CPUs need the live pins.
         if self.memory.timed_cpu_bus() && !self.cpu.is_stopped() {
@@ -203,7 +213,6 @@ impl Emulator {
             self.memory.cia.get_mut().cia_b.tick_tod();
             self.split_bus().1.clock_disk(crate::events::LINE_CLOCKS);
         }
-        let mut handler = NoOpHleHandler;
         while cycles_used < CYCLES_PER_LINE {
             self.process_gayle_ide_interrupts();
 
@@ -211,75 +220,113 @@ impl Emulator {
             self.memory.custom_regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq & 0x7FFF;
             self.memory.custom_regs[(custom::INTENAR / 2) as usize] = self.chipset.intena & 0x7FFF;
 
-            self.update_interrupt_level();
-
             let now = self.total_cycles + u64::from(cycles_used);
+            self.update_interrupt_level(now);
             let clock = now + RESET_FETCH_CLOCKS;
             let stopped = self.cpu.is_stopped();
             let idle = stopped && !self.cpu.check_interrupts();
             let (elapsed, interrupts) = if idle {
-                // FS-UAE do_specialties polls every two colour clocks.
-                // Carry the whole interval across HSYNC like a CPU step.
-                let clocks = if self.cpu.int_mask == 0x0700 && !self.copper.enabled {
-                    CYCLES_PER_LINE - cycles_used
-                } else if self.memory.timed_cpu_bus() {
-                    4
-                } else {
-                    2.min(CYCLES_PER_LINE - cycles_used)
-                };
-                let requests = self.split_bus().1.advance_devices(
-                    line,
-                    clock,
-                    cycles_used..cycles_used + clocks,
-                );
-                (clocks, requests)
+                self.idle_cpu(line, clock, cycles_used)
             } else {
-                observe(self, now);
+                observe(self, self.cpu_clock.timestamp(now));
                 self.write_trace_line();
-                let (cpu, devices) = self.split_bus();
-                // STOP empties the queue, but waking starts with exception
-                // entry. There is no initial opcode refill to discount.
-                let refill_opcode = cpu.prefetch_count == 0 && !stopped;
-                let mut bus = CpuBus::new(devices, line, clock, refill_opcode);
-                let step = cpu.step_with_hle_handler(&mut bus, &mut handler);
-                let nominal = match step {
-                    StepResult::Ok { cycles } if cycles > 0 => cycles.unsigned_abs(),
-                    _ => CYCLES_PER_LINE - cycles_used,
-                };
-                bus.finish(nominal)
+                self.run_cpu_step(line, clock, CYCLES_PER_LINE - cycles_used)
             };
-            let crossed_vertb = interrupts & custom::INT_VERTB != 0
-                && self.chipset.vpos != 0
-                && self.chipset.intreq & custom::INT_VERTB == 0;
-            let deferred_blit = line.spill.is_some()
-                && interrupts & custom::INT_BLIT != 0
-                && self.chipset.intreq & custom::INT_BLIT == 0;
-            self.chipset.intreq |= interrupts;
             cycles_used += elapsed;
-            // Update HPOS based on cycles consumed (2 CPU cycles = 1 color clock)
-            self.chipset.hpos = horizontal_position(cycles_used);
-            if !idle {
-                self.memory.custom_regs[(custom::VHPOSR / 2) as usize] =
-                    self.chipset.read_register(custom::VHPOSR);
-                self.dispatch_guest_writes();
-            }
-            // The CPU may have waited for completion beyond a field edge.
-            // Publish BLIT on the line where the stalled CPU resumes.
-            if deferred_blit && self.chipset.intreq & custom::INT_BLIT != 0 {
-                self.chipset.intreq &= !custom::INT_BLIT;
-                self.events.schedule(EventType::Blitter, 0);
-            }
-            // The step has crossed the next field's VERTB edge. Publish it
-            // when the raster catches up, unless this step acknowledged it.
-            if crossed_vertb && self.chipset.intreq & custom::INT_VERTB != 0 {
-                self.chipset.intreq &= !custom::INT_VERTB;
-                self.events.schedule(EventType::VSync, 0);
-            }
+            self.finish_cpu_step(line, cycles_used, interrupts, idle);
         }
         // The beam advances one line even if the last instruction spilled
         // into the next. Charge the spill before issuing another instruction.
         self.cpu_lead = cycles_used - CYCLES_PER_LINE;
         self.total_cycles += u64::from(CYCLES_PER_LINE);
+    }
+
+    fn idle_cpu(
+        &mut self,
+        line: &mut playfield::BitplaneLine,
+        clock: u64,
+        cycles_used: u32,
+    ) -> (u32, u16) {
+        // FS-UAE do_specialties polls every two colour clocks.
+        // Carry the whole interval across HSYNC like a CPU step.
+        let clocks = if self.cpu.int_mask == 0x0700 && !self.copper.enabled {
+            CYCLES_PER_LINE - cycles_used
+        } else if self.memory.timed_cpu_bus() || self.memory.stock_020() {
+            4
+        } else {
+            2.min(CYCLES_PER_LINE - cycles_used)
+        };
+        let phase = self.cpu_clock.phase;
+        let requests = self.split_bus().1.advance_devices(
+            line,
+            clock,
+            cycles_used..cycles_used + clocks,
+            [phase; 2],
+        );
+        (clocks, requests)
+    }
+
+    fn run_cpu_step(
+        &mut self,
+        line: &mut playfield::BitplaneLine,
+        clock: u64,
+        remaining: u32,
+    ) -> (u32, u16) {
+        let mut cpu_clock = self.cpu_clock;
+        let (cpu, devices) = self.split_bus();
+        // STOP empties the queue, but waking starts with exception
+        // entry. There is no initial opcode refill to discount.
+        let refill_opcode = cpu.prefetch_count == 0 && !cpu.is_stopped();
+        let mut bus = CpuBus::new(devices, line, clock, refill_opcode);
+        bus.begin_step(cpu, cpu_clock);
+        let step = cpu.step_with_hle_handler(&mut bus, &mut NoOpHleHandler);
+        // Only CPU cycles need conversion. Device waits and idle intervals
+        // are already expressed in base clocks. Carry across HSYNC and VSYNC.
+        if let StepResult::Ok { cycles } = step
+            && cycles > 0
+        {
+            let elapsed = bus.cpu_elapsed(cpu, &mut cpu_clock, cycles.unsigned_abs());
+            let result = bus.finish(elapsed, cpu_clock.phase);
+            self.cpu_clock = cpu_clock;
+            result
+        } else {
+            bus.finish(remaining, cpu_clock.phase)
+        }
+    }
+
+    fn finish_cpu_step(
+        &mut self,
+        line: &playfield::BitplaneLine,
+        cycles_used: u32,
+        interrupts: u16,
+        idle: bool,
+    ) {
+        let crossed_vertb = interrupts & custom::INT_VERTB != 0
+            && self.chipset.vpos != 0
+            && self.chipset.intreq & custom::INT_VERTB == 0;
+        let deferred_blit = line.spill.is_some()
+            && interrupts & custom::INT_BLIT != 0
+            && self.chipset.intreq & custom::INT_BLIT == 0;
+        self.chipset.intreq |= interrupts;
+        // Two base clocks per colour clock on both machines.
+        self.chipset.hpos = horizontal_position(cycles_used);
+        if !idle {
+            self.memory.custom_regs[(custom::VHPOSR / 2) as usize] =
+                self.chipset.read_register(custom::VHPOSR);
+            self.dispatch_guest_writes();
+        }
+        // The CPU may have waited for completion beyond a field edge.
+        // Publish BLIT on the line where the stalled CPU resumes.
+        if deferred_blit && self.chipset.intreq & custom::INT_BLIT != 0 {
+            self.chipset.intreq &= !custom::INT_BLIT;
+            self.events.schedule(EventType::Blitter, 0);
+        }
+        // The step has crossed the next field's VERTB edge. Publish it
+        // when the raster catches up, unless this step acknowledged it.
+        if crossed_vertb && self.chipset.intreq & custom::INT_VERTB != 0 {
+            self.chipset.intreq &= !custom::INT_VERTB;
+            self.events.schedule(EventType::VSync, 0);
+        }
     }
 
     fn dispatch_guest_writes(&mut self) {
@@ -394,7 +441,7 @@ impl Emulator {
 
     fn render_sprites(&mut self, vpos: u16, line_buffer: &mut [u16]) {
         let chip_ram = self.memory.chip_ram();
-        let timed = self.memory.timed_cpu_bus();
+        let timed = self.memory.timed_sprite_dma();
         for i in 0..self.sprites.sprites.len() {
             let sprite = &self.sprites.sprites[i];
             let was_active = sprite.active;
@@ -468,9 +515,9 @@ impl Emulator {
         cia.send_keyboard_byte(byte);
         if !pending
             && cia.cia_a.irq_delay != 0
-            && cia
-                .cia_a
-                .advance_irq(u8::try_from(self.cpu_lead).unwrap_or(u8::MAX))
+            && cia.cia_a.advance_irq(
+                u8::try_from(self.cpu_lead * 2 + self.cpu_clock.phase).unwrap_or(u8::MAX),
+            )
         {
             self.chipset.intreq |= custom::INT_PORTS;
         }
@@ -487,6 +534,9 @@ impl Emulator {
         self.mouse_dy = 0;
     }
 }
+
+#[cfg(test)]
+mod a1200;
 
 #[cfg(test)]
 mod interrupt_tests {
@@ -512,7 +562,7 @@ mod interrupt_tests {
             (edge - 2, edge, custom::INT_DSKSYN),
             (edge, edge + 4, 0),
         ] {
-            let irq = bus.advance_devices(&mut line, u64::from(start), start..end);
+            let irq = bus.advance_devices(&mut line, u64::from(start), start..end, [0; 2]);
             assert_eq!(irq & custom::INT_DSKSYN, expected);
         }
     }
@@ -533,7 +583,7 @@ mod interrupt_tests {
         let mut line = playfield::BitplaneLine::new();
         e.split_bus()
             .1
-            .advance_devices(&mut line, 0, 0..CYCLES_PER_LINE);
+            .advance_devices(&mut line, 0, 0..CYCLES_PER_LINE, [0; 2]);
         assert_ne!(line.boundary.unwrap().intreq & custom::INT_DSKSYN, 0);
     }
 
@@ -548,7 +598,7 @@ mod interrupt_tests {
         let mut line = playfield::BitplaneLine::new();
         let mut bus = CpuBus::new(e.split_bus().1, &mut line, RESET_FETCH_CLOCKS + 34, false);
         bus.write_word(0xdf_f09c, custom::INT_AUD3);
-        let (_, requests) = bus.finish(6);
+        let (_, requests) = bus.finish(6, 0);
         e.chipset.intreq |= requests;
         e.dispatch_guest_writes();
         assert_eq!(e.chipset.intreq & custom::INT_AUD3, custom::INT_AUD3);
@@ -567,7 +617,7 @@ mod interrupt_tests {
         let mut line = playfield::BitplaneLine::new();
         let mut bus = CpuBus::new(e.split_bus().1, &mut line, RESET_FETCH_CLOCKS + 332, false);
         bus.write_word(0xdf_f0a6, 456);
-        bus.finish(6);
+        bus.finish(6, 0);
         assert_eq!(e.audio.channels[0].period_counter, 456);
     }
 
@@ -597,11 +647,11 @@ mod interrupt_tests {
         let mut bus = e.split_bus().1;
         let end = 2 * CYCLES_PER_LINE;
         let t = 8;
-        let irq = bus.advance_devices(&mut line, t, 0..end);
+        let irq = bus.advance_devices(&mut line, t, 0..end, [0; 2]);
         assert_eq!(irq & custom::INT_VERTB, 0);
         let edge = t + u64::from(end);
-        assert_eq!(bus.memory.cia.get_mut().wait(edge), 0);
-        let irq = bus.advance_devices(&mut line, edge, end..end + 2);
+        assert_eq!(bus.memory.cia.get_mut().wait(edge, crate::cia::E_CLOCK), 0);
+        let irq = bus.advance_devices(&mut line, edge, end..end + 2, [0; 2]);
         assert_ne!(irq & custom::INT_VERTB, 0);
     }
 
@@ -662,12 +712,13 @@ mod interrupt_tests {
         e.update_disk_status();
         let mut line = playfield::BitplaneLine::new();
         let mut bus = e.split_bus().1;
-        bus.advance_devices(&mut line, 0, 0..CYCLES_PER_LINE - 2);
+        bus.advance_devices(&mut line, 0, 0..CYCLES_PER_LINE - 2, [0; 2]);
         assert_ne!(bus.memory.disk_status & 0x20, 0);
         bus.advance_devices(
             &mut line,
             u64::from(CYCLES_PER_LINE - 2),
             CYCLES_PER_LINE - 2..CYCLES_PER_LINE + 4,
+            [0; 2],
         );
         assert_eq!(bus.memory.disk_status & 0x20, 0);
     }
@@ -684,9 +735,9 @@ mod interrupt_tests {
         let mut line = playfield::BitplaneLine::new();
         let mut bus = e.split_bus().1;
         let edge = CYCLES_PER_LINE;
-        let before = bus.advance_devices(&mut line, 0, edge - 4..edge + 14);
+        let before = bus.advance_devices(&mut line, 0, edge - 4..edge + 14, [0; 2]);
         assert_eq!(before & custom::INT_EXTER, 0);
-        let after = bus.advance_devices(&mut line, 18, edge + 14..edge + 15);
+        let after = bus.advance_devices(&mut line, 18, edge + 14..edge + 15, [0; 2]);
         assert_ne!(after & custom::INT_EXTER, 0);
     }
 
@@ -702,7 +753,7 @@ mod interrupt_tests {
             let mut line = playfield::BitplaneLine::new();
             let mut bus = CpuBus::new(e.split_bus().1, &mut line, RESET_FETCH_CLOCKS, false);
             bus.write_word(0xdf_f09c, custom::INT_PORTS | custom::INT_VERTB);
-            let (_, requests) = bus.finish(elapsed);
+            let (_, requests) = bus.finish(elapsed, 0);
             e.chipset.intreq |= requests;
             e.dispatch_guest_writes();
             assert_eq!(e.chipset.intreq, expected);

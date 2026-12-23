@@ -71,7 +71,7 @@ pub struct SpriteEngine {
     pub sprites: [SpriteState; NUM_SPRITES],
 }
 
-/// One OCS word transfer, shared by bus arbitration and the DMA reader.
+/// One sprite DMA slot, shared by bus arbitration and the DMA reader.
 #[derive(Clone, Copy)]
 pub(crate) struct SpriteFetch {
     index: usize,
@@ -137,19 +137,40 @@ impl SpriteEngine {
         })
     }
 
-    pub(crate) fn fetch_slot_word(&mut self, fetch: SpriteFetch, ram: &[u8]) {
+    const fn words_per_slot(fmode: u16) -> usize {
+        match (fmode >> 2) & 3 {
+            3 => 4,
+            0 => 1,
+            _ => 2,
+        }
+    }
+
+    // AGA transfers up to four words in a slot. POS and CTL latch only
+    // the first word of each transfer, but the pointer skips the rest.
+    pub(crate) fn fetch_dma_slot(&mut self, fetch: SpriteFetch, ram: &[u8], fmode: u16) {
         let sprite = &mut self.sprites[fetch.index];
-        let value = Self::read_word(ram, sprite.pt as usize);
-        sprite.pt = sprite.pt.wrapping_add(2);
+        let addr = sprite.pt as usize;
+        let words = Self::words_per_slot(fmode);
+        sprite.pt = sprite.pt.wrapping_add((2 * words) as u32);
         sprite.active = !fetch.control;
-        match (fetch.control, fetch.second) {
-            (true, false) => sprite.pos = value,
-            (true, true) => {
+        if fetch.control {
+            let value = Self::read_word(ram, addr);
+            if fetch.second {
                 sprite.ctl = value;
                 sprite.armed = true;
+            } else {
+                sprite.pos = value;
             }
-            (false, false) => sprite.data_a[0] = value,
-            (false, true) => sprite.data_b[0] = value,
+        } else {
+            let data = if fetch.second {
+                &mut sprite.data_b
+            } else {
+                &mut sprite.data_a
+            };
+            *data = [0; 4];
+            for (i, word) in data[..words].iter_mut().enumerate() {
+                *word = Self::read_word(ram, addr + 2 * i);
+            }
         }
     }
 
@@ -243,14 +264,9 @@ impl SpriteEngine {
         };
         let palette_base = (spr_bank as usize) * 16 + (sprite_idx / 2) * 4;
 
-        let width = match (fmode >> 2) & 3 {
-            3 => 64,
-            0 => 16,
-            _ => 32,
-        };
-
+        let width = 16 * Self::words_per_slot(fmode);
         for pixel_idx in 0..width {
-            let word_idx = (pixel_idx / 16) as usize;
+            let word_idx = pixel_idx / 16;
             let bit_in_word = 15 - (pixel_idx % 16);
             let a = (sprite.data_a[word_idx] >> bit_in_word) & 1;
             let b = (sprite.data_b[word_idx] >> bit_in_word) & 1;
@@ -292,33 +308,19 @@ impl SpriteEngine {
         let Some(sprite) = self.sprites.get_mut(sprite_idx) else {
             return;
         };
-        let mut addr = sprite.pt as usize;
-
-        if sprite.active {
-            let num_words = match (fmode >> 2) & 3 {
-                3 => 4,
-                0 => 1,
-                _ => 2,
-            };
-
-            sprite.data_a = [0; 4];
-            sprite.data_b = [0; 4];
-
-            for word in &mut sprite.data_a[..num_words] {
-                *word = Self::read_word(chip_ram, addr);
-                addr = addr.wrapping_add(2);
-            }
-            for word in &mut sprite.data_b[..num_words] {
-                *word = Self::read_word(chip_ram, addr);
-                addr = addr.wrapping_add(2);
-            }
-            sprite.pt = addr as u32;
-        } else {
-            let word_a = Self::read_word(chip_ram, addr);
-            let word_b = Self::read_word(chip_ram, addr + 2);
-            sprite.pt = sprite.pt.wrapping_add(4);
-            sprite.pos = word_a;
-            sprite.ctl = word_b;
+        let control = !sprite.active;
+        // The legacy line renderer reads a single pair of control words.
+        let mode = if control { 0 } else { fmode };
+        for second in [false, true] {
+            self.fetch_dma_slot(
+                SpriteFetch {
+                    index: sprite_idx,
+                    second,
+                    control,
+                },
+                chip_ram,
+                mode,
+            );
         }
     }
 
@@ -367,6 +369,32 @@ mod tests {
             engine.fetch_data(0, &ram, fmode);
             let sprite = engine.sprites[0];
             assert_eq!((sprite.data_a, sprite.data_b, sprite.pt), (a, b, next));
+        }
+    }
+
+    #[test]
+    fn a1200_sprite_control_and_data_have_the_same_dma_stride() {
+        for (fmode, words) in [(0, 1), (4, 2), (8, 2), (12, 4)] {
+            let mut engine = SpriteEngine::new();
+            let ram: [u8; 32] = core::array::from_fn(|i| (i / 2 + 1) as u8 * (i % 2) as u8);
+            for control in [true, false] {
+                for second in [false, true] {
+                    engine.fetch_dma_slot(
+                        SpriteFetch {
+                            index: 0,
+                            second,
+                            control,
+                        },
+                        &ram,
+                        fmode,
+                    );
+                }
+            }
+            let s = &engine.sprites[0];
+            assert_eq!((s.pos, s.ctl), (1, 1 + words));
+            assert_eq!((s.data_a[0], s.data_b[0]), (1 + 2 * words, 1 + 3 * words));
+            assert_eq!(s.data_b[usize::from(words) - 1], 4 * words);
+            assert_eq!(s.pt, 8 * u32::from(words));
         }
     }
 

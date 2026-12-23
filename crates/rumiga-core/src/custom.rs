@@ -116,6 +116,8 @@ pub const BLTCDAT: u16 = 0x070;
 pub const BLTBDAT: u16 = 0x072;
 /// Blitter source A data.
 pub const BLTADAT: u16 = 0x074;
+/// Denise or Lisa identification.
+pub const DENISEID: u16 = 0x07C;
 /// Disk sync pattern.
 pub const DSKSYNC: u16 = 0x07E;
 /// Copper first location (high).
@@ -453,6 +455,8 @@ pub const DMA_BLITTER: u16 = 0x0040;
 pub const DMA_COPPER: u16 = 0x0080;
 /// Bitplane DMA.
 pub const DMA_BITPLANE: u16 = 0x0100;
+/// Writable DMA channels, master switch and blitter priority.
+pub(crate) const DMA_CONTROL_MASK: u16 = 0x07ff;
 /// Master DMA enable (bit 9).
 pub const DMA_MASTER: u16 = 0x0200;
 /// Blitter priority (bit 10).

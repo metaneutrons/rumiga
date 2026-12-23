@@ -20,7 +20,7 @@ crate::state::device_state! {
     /// Custom chip register state.
     #[derive(Clone, Debug)]
     pub struct CustomChipState {
-        /// DMA control register (active value, without set/clear bit).
+        /// DMA controls and, on a timed A1200 read, sampled blitter flags.
         pub dmacon: u16,
         /// Interrupt enable register (active value, without set/clear bit).
         pub intena: u16,
@@ -38,6 +38,29 @@ crate::state::device_state! {
         pub color: [u16; PALETTE_SIZE],
         /// Video standard that fixes the beam geometry.
         video_standard: VideoStandard,
+        /// AGA identification registers (Alice and Lisa).
+        pub(crate) aga: bool,
+        /// CPU tick of delivery and changed INTENA / INTREQ bits. Paula
+        /// can have two CPU writes in flight during its three-slot delay.
+        pub(crate) ipl_writes: [(u64,u16,u16); 2],
+    }
+}
+
+const IPL_DELAY_TICKS: u64 = crate::cia::PAULA_DELAY as u64 * 2;
+
+impl ChipsetState {
+    pub(crate) fn valid_ipl(&self, now: u64, stock_020: bool) -> bool {
+        let [latest, older] = self.ipl_writes;
+        let valid = |(until, enable, request): (u64, u16, u16)| {
+            (until, enable, request) == (0, 0, 0)
+                || (stock_020
+                    && self.aga
+                    && until > now
+                    && until - now <= IPL_DELAY_TICKS
+                    && (enable == 0) != (request == 0)
+                    && (enable | request) & 0x8000 == 0)
+        };
+        valid(latest) && valid(older) && (older.0 == 0 || older.0 < latest.0)
     }
 }
 
@@ -65,6 +88,8 @@ impl CustomChipState {
             hpos: 0,
             color: [0; PALETTE_SIZE],
             video_standard,
+            aga: false,
+            ipl_writes: [(0, 0, 0); 2],
         }
     }
 
@@ -89,6 +114,8 @@ impl CustomChipState {
             return high;
         }
         ((self.long_field as u16) << 15)
+            // FS-UAE 3.2.35 custom.cpp VPOSR, AGA Alice.
+            | (if self.aga { 0x2300 } else { 0 })
             | self.video_standard.vposr_standard_bits()
             | ((self.vpos >> 8) & 1)
     }
@@ -162,17 +189,44 @@ impl CustomChipState {
         u32::from(lines) * u32::from(crate::events::LINE_CLOCKS) * 2 + 2
     }
 
+    // FS-UAE custom.cpp INTENA and INTREQ_0. Readback changes
+    // immediately but the interrupt pins follow three colour clocks
+    // later. Remember only bits affected by the CPU, leaving unrelated
+    // requests from DMA and the CIAs visible on their own schedules.
+    pub(crate) fn delay_ipl_write(&mut self, strobe: u64, old_enable: u16, old_request: u16) {
+        let enable = self.intena ^ old_enable;
+        let request = self.intreq ^ old_request;
+        if enable | request != 0 {
+            self.ipl_writes.rotate_right(1);
+            self.ipl_writes[0] = (strobe + IPL_DELAY_TICKS, enable, request);
+        }
+    }
+
+    pub(crate) fn advance_ipl(&mut self, now: u64) {
+        for entry in &mut self.ipl_writes {
+            if entry.0 <= now {
+                *entry = (0, 0, 0);
+            }
+        }
+    }
+
     // Paula latches VERTB one colour clock into line zero. IPL follows
     // three colour clocks later, independently of the CIA outputs.
     pub(crate) fn cpu_level(&self, requests: u16, mut delayed: u16, line_clock: u64) -> u8 {
-        if self.intena & custom::INT_MASTER == 0 {
+        let mut enabled = self.intena;
+        let mut pending = self.intreq | requests;
+        for (_, enable, request) in self.ipl_writes {
+            enabled ^= enable;
+            pending ^= request;
+        }
+        if enabled & custom::INT_MASTER == 0 {
             return 0;
         }
         let edge = u64::from(self.vertb_clock());
         if (edge..edge + u64::from(crate::cia::PAULA_DELAY)).contains(&line_clock) {
             delayed |= custom::INT_VERTB;
         }
-        Self::level_for((self.intreq | requests) & self.intena & 0x3fff & !delayed)
+        Self::level_for(pending & enabled & 0x3fff & !delayed)
     }
 
     const fn level_for(pending: u16) -> u8 {
@@ -225,6 +279,14 @@ impl CustomChipState {
     pub fn read_register(&self, offset: u16) -> u16 {
         match offset {
             custom::DMACONR => self.dmacon,
+            // FS-UAE 3.2.35 custom.cpp DENISEID with A1200 IDE.
+            custom::DENISEID => {
+                if self.aga {
+                    0x00f8
+                } else {
+                    0xffff
+                }
+            }
             custom::VPOSR => self.vposr(),
             custom::VHPOSR => self
                 .sync_latch
@@ -244,7 +306,10 @@ impl CustomChipState {
     pub fn write_register(&mut self, offset: u16, value: u16) {
         match offset {
             custom::VPOSW => self.long_field = value & 0x8000 != 0,
-            custom::DMACON => apply_set_clear(&mut self.dmacon, value & 0x87ff),
+            custom::DMACON => {
+                apply_set_clear(&mut self.dmacon, value);
+                self.dmacon &= custom::DMA_CONTROL_MASK;
+            }
             custom::INTENA => apply_set_clear(&mut self.intena, value),
             custom::INTREQ => apply_set_clear(&mut self.intreq, value),
             o if (custom::COLOR00..=custom::COLOR31).contains(&o) => {

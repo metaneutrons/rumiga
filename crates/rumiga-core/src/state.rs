@@ -81,6 +81,8 @@ pub struct MachineState {
     pub frame_ready: bool,
     pub total_cycles: u64,
     pub cpu_lead: u32,
+    /// Instruction bus, cache and raster clock alignment.
+    pub cpu_timing: crate::memory::CpuTiming,
     pub first_video_scanline: Option<VideoScanlineSnapshot>,
     pub early_video_scanlines: Vec<VideoScanlineSnapshot>,
     pub last_video_scanline: Option<VideoScanlineSnapshot>,
@@ -115,20 +117,36 @@ impl MachineState {
         if usize::from(cpu.prefetch_count) > cpu.prefetch_queue.len()
             || usize::from(cpu.atc_030.mru) >= cpu.atc_030.entries.len()
             || cpu.atc_030.shift > 31
+            || !self.cpu_timing.valid(cpu.cpu_type, &self.memory.config)
+            || (cpu.cpu_type == m68k::CpuType::M68EC020
+                && cpu.address_mask != crate::memory::EC020_ADDRESS_MASK)
             || !matches!(cpu.s_flag, 0 | 4)
             || !matches!(cpu.m_flag, 0 | 2)
         {
             return Err(StateError("CPU"));
         }
+        let now = self
+            .total_cycles
+            .saturating_add(u64::from(self.cpu_lead))
+            .saturating_add(crate::memory::RESET_FETCH_CLOCKS)
+            .saturating_mul(2)
+            .saturating_add(u64::from(self.cpu_timing.clock.phase));
+        if !self.chipset.valid_ipl(now, self.memory.config.stock_020()) {
+            return Err(StateError("Paula interrupt"));
+        }
         self.validate_video()?;
         self.validate_input()?;
         if !self
             .memory
-            .matches_configuration(self.cpu.cpu_type, self.chipset.video_standard)
+            .matches_configuration(self.cpu.cpu_type, &self.chipset)
         {
             return Err(StateError("memory configuration"));
         }
-        if !self.memory.cia.valid_timing() {
+        if !self
+            .memory
+            .cia
+            .valid_timing(self.memory.config.cia_period())
+        {
             return Err(StateError("CIA timing"));
         }
         if !self.audio.dma.valid() {

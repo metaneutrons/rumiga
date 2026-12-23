@@ -76,6 +76,76 @@ fn invalid_device_state_is_rejected_before_execution() {
 }
 
 #[test]
+fn restored_cpu_timing_must_fit_the_machine_clock() {
+    for (config, divisor, colour, max_overlap) in [
+        (MemoryConfig::a500(), 1, 1, 0),
+        (MemoryConfig::a1200(), 2, 4, 227 * 4),
+    ] {
+        let mut state = Emulator::new(config).suspend().into_state();
+        state.cpu_timing.clock.phase = divisor - 1;
+        state.cpu_timing.clock.origin = colour - 1;
+        state.cpu_timing.clock.overlap = max_overlap;
+        state.cpu_timing.clock.data_overlap = max_overlap != 0;
+        state.validate().unwrap();
+        state.cpu_timing.clock.origin = colour;
+        assert_eq!(state.validate(), Err(StateError("CPU")));
+        state.cpu_timing.clock.origin = 0;
+        state.cpu_timing.clock.overlap = max_overlap + 1;
+        assert_eq!(state.validate(), Err(StateError("CPU")));
+        state.cpu_timing.clock.overlap = 0;
+        state.cpu_timing.clock.data_overlap = true;
+        assert_eq!(state.validate(), Err(StateError("CPU")));
+        state.cpu_timing.clock.data_overlap = false;
+        state.cpu_timing.clock.phase = divisor;
+        assert!(matches!(Emulator::restore(state), Err(StateError("CPU"))));
+    }
+}
+
+#[test]
+fn restored_paula_writes_must_be_pending_and_ordered() {
+    let mut state = Emulator::new(MemoryConfig::a1200()).suspend().into_state();
+    let empty = (0, 0, 0);
+    let recent = (26, 0x4010, 0);
+    let older = (18, 0, 0x10);
+    state.chipset.ipl_writes = [recent, older];
+    state.validate().unwrap();
+    for invalid in [
+        [empty, older],
+        [older, recent],
+        [recent, recent],
+        [(16, 1, 0), empty],
+        [(29, 0, 1), empty],
+        [(0, 1, 0), empty],
+        [(18, 1, 1), empty],
+        [(18, 0, 0), empty],
+        [(18, 0x8000, 0), empty],
+    ] {
+        state.chipset.ipl_writes = invalid;
+        assert_eq!(state.validate(), Err(StateError("Paula interrupt")));
+    }
+    let mut state = Emulator::new(MemoryConfig::a500()).suspend().into_state();
+    state.chipset.ipl_writes = [recent, empty];
+    assert_eq!(state.validate(), Err(StateError("Paula interrupt")));
+}
+
+#[test]
+fn restored_cia_phase_must_fit_one_e_clock() {
+    for (config, period) in [(MemoryConfig::a500(), 10), (MemoryConfig::a1200(), 20)] {
+        let mut state = Emulator::new(config).suspend().into_state();
+        state.memory.cia.bus_phase = period - 1;
+        state.validate().unwrap();
+        state.memory.cia.timer_phase = if period == 10 { 1 } else { period };
+        assert_eq!(state.validate(), Err(StateError("CIA timing")));
+        state.memory.cia.timer_phase = 0;
+        state.memory.cia.bus_phase = period;
+        assert!(matches!(
+            Emulator::restore(state),
+            Err(StateError("CIA timing"))
+        ));
+    }
+}
+
+#[test]
 fn instruction_boundary_preserves_pending_writes_and_device_state() {
     let mut machine = running_machine();
     machine.step_instruction();
@@ -193,4 +263,24 @@ fn partial_ide_sector_and_floppy_dma_resume_without_original_files() {
     assert!(committed.hdf_dirty());
     assert_eq!(committed.extract_hdf(), original.extract_hdf());
     assert_same_observations(&original, &committed);
+}
+
+#[test]
+fn instruction_cache_lines_must_match_their_index_and_machine() {
+    let mut state = Emulator::new(MemoryConfig::a1200()).suspend().into_state();
+    let tag = 0x00f8_0101;
+    state.cpu_timing.instruction_cache.tags[0] = tag;
+    state.validate().unwrap();
+    state.cpu_timing.instruction_cache.tags[1] = tag;
+    assert_eq!(state.validate(), Err(StateError("CPU")));
+    state.cpu_timing.instruction_cache.tags[1] = 0x1005;
+    state.validate().unwrap();
+    state.cpu_timing.instruction_cache.tags[1] = 0x0020_0005;
+    assert_eq!(state.validate(), Err(StateError("CPU")));
+    state.cpu_timing.instruction_cache.tags[1] = u32::MAX;
+    state.cpu_timing.instruction_cache.held = 0x00f8_0102;
+    assert_eq!(state.validate(), Err(StateError("CPU")));
+    let mut state = Emulator::new(MemoryConfig::a500()).suspend().into_state();
+    state.cpu_timing.instruction_cache.held = 0x00fc_0100;
+    assert_eq!(state.validate(), Err(StateError("CPU")));
 }

@@ -31,6 +31,7 @@ use rumiga_core::events::EventSlot;
 use rumiga_core::events::SchedulerState;
 use rumiga_core::floppy::FloppyState;
 use rumiga_core::memory::MemoryState;
+use rumiga_core::memory::{CpuClock, CpuTiming, InstructionCache};
 use rumiga_core::playfield::PlayfieldState;
 use rumiga_core::replay::InputEvent;
 use rumiga_core::replay::RecordedInput;
@@ -90,6 +91,34 @@ pub(super) struct MachineStateV1 {
     mouse_right: bool,
     mouse_x_counter: u8,
     mouse_y_counter: u8,
+    #[serde(default, with = "CpuTimingV1", skip_serializing_if = "is_default")]
+    cpu_timing: CpuTiming,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "CpuTiming")]
+struct CpuTimingV1 {
+    #[serde(with = "CpuClockV1")]
+    clock: CpuClock,
+    #[serde(with = "InstructionCacheV1")]
+    instruction_cache: InstructionCache,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "InstructionCache")]
+struct InstructionCacheV1 {
+    held: u32,
+    #[serde(with = "super::fixed")]
+    tags: [u32; 64],
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "CpuClock")]
+struct CpuClockV1 {
+    phase: u32,
+    origin: u32,
+    overlap: u32,
+    data_overlap: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -127,6 +156,10 @@ struct ChipsetStateV1 {
     color: [u16; 32],
     #[serde(with = "VideoStandardV1")]
     video_standard: VideoStandard,
+    #[serde(default, skip_serializing_if = "is_default")]
+    aga: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    ipl_writes: [(u64, u16, u16); 2],
 }
 
 #[derive(Serialize, Deserialize)]

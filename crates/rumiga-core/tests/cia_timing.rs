@@ -317,9 +317,15 @@ fn invalid_clock_phases_fail_before_restore() {
     let mut invalid = state.clone();
     invalid.memory.cia.bus_phase = 10;
     assert!(Emulator::restore(invalid).is_err());
-    let mut invalid = state.clone();
-    invalid.memory.cia.cia_a.irq_delay = 22;
-    assert!(Emulator::restore(invalid).is_err());
+    // 21 base clocks until IPL. A 68000 cannot stop on a half clock.
+    let mut valid = state.clone();
+    valid.memory.cia.cia_a.irq_delay = 42;
+    assert!(Emulator::restore(valid).is_ok());
+    for ticks in [41, 44] {
+        let mut invalid = state.clone();
+        invalid.memory.cia.cia_a.irq_delay = ticks;
+        assert!(Emulator::restore(invalid).is_err());
+    }
     let mut invalid = state;
     invalid.memory.cia.cia_b.start_delay[0] = 4;
     assert!(Emulator::restore(invalid).is_err());

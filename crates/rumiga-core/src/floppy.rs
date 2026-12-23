@@ -159,7 +159,7 @@ crate::state::device_state! {
         /// Paula's three-word read FIFO, oldest first.
         fifo: [u16; 3],
         fifo_len: u8,
-        /// Words granted bus slots at the last HSYNC.
+        /// Bus slots reserved at HSYNC, including words already drained.
         grants: u8,
         /// CPU clocks until DSKBLK is visible on the IPL pins.
         block_delay: u8,
@@ -188,7 +188,7 @@ impl FloppyState {
             && self.bit_offset < 16
             && self.block_delay <= crate::cia::PAULA_DELAY
             && self.disk_hpos < crate::events::LINE_CLOCKS
-            && self.grants <= self.fifo_len
+            && self.grants <= 3
             && self.fifo_len <= 3
             && self
                 .drives

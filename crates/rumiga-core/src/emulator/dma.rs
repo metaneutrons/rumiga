@@ -58,7 +58,7 @@ impl CustomBus<'_> {
     }
 
     fn sprite_slot(&self, chips: &crate::chipset::CustomChipState, h: u16) -> Option<SpriteFetch> {
-        if self.memory.timed_cpu_bus() {
+        if self.memory.timed_sprite_dma() {
             self.sprites.fetch_slot(chips, h)
         } else {
             None
@@ -70,7 +70,7 @@ impl CustomBus<'_> {
     pub(crate) fn reserved_slot(&self, line: &BitplaneLine, h: u16, next_line: bool) -> bool {
         if h == HPOS_MAX
             || matches!(h, 1 | 3 | 5)
-            || self.floppy.disk_slot(h)
+            || self.floppy.owns_slot(h)
             || self.audio.owns_slot(h)
         {
             return true;
@@ -120,12 +120,12 @@ impl CustomBus<'_> {
             // Carry sprite control pairs forward only when retaining a
             // complete line. A new VSTOP can reserve slots many lines later.
             if h == crate::events::LINE_CLOCKS
-                && self.memory.timed_cpu_bus()
+                && self.memory.timed_sprite_dma()
                 && let Some(fetch) = raster.sprites.fetch_slot(&raster.chips, slot)
             {
                 raster
                     .sprites
-                    .fetch_slot_word(fetch, self.memory.chip_ram());
+                    .fetch_dma_slot(fetch, self.memory.chip_ram(), raster.pf.fmode);
             }
             if !super::CopperState::clock_slot(slot) {
                 continue;
@@ -148,7 +148,7 @@ impl CustomBus<'_> {
         SlotPrediction {
             reserved: display.plane(h).is_some()
                 || raster.copper.wants_bus(h)
-                || self.memory.timed_cpu_bus()
+                || self.memory.timed_sprite_dma()
                     && raster.sprites.fetch_slot(&raster.chips, h).is_some(),
             interrupts: raster.chips.intreq,
         }
@@ -179,6 +179,7 @@ impl CustomBus<'_> {
                 copper.enabled = chips.dmaen(custom::DMA_COPPER);
             }
             custom::BPLCON0 => pf.bplcon0 = value,
+            custom::FMODE => pf.fmode = value,
             custom::DDFSTRT => pf.ddfstrt = value,
             custom::DDFSTOP => {
                 pf.ddfstop = value;
@@ -187,7 +188,7 @@ impl CustomBus<'_> {
             custom::DIWSTRT => pf.diwstrt = value,
             custom::DIWSTOP => pf.diwstop = value,
             custom::SPR0PTH..=custom::SPR7PTL => {
-                sprites.write_pointer(offset, value, self.memory.timed_cpu_bus());
+                sprites.write_pointer(offset, value, self.memory.timed_sprite_dma());
             }
             custom::COP1LCH..=custom::COP2LCL => {
                 copper.write_list_pointer(offset, value, self.memory.chip_ram().len());
@@ -222,7 +223,7 @@ impl CustomBus<'_> {
             let next_line = clock >= u32::from(crate::events::LINE_CLOCKS) * 2;
             let blit = advance_devices && self.blitter.active();
             let sprites = SpriteEngine::overlaps_dma_window(clock, end)
-                && self.memory.timed_cpu_bus()
+                && self.memory.timed_sprite_dma()
                 && self.chipset.dmaen(custom::DMA_SPRITE);
             let audio = advance_devices && self.audio.active();
             let disk = advance_devices && self.floppy.has_grants();
@@ -238,7 +239,15 @@ impl CustomBus<'_> {
                 .expect("horizontal position");
             let stalled =
                 blit && self.blitter.needs_free_slot() && self.reserved_slot(line, h, next_line);
-            if audio && clock.is_multiple_of(2) {
+            // The 020 can write AUDxPER between the two halves of a
+            // colour clock. Paula reloads at the end of the slot, when
+            // the next DMA request becomes visible (audio.cpp AUDxPER).
+            let audio_edge = if self.chipset.aga {
+                (clock + elapsed).is_multiple_of(2)
+            } else {
+                clock.is_multiple_of(2)
+            };
+            if audio && audio_edge {
                 requests |=
                     self.audio
                         .tick_dma(h, self.memory.chip_ram(), self.chipset.intreq | requests);
@@ -246,23 +255,37 @@ impl CustomBus<'_> {
             if disk && clock.is_multiple_of(2) && self.floppy.disk_slot(h) {
                 self.floppy.drain_word(self.memory.chip_ram_mut());
             }
-            if !next_line && h < HPOS_MAX && clock.is_multiple_of(2) {
+            if !next_line && h < HPOS_MAX {
+                let first_half = clock.is_multiple_of(2);
+                let copper_due = if self.copper_at_slot_end {
+                    (clock + elapsed).is_multiple_of(2)
+                } else {
+                    first_half
+                };
                 if let Some(plane) = line.dma.plane(h) {
-                    let modulo = if plane.is_multiple_of(2) {
-                        custom::BPL1MOD
-                    } else {
-                        custom::BPL2MOD
-                    };
-                    line.fetch(
-                        h,
-                        plane,
-                        self.playfield,
-                        self.memory.chip_ram(),
-                        self.memory.read_custom_reg(modulo),
-                    );
+                    if first_half {
+                        let modulo = if plane.is_multiple_of(2) {
+                            custom::BPL1MOD
+                        } else {
+                            custom::BPL2MOD
+                        };
+                        line.fetch(
+                            h,
+                            plane,
+                            self.playfield,
+                            self.memory.chip_ram(),
+                            self.memory.read_custom_reg(modulo),
+                        );
+                    }
                 } else if sprites && let Some(fetch) = self.sprite_slot(self.chipset, h) {
-                    self.sprites.fetch_slot_word(fetch, self.memory.chip_ram());
-                } else if copper && crate::copper::CopperState::clock_slot(h) {
+                    if first_half {
+                        self.sprites.fetch_dma_slot(
+                            fetch,
+                            self.memory.chip_ram(),
+                            self.playfield.fmode,
+                        );
+                    }
+                } else if copper && copper_due && crate::copper::CopperState::clock_slot(h) {
                     self.copper_slot(h, line);
                 }
             }
@@ -413,10 +436,10 @@ mod tests {
         e.audio.update_dma(&e.chipset);
         let mut line = BitplaneLine::new();
         let mut bus = e.split_bus().1;
-        bus.advance_devices(&mut line, 0, 0..454);
+        bus.advance_devices(&mut line, 0, 0..454, [0; 2]);
         assert!(bus.reserved_slot(&line, 13, true));
         assert!(!bus.reserved_slot(&line, 0, true));
-        bus.advance_devices(&mut line, 454, 454..908);
+        bus.advance_devices(&mut line, 454, 454..908, [0; 2]);
         assert!(!bus.reserved_slot(&line, 13, true));
         assert!(bus.reserved_slot(&line, 0, true));
         assert_eq!(bus.chipset.vpos, 310);
@@ -474,7 +497,16 @@ mod tests {
     // SPR3CTL owns slot 35. A CPU request there must wait for 36.
     #[test]
     fn sprite_slots_reserve_and_fetch_each_word_once() {
-        let mut e = Emulator::new(MemoryConfig::a500());
+        check_sprite_slots(MemoryConfig::a500());
+    }
+
+    #[test]
+    fn a1200_sprite_slots_block_the_cpu_from_the_last_vblank_line() {
+        check_sprite_slots(MemoryConfig::a1200());
+    }
+
+    fn check_sprite_slots(config: MemoryConfig) {
+        let mut e = Emulator::new(config);
         e.chipset.vpos = 24;
         e.chipset.dmacon = 0x220;
         e.sprites.sprites[3].pt = 0x100;

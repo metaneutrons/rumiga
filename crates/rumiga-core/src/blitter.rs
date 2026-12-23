@@ -294,6 +294,10 @@ impl BlitterState {
         self.word_clocks += 4;
     }
 
+    fn draw_line_dot(&self) -> bool {
+        self.bltcon1 & 0x02 == 0 || !self.line_dot
+    }
+
     // Match the A, B, C and pipelined D positions of blit_cycle_diagram.
     // The initial D slot and any trailing fill slot are idle.
     pub(crate) fn wants_bus(&self) -> bool {
@@ -306,7 +310,9 @@ impl BlitterState {
         }
         let slot = (cost - self.word_clocks) / 2;
         if self.line_mode() {
-            return slot % 2 == 1 && self.bltcon0 & USE_C != 0;
+            // FS-UAE decide_blitter_line: single-dot suppression leaves
+            // the C read in place but releases the D write slot.
+            return self.bltcon0 & USE_C != 0 && (slot == 1 || slot == 3 && self.draw_line_dot());
         }
         let b = self.bltcon0 & USE_B != 0;
         let c = self.bltcon0 & USE_C != 0;
@@ -335,7 +341,9 @@ impl BlitterState {
     }
 
     pub(crate) fn status(&self, control: u16) -> u16 {
-        (control & 0x07ff) | (u16::from(self.busy) << 14) | (u16::from(self.zero) << 13)
+        (control & crate::custom::DMA_CONTROL_MASK)
+            | (u16::from(self.busy) << 14)
+            | (u16::from(self.zero) << 13)
     }
 
     pub(crate) fn delayed_interrupt(&self) -> u16 {
@@ -431,10 +439,9 @@ impl BlitterState {
         if vblitsize == 0 || hblitsize < 2 {
             return;
         }
-        let single = (self.bltcon1 & 0x02) != 0;
         let minterm = (self.bltcon0 & 0xFF) as u8;
 
-        let draw_pixel = !single || !self.line_dot;
+        let draw_pixel = self.draw_line_dot();
         self.line_dot = true;
         let current_addr = self.bltcpt;
         let negative = (self.bltcon1 & 0x40) != 0;

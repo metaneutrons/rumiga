@@ -16,7 +16,11 @@
 )]
 
 mod cpu_bus;
+mod fetch_020;
+mod instruction_cache;
 pub(crate) use cpu_bus::{CpuBus, RESET_FETCH_CLOCKS};
+pub use fetch_020::CpuClock;
+pub use instruction_cache::InstructionCache;
 
 use alloc::vec;
 use alloc::vec::{Drain, Vec};
@@ -38,6 +42,8 @@ const SLOW_RAM_BASE: u32 = 0x00C0_0000;
 const CUSTOM_BASE: u32 = 0x00DF_F000;
 const CUSTOM_END: u32 = 0x00E0_0000;
 
+/// Address bank routed through Gayle's CIA chip selects.
+const CIA_BANK_START: u32 = 0x00BF_0000;
 /// CIA-A base address (odd bytes).
 const CIA_A_BASE: u32 = 0x00BF_E001;
 /// CIA-B base address (even bytes).
@@ -49,6 +55,7 @@ const CIA_END: u32 = 0x00C0_0000;
 const ROM_BASE_256K: u32 = 0x00FC_0000;
 const ROM_BASE_512K: u32 = 0x00F8_0000;
 const ROM_END: u32 = 0x0100_0000;
+pub(crate) const EC020_ADDRESS_MASK: u32 = 0x00ff_ffff;
 
 /// PCMCIA and Gayle address spaces.
 const PCMCIA_COMMON_START: u32 = 0x0060_0000;
@@ -56,7 +63,9 @@ const PCMCIA_COMMON_END: u32 = 0x00A0_0000;
 const PCMCIA_ATTR_START: u32 = 0x00A0_0000;
 const PCMCIA_ATTR_END: u32 = 0x00A8_0000;
 const GAYLE_LOW_START: u32 = 0x00D8_0000;
-const GAYLE_LOW_END: u32 = 0x00DD_0000;
+// FS-UAE memory.cpp maps the clock bank over $DC. Without an RTC,
+// cia.cpp clock_bget leaves both lanes floating.
+const GAYLE_LOW_END: u32 = 0x00DC_0000;
 const GAYLE_HIGH_START: u32 = 0x00DD_0000;
 const GAYLE_HIGH_END: u32 = 0x00DF_0000;
 const GAYLE_IDE_START: u32 = 0x00DA_0000;
@@ -88,6 +97,8 @@ pub struct MemoryConfig {
     pub cpu_type: m68k::CpuType,
     /// Whether CIA accesses use Gayle/Fat Gary single-CIA chip-select decoding.
     pub gayle_cia_decode: bool,
+    /// AGA identification registers (Alice and Lisa).
+    pub aga: bool,
     /// Video standard the chipset runs at.
     ///
     /// Both standards were sold for every model this crate models, so this is a
@@ -96,6 +107,18 @@ pub struct MemoryConfig {
 }
 
 impl MemoryConfig {
+    pub(crate) fn stock_020(&self) -> bool {
+        self.gayle_cia_decode && fetch_020::is_020(self.cpu_type)
+    }
+
+    pub(crate) fn cia_period(&self) -> u8 {
+        if self.stock_020() {
+            crate::cia::E_CLOCK_020
+        } else {
+            crate::cia::E_CLOCK
+        }
+    }
+
     /// Amiga 500 default: 512KB chip, no slow or fast RAM, 256KB ROM.
     #[must_use]
     pub const fn a500() -> Self {
@@ -106,6 +129,7 @@ impl MemoryConfig {
             rom_size: 256 * 1024,
             cpu_type: m68k::CpuType::M68000,
             gayle_cia_decode: false,
+            aga: false,
             video_standard: VideoStandard::Pal,
         }
     }
@@ -120,6 +144,7 @@ impl MemoryConfig {
             rom_size: 512 * 1024,
             cpu_type: m68k::CpuType::M68000,
             gayle_cia_decode: false,
+            aga: false,
             video_standard: VideoStandard::Pal,
         }
     }
@@ -134,6 +159,7 @@ impl MemoryConfig {
             rom_size: 512 * 1024,
             cpu_type: m68k::CpuType::M68000,
             gayle_cia_decode: true,
+            aga: false,
             video_standard: VideoStandard::Pal,
         }
     }
@@ -146,8 +172,9 @@ impl MemoryConfig {
             slow_ram_size: 0,
             fast_ram_size: 0,
             rom_size: 512 * 1024,
-            cpu_type: m68k::CpuType::M68020,
+            cpu_type: m68k::CpuType::M68EC020,
             gayle_cia_decode: true,
+            aga: true,
             video_standard: VideoStandard::Pal,
         }
     }
@@ -160,8 +187,9 @@ const CUSTOM_REG_COUNT: usize = 256;
 #[allow(clippy::struct_excessive_bools)]
 pub struct AmigaMemory {
     config: MemoryConfig,
-    // Last CPU transfer on the 68000 data bus, including instruction fetches.
+    // Last 68000 transfer or the A1200 instruction prefetch bus sample.
     pub(crate) data_bus: u16,
+    pub(crate) instruction_cache: InstructionCache,
     /// Amiga chip RAM buffer.
     pub chip_ram: Vec<u8>,
     /// Optional slow RAM at $C00000.
@@ -236,11 +264,23 @@ pub struct MemoryState {
     pub a2065: crate::a2065::A2065State,
 }
 
+/// Instruction bus state kept across suspend and resume.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CpuTiming {
+    pub clock: CpuClock,
+    pub instruction_cache: InstructionCache,
+}
+
 impl AmigaMemory {
-    pub(crate) fn into_state(self) -> MemoryState {
-        MemoryState {
+    pub(crate) fn into_state(self, clock: CpuClock) -> (MemoryState, CpuTiming) {
+        let timing = CpuTiming {
+            clock,
+            instruction_cache: self.instruction_cache,
+        };
+        let memory = MemoryState {
             config: self.config,
             data_bus: self.data_bus,
+
             chip_ram: self.chip_ram,
             slow_ram: self.slow_ram,
             fast_ram: self.fast_ram,
@@ -263,15 +303,17 @@ impl AmigaMemory {
             gayle_id_cnt: self.gayle_id_cnt.into_inner(),
             ide: self.ide.into_inner(),
             a2065: self.a2065.into_inner().into_state(),
-        }
+        };
+        (memory, timing)
     }
 }
 
 impl MemoryState {
-    pub(crate) fn into_memory(self) -> AmigaMemory {
+    pub(crate) fn into_memory(self, instruction_cache: InstructionCache) -> AmigaMemory {
         AmigaMemory {
             config: self.config,
             data_bus: self.data_bus,
+            instruction_cache,
             chip_ram: self.chip_ram,
             slow_ram: self.slow_ram,
             fast_ram: self.fast_ram,
@@ -298,11 +340,25 @@ impl MemoryState {
     }
 }
 
+impl CpuTiming {
+    pub(crate) fn valid(&self, cpu: m68k::CpuType, config: &MemoryConfig) -> bool {
+        self.clock.valid(cpu)
+            && if fetch_020::is_020(cpu) {
+                self.instruction_cache.valid(
+                    ROM_END.saturating_sub(config.rom_size),
+                    config.chip_ram_size,
+                )
+            } else {
+                self.instruction_cache == InstructionCache::default()
+            }
+    }
+}
+
 impl MemoryState {
     pub(crate) fn matches_configuration(
         &self,
         cpu: m68k::CpuType,
-        standard: VideoStandard,
+        chipset: &crate::chipset::ChipsetState,
     ) -> bool {
         let config = &self.config;
         self.chip_ram.len() == config.chip_ram_size as usize
@@ -312,7 +368,8 @@ impl MemoryState {
             && !self.chip_ram.is_empty()
             && !self.rom.is_empty()
             && config.cpu_type == cpu
-            && config.video_standard == standard
+            && config.video_standard == chipset.video_standard
+            && config.aga == chipset.aga
     }
 }
 
@@ -332,6 +389,7 @@ impl AmigaMemory {
         Self {
             config,
             data_bus: u16::MAX,
+            instruction_cache: InstructionCache::default(),
             chip_ram,
             slow_ram,
             fast_ram,
@@ -641,14 +699,19 @@ impl AmigaMemory {
         }
     }
 
-    // FS-UAE 3.2.35 dummy_get_safe selects the previous transfer's byte
-    // lane. A word read samples both lanes before changing the latch.
+    pub(crate) fn stock_020(&self) -> bool {
+        self.config.stock_020()
+    }
+
+    // FS-UAE 3.2.35 memory.cpp dummy_get_safe. A word samples both
+    // lanes before the latch changes. The stock A1200 uses a 24-bit bus.
     fn floating_byte(&self, addr: u32) -> u8 {
-        if !self.config.gayle_cia_decode
-            && matches!(
-                self.config.cpu_type,
-                m68k::CpuType::M68000 | m68k::CpuType::M68010
-            )
+        if self.stock_020()
+            || (!self.config.gayle_cia_decode
+                && matches!(
+                    self.config.cpu_type,
+                    m68k::CpuType::M68000 | m68k::CpuType::M68010
+                ))
         {
             self.data_bus.to_be_bytes()[(addr & 1) as usize]
         } else {
@@ -656,32 +719,62 @@ impl AmigaMemory {
         }
     }
 
+    fn latch_data(&mut self, value: u16) {
+        if !self.stock_020() {
+            self.data_bus = value;
+        }
+    }
+
+    // FS-UAE newcpu.cpp get_word_ce020_prefetch exposes the high word
+    // of the following aligned longword for either half of the current
+    // one. get_long_ce020_prefetch retains the first word's bus sample.
+    // Only inspect backing storage. Speculative device reads have effects.
+    fn latch_prefetch(&mut self, addr: u32) {
+        if self.stock_020()
+            && let Some(next) = (addr & !3).checked_add(4)
+            && let Some([hi, lo, ..]) = self.ram_or_mirror(next).or_else(|| self.main_rom(next))
+        {
+            self.data_bus = u16::from_be_bytes([*hi, *lo]);
+        }
+    }
+
+    fn ram_or_mirror(&self, addr: u32) -> Option<&[u8]> {
+        if self.overlay && addr < self.config.rom_size {
+            return self.rom.get(addr as usize..);
+        }
+        if addr < CHIP_WINDOW_END {
+            let offset = if addr < self.config.chip_ram_size {
+                addr
+            } else {
+                addr % self.config.chip_ram_size
+            };
+            return self.chip_ram.get(offset as usize..);
+        }
+        if (0x0020_0000..0x00A0_0000).contains(&addr) {
+            return self.fast_ram.get((addr - 0x0020_0000) as usize..);
+        }
+        if let Some(offset) = self.slow_ram_offset(addr) {
+            return self.slow_ram.get(offset..);
+        }
+        if (0x00E0_0000..0x00E8_0000).contains(&addr) {
+            let offset = (addr - 0x00E0_0000) % self.config.rom_size;
+            return self.rom.get(offset as usize..);
+        }
+        None
+    }
+
+    fn main_rom(&self, addr: u32) -> Option<&[u8]> {
+        (self.rom_base()..ROM_END)
+            .contains(&addr)
+            .then(|| &self.rom[(addr - self.rom_base()) as usize..])
+    }
+
     /// Read a byte from the memory map.
     fn read_byte_internal(&mut self, addr: u32) -> u8 {
         let addr = self.decode_address(addr);
 
-        // Overlay: ROM mapped at 0x000000 after reset
-        if self.overlay && addr < self.config.rom_size {
-            return self.rom[addr as usize];
-        }
-
-        // Chip RAM: 0x000000–chip_ram_size (with mirroring)
-        if addr < self.config.chip_ram_size {
-            return self.chip_ram[addr as usize];
-        }
-
-        // Chip RAM mirror (wraps within chip_ram_size)
-        if addr < CHIP_WINDOW_END {
-            let mirrored = addr % self.config.chip_ram_size;
-            return self.chip_ram[mirrored as usize];
-        }
-
-        // Fast RAM: 0x200000–0xA00000
-        if self.config.fast_ram_size > 0 && (0x0020_0000..0x00A0_0000).contains(&addr) {
-            let offset = addr - 0x0020_0000;
-            if offset < self.config.fast_ram_size {
-                return self.fast_ram[offset as usize];
-            }
+        if let Some([byte, ..]) = self.ram_or_mirror(addr) {
+            return *byte;
         }
 
         // PCMCIA common: 0x00600000–0x009FFFFF
@@ -689,9 +782,13 @@ impl AmigaMemory {
             return self.floating_byte(addr);
         }
 
-        // PCMCIA attribute: 0x00A00000–0x00A7FFFF
+        // With no card inserted both A1200 PCMCIA windows float.
         if (PCMCIA_ATTR_START..PCMCIA_ATTR_END).contains(&addr) {
-            return 0xFF;
+            return if self.stock_020() {
+                self.floating_byte(addr)
+            } else {
+                0xff
+            };
         }
 
         // CIA space: 0xBF0000–0xC00000
@@ -707,11 +804,7 @@ impl AmigaMemory {
             return 0xFF;
         }
 
-        if let Some(offset) = self.slow_ram_offset(addr) {
-            return self.slow_ram[offset];
-        }
-
-        // Gayle Low Space: 0x00D80000–0x00DCFFFF
+        // Gayle Low Space: 0x00D80000–0x00DBFFFF
         if self.config.gayle_cia_decode && (GAYLE_LOW_START..GAYLE_LOW_END).contains(&addr) {
             match addr {
                 GAYLE_CS_ADDR => return self.read_gayle_status(),
@@ -760,22 +853,12 @@ impl AmigaMemory {
             };
         }
 
-        // ROM mirror at $E00000-$E7FFFF (ECS Agnus ksmirror_e0)
-        if (0x00E0_0000..0x00E8_0000).contains(&addr) {
-            let offset = (addr - 0x00E0_0000) % self.config.rom_size;
-            return self.rom[offset as usize];
-        }
-
         if let Some(value) = self.a2065.borrow().read_byte(addr) {
             return value;
         }
 
-        // ROM: 0xF80000/0xFC0000–0x1000000
-        if (self.rom_base()..ROM_END).contains(&addr) {
-            let offset = addr - self.rom_base();
-            if offset < self.config.rom_size {
-                return self.rom[offset as usize];
-            }
+        if let Some([byte, ..]) = self.main_rom(addr) {
+            return *byte;
         }
 
         // Includes the Zorro II configuration window when no board responds.
@@ -844,7 +927,7 @@ impl AmigaMemory {
             return;
         }
 
-        // Gayle Low Space: 0x00D80000–0x00DCFFFF
+        // Gayle Low Space: 0x00D80000–0x00DBFFFF
         if self.config.gayle_cia_decode && (GAYLE_LOW_START..GAYLE_LOW_END).contains(&addr) {
             match addr {
                 GAYLE_CS_ADDR => {
@@ -901,6 +984,7 @@ impl AmigaMemory {
     /// Copy the state of another `AmigaMemory` instance.
     pub fn copy_from(&mut self, other: &Self) {
         self.data_bus = other.data_bus;
+        self.instruction_cache.clone_from(&other.instruction_cache);
         self.chip_ram.copy_from_slice(&other.chip_ram);
         self.slow_ram.copy_from_slice(&other.slow_ram);
         self.fast_ram.copy_from_slice(&other.fast_ram);
@@ -963,13 +1047,14 @@ impl AmigaMemory {
 impl AddressBus for AmigaMemory {
     fn read_byte(&mut self, addr: u32) -> u8 {
         let value = self.read_byte_internal(addr);
-        self.data_bus = u16::from_be_bytes([value; 2]);
+        self.latch_data(u16::from_be_bytes([value; 2]));
         value
     }
 
     fn read_word(&mut self, addr: u32) -> u16 {
-        self.data_bus = self.read_word_internal(addr);
-        self.data_bus
+        let value = self.read_word_internal(addr);
+        self.latch_data(value);
+        value
     }
 
     fn read_long(&mut self, addr: u32) -> u32 {
@@ -978,13 +1063,25 @@ impl AddressBus for AmigaMemory {
         (u32::from(hi) << 16) | u32::from(lo)
     }
 
+    fn read_immediate_word(&mut self, addr: u32) -> u16 {
+        let value = self.read_word(addr);
+        self.latch_prefetch(addr);
+        value
+    }
+
+    fn read_immediate_long(&mut self, addr: u32) -> u32 {
+        let value = self.read_long(addr);
+        self.latch_prefetch(addr);
+        value
+    }
+
     fn write_byte(&mut self, addr: u32, value: u8) {
-        self.data_bus = u16::from_be_bytes([value; 2]);
+        self.latch_data(u16::from_be_bytes([value; 2]));
         self.write_byte_internal(addr, value);
     }
 
     fn write_word(&mut self, addr: u32, value: u16) {
-        self.data_bus = value;
+        self.latch_data(value);
         let masked = self.decode_address(addr);
         // IDE Data Register write: all Gayle data-port aliases map to register 0.
         if self.config.gayle_cia_decode && Self::gayle_ide_register(masked) == Some(IDE_DATA_REG) {
@@ -1318,7 +1415,32 @@ mod tests {
     }
 
     #[test]
-    fn pcmcia_unmapped_returns_ff() {
+    fn a1200_open_bus_retains_prefetch_across_data_accesses() {
+        let mut mem = AmigaMemory::new(MemoryConfig::a1200());
+        mem.overlay = false;
+        mem.write_word(0x104, 0x3210);
+        mem.read_immediate_word(0x102);
+        mem.write_word(0x104, 0xabcd);
+        assert_eq!(mem.read_word(0x104), 0xabcd);
+        // FS-UAE PAL A1200 without a card, common and attribute space.
+        for addr in [PCMCIA_COMMON_START, PCMCIA_ATTR_START] {
+            assert_eq!(mem.read_word(addr), 0x3210);
+            assert_eq!(mem.read_byte(addr), 0x32);
+            assert_eq!(mem.read_byte(addr + 1), 0x10);
+        }
+    }
+
+    #[test]
+    fn a1200_prefetch_does_not_speculatively_read_gayle_id() {
+        let mut mem = AmigaMemory::new(MemoryConfig::a1200());
+        mem.read_immediate_word(GAYLE_HIGH_START + 0x0ffe);
+        assert_eq!(mem.gayle_id_cnt.get(), 0);
+        assert_eq!(mem.read_byte(GAYLE_HIGH_START + 0x1000), 0x80);
+        assert_eq!(mem.gayle_id_cnt.get(), 1);
+    }
+
+    #[test]
+    fn pcmcia_unmapped_starts_with_an_undriven_bus() {
         let mut mem = AmigaMemory::new(MemoryConfig::a1200());
         mem.overlay = false;
         assert_eq!(AddressBus::read_byte(&mut mem, 0x0060_0000), 0xFF);

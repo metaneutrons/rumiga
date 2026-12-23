@@ -33,6 +33,8 @@ struct MemoryConfigV1 {
     gayle_cia_decode: bool,
     #[serde(with = "VideoStandardV1")]
     video_standard: VideoStandard,
+    #[serde(default, skip_serializing_if = "super::is_default")]
+    aga: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -235,6 +237,8 @@ struct CiaPairV1 {
     cia_a: CiaState,
     #[serde(with = "CiaStateV1")]
     cia_b: CiaState,
+    #[serde(default, skip_serializing_if = "super::is_default")]
+    timer_phase: u8,
 }
 
 #[derive(Serialize, Deserialize)]
