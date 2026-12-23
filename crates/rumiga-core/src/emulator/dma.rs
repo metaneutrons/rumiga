@@ -105,19 +105,13 @@ impl CustomBus<'_> {
     }
 
     fn project_line(&self, raster: &mut SpillRaster, h: u16) -> SlotPrediction {
-        let SpillRaster {
-            chips,
-            pf,
-            copper,
-            sprites,
-        } = raster;
         // The real scanline runner latches DIW before advancing VPOS.
-        pf.diw_active = pf.vertical_window(chips);
-        let restart = chips.advance_scanline();
+        raster.pf.diw_active = raster.pf.vertical_window(&raster.chips);
+        let restart = raster.chips.advance_scanline();
         let mut display = BitplaneDma::default();
         if restart {
-            copper.restart_vertical_blank();
-            sprites.vertical_blank();
+            raster.copper.restart_vertical_blank();
+            raster.sprites.vertical_blank();
         }
         // Use the same DDF comparator as the real line. A Copper MOVE
         // before DDFSTRT can enable planes that were off at HSYNC.
@@ -127,63 +121,83 @@ impl CustomBus<'_> {
             // complete line. A new VSTOP can reserve slots many lines later.
             if h == crate::events::LINE_CLOCKS
                 && self.memory.timed_cpu_bus()
-                && let Some(fetch) = sprites.fetch_slot(chips, slot)
+                && let Some(fetch) = raster.sprites.fetch_slot(&raster.chips, slot)
             {
-                sprites.fetch_slot_word(fetch, self.memory.chip_ram());
+                raster
+                    .sprites
+                    .fetch_slot_word(fetch, self.memory.chip_ram());
             }
             if !super::CopperState::clock_slot(slot) {
                 continue;
             }
-            if !copper.enabled || copper.state == CopperExecState::Idle {
-                if h == crate::events::LINE_CLOCKS && chips.dmaen(custom::DMA_SPRITE) {
+            if !raster.copper.enabled || raster.copper.state == CopperExecState::Idle {
+                if h == crate::events::LINE_CLOCKS && raster.chips.dmaen(custom::DMA_SPRITE) {
                     continue;
                 }
                 break;
             }
             let end = u32::from(slot) * 2 + 2;
-            display.prepare(pf, chips, clock..end);
+            display.prepare(&raster.pf, &raster.chips, clock..end);
             clock = end;
             if display.plane(slot).is_some() {
                 continue;
             }
-            if let Some(CopperAction::WriteRegister { offset, value }) =
-                copper.dma_slot(self.memory.chip_ram(), chips.vpos, slot, self.blitter.busy)
-            {
-                match offset {
-                    custom::DMACON => {
-                        chips.write_register(offset, value);
-                        display.set_enabled(slot, chips.dmaen(custom::DMA_BITPLANE));
-                        copper.enabled = chips.dmaen(custom::DMA_COPPER);
-                    }
-                    custom::BPLCON0 => pf.bplcon0 = value,
-                    custom::DDFSTRT => pf.ddfstrt = value,
-                    custom::DDFSTOP => {
-                        pf.ddfstop = value;
-                        display.set_stop(slot, value);
-                    }
-                    custom::DIWSTRT => pf.diwstrt = value,
-                    custom::DIWSTOP => pf.diwstop = value,
-                    custom::SPR0PTH..=custom::SPR7PTL => {
-                        sprites.write_pointer(offset, value, self.memory.timed_cpu_bus());
-                    }
-                    custom::COP1LCH..=custom::COP2LCL => {
-                        copper.write_list_pointer(offset, value, self.memory.chip_ram().len());
-                    }
-                    custom::INTREQ if (h - slot) * 2 >= u16::from(crate::cia::PAULA_DELAY) => {
-                        // Only the IPL sample observes this prediction.
-                        // The raster runner commits the register write later.
-                        chips.write_register(offset, value);
-                    }
-                    _ => {}
-                }
-            }
+            self.project_copper_slot(raster, &mut display, slot, h);
         }
-        display.prepare(pf, chips, clock..u32::from(h) * 2 + 1);
+        display.prepare(&raster.pf, &raster.chips, clock..u32::from(h) * 2 + 1);
         SlotPrediction {
             reserved: display.plane(h).is_some()
-                || copper.wants_bus(h)
-                || self.memory.timed_cpu_bus() && sprites.fetch_slot(chips, h).is_some(),
-            interrupts: chips.intreq,
+                || raster.copper.wants_bus(h)
+                || self.memory.timed_cpu_bus()
+                    && raster.sprites.fetch_slot(&raster.chips, h).is_some(),
+            interrupts: raster.chips.intreq,
+        }
+    }
+
+    fn project_copper_slot(
+        &self,
+        raster: &mut SpillRaster,
+        display: &mut BitplaneDma,
+        slot: u16,
+        h: u16,
+    ) {
+        let SpillRaster {
+            chips,
+            pf,
+            copper,
+            sprites,
+        } = raster;
+        let Some(CopperAction::WriteRegister { offset, value }) =
+            copper.dma_slot(self.memory.chip_ram(), chips.vpos, slot, self.blitter.busy)
+        else {
+            return;
+        };
+        match offset {
+            custom::DMACON => {
+                chips.write_register(offset, value);
+                display.set_enabled(slot, chips.dmaen(custom::DMA_BITPLANE));
+                copper.enabled = chips.dmaen(custom::DMA_COPPER);
+            }
+            custom::BPLCON0 => pf.bplcon0 = value,
+            custom::DDFSTRT => pf.ddfstrt = value,
+            custom::DDFSTOP => {
+                pf.ddfstop = value;
+                display.set_stop(slot, value);
+            }
+            custom::DIWSTRT => pf.diwstrt = value,
+            custom::DIWSTOP => pf.diwstop = value,
+            custom::SPR0PTH..=custom::SPR7PTL => {
+                sprites.write_pointer(offset, value, self.memory.timed_cpu_bus());
+            }
+            custom::COP1LCH..=custom::COP2LCL => {
+                copper.write_list_pointer(offset, value, self.memory.chip_ram().len());
+            }
+            custom::INTREQ if (h - slot) * 2 >= u16::from(crate::cia::PAULA_DELAY) => {
+                // Only the IPL sample observes this prediction.
+                // The raster runner commits the register write later.
+                chips.write_register(offset, value);
+            }
+            _ => {}
         }
     }
 

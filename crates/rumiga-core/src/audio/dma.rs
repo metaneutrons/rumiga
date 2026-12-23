@@ -85,6 +85,18 @@ impl AudioState {
     }
 
     pub(crate) fn tick_dma(&mut self, h: u16, ram: &[u8], intreq: u16) -> u16 {
+        let mut irq = self.advance_periods(intreq);
+        // A transfer starts on the arriving edge. Its bus reservation
+        // remains visible to a CPU request for that same colour clock.
+        let slot = h + 1;
+        if self.owns_slot(slot) {
+            let i = usize::from((slot - 13) / 2);
+            irq |= self.fetch_word(i, ram);
+        }
+        irq
+    }
+
+    fn advance_periods(&mut self, intreq: u16) -> u16 {
         let mut irq = 0;
         for (i, ch) in self.channels.iter_mut().enumerate() {
             self.dma.irq_delay[i] = self.dma.irq_delay[i].saturating_sub(2);
@@ -116,43 +128,42 @@ impl AudioState {
                 ch.period_counter = ch.period;
             }
         }
-        // A transfer starts on the arriving edge. Its bus reservation
-        // remains visible to a CPU request for that same colour clock.
-        let slot = h + 1;
-        if self.owns_slot(slot) {
-            let i = usize::from((slot - 13) / 2);
-            let ch = &mut self.channels[i];
-            ch.dat = (ch.ptr as usize)
-                .checked_rem(ram.len())
-                .and_then(|addr| ram.get(addr..addr + 2))
-                .map_or(0, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
-            ch.ptr = if ch.phase == AudioPhase::Prime || ch.len_counter == 1 {
-                ch.ptr_reload
-            } else {
-                ch.ptr.wrapping_add(2)
-            };
-            match ch.phase {
-                AudioPhase::Idle => {}
-                AudioPhase::Prime => {
-                    irq |= custom::INT_AUD0 << i;
-                    self.dma.irq_delay[i] = crate::cia::PAULA_DELAY;
-                    self.dma.requests |= 1 << i;
-                    if ch.len_counter != 1 {
-                        ch.len_counter = ch.len_counter.wrapping_sub(1);
-                    }
-                    ch.phase = AudioPhase::First;
+        irq
+    }
+
+    fn fetch_word(&mut self, i: usize, ram: &[u8]) -> u16 {
+        let mut irq = 0;
+        let ch = &mut self.channels[i];
+        ch.dat = (ch.ptr as usize)
+            .checked_rem(ram.len())
+            .and_then(|addr| ram.get(addr..addr + 2))
+            .map_or(0, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
+        ch.ptr = if ch.phase == AudioPhase::Prime || ch.len_counter == 1 {
+            ch.ptr_reload
+        } else {
+            ch.ptr.wrapping_add(2)
+        };
+        match ch.phase {
+            AudioPhase::Idle => {}
+            AudioPhase::Prime => {
+                irq |= custom::INT_AUD0 << i;
+                self.dma.irq_delay[i] = crate::cia::PAULA_DELAY;
+                self.dma.requests |= 1 << i;
+                if ch.len_counter != 1 {
+                    ch.len_counter = ch.len_counter.wrapping_sub(1);
                 }
-                AudioPhase::First => {
-                    ch.play_word();
-                    self.dma.requests |= 1 << i;
-                }
-                AudioPhase::Playing(_) => {
-                    if ch.len_counter == 1 {
-                        ch.len_counter = ch.len;
-                        ch.irq_pending = true;
-                    } else {
-                        ch.len_counter = ch.len_counter.wrapping_sub(1);
-                    }
+                ch.phase = AudioPhase::First;
+            }
+            AudioPhase::First => {
+                ch.play_word();
+                self.dma.requests |= 1 << i;
+            }
+            AudioPhase::Playing(_) => {
+                if ch.len_counter == 1 {
+                    ch.len_counter = ch.len;
+                    ch.irq_pending = true;
+                } else {
+                    ch.len_counter = ch.len_counter.wrapping_sub(1);
                 }
             }
         }
