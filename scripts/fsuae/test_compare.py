@@ -72,7 +72,7 @@ class BootProfile(unittest.TestCase):
                                 record.profile(argparse.ArgumentParser())
 
     def test_level_run_needs_the_game_disk_and_uses_a_separate_trace(self):
-        for flags in ([], ["--game", "stardust"], ["--game", "turrican2", "--interactive"]):
+        for flags in ([], ["--game", "turrican2", "--interactive"]):
             with (patch("sys.argv", ["record.py", "--level", *flags]),
                   redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
                 record.profile(argparse.ArgumentParser())
@@ -88,6 +88,49 @@ class BootProfile(unittest.TestCase):
             self.assertEqual(record.field_count(args.replay), 4250)
             self.assertEqual(compare.reference_profile(args),
                              (" --game turrican2 --level", record.TURRICAN_LEVEL.trace_sha256))
+
+    def test_stardust_level_uses_the_same_private_disks_on_both_hosts(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
+            root = Path(directory).resolve()
+            disk = root / "disk1.adf"
+            disk.write_bytes(bytes(record.ADF_SIZE))
+            os.environ["RUMIGA_SUPER_STARDUST_ADF"] = str(disk)
+            os.environ["RUMIGA_DF0_AT_42"] = "stray"
+            with (patch("sys.argv", ["record.py", "--game", "stardust", "--level"]),
+                  patch.object(record, "digest", return_value=record.GAMES["stardust"].disk_sha256)):
+                args, output = record.profile(argparse.ArgumentParser())
+            self.assertEqual(output, record.OUT / "game-boots/stardust/level")
+            self.assertEqual(record.field_count(args.replay), 8100)
+            self.assertNotIn("RUMIGA_DF0_AT_42", record.trace_env(None))
+            # Missing media must leave an earlier capture untouched.
+            candidate = root / "rumiga-full.bin"
+            candidate.write_bytes(b"previous")
+            with (patch.object(compare, "profile", return_value=(args, root)),
+                  patch.object(compare, "check_reference") as check,
+                  redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                compare.main()
+            check.assert_not_called()
+            self.assertEqual(candidate.read_bytes(), b"previous")
+            with self.assertRaisesRegex(ValueError, "DISK2_ADF"):
+                record.trace_env(args.replay, disk)
+            for n in (2, 6):
+                (root / f"disk{n}.adf").write_bytes(bytes([n]) * record.ADF_SIZE)
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                record.trace_env(args.replay, disk)
+            run = root / "run"
+            run.mkdir()
+            (run / "boot.adf").write_bytes(disk.read_bytes())
+            with patch.object(record, "STARDUST_DISKS",
+                              {n: record.digest(root / f"disk{n}.adf") for n in (2, 6)}):
+                ref = record.trace_env(args.replay, disk, run)
+                host = record.trace_env(args.replay, disk)
+            for field, number in args.replay.swaps:
+                key = f"RUMIGA_DF0_AT_{field}"
+                if number == 0:
+                    self.assertEqual((ref[key], host[key]), ("", ""))
+                else:
+                    self.assertEqual(Path(host[key]), root / f"disk{number}.adf")
+                    self.assertEqual((run / ref[key]).read_bytes(), Path(host[key]).read_bytes())
 
     def test_extended_stardust_keeps_the_cold_boot_and_uses_no_input(self):
         for flags in ([], ["--game", "turrican2"], ["--game", "stardust", "--interactive"]):

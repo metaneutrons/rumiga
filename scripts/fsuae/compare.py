@@ -188,6 +188,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="require exact execution and field timing")
     args, output = profile(parser)
+    try:
+        env = trace_env(args.replay, args.disk)
+    except ValueError as error:
+        parser.error(str(error))
     reference = check_reference(parser, args, output)
     candidate = output / "rumiga-full.bin"
     with candidate.open("wb") as stream:
@@ -195,7 +199,7 @@ def main():
                         "--no-default-features", "--example", "uae_trace", "--",
                         *(["--a1200"] if args.machine == A1200 else []), args.machine.rom,
                         *([args.disk] if args.disk else [])],
-                       cwd=ROOT, stdout=stream, check=True, env=trace_env(args.replay))
+                       cwd=ROOT, stdout=stream, check=True, env=env)
     checkpoint = GAMES[args.game].checkpoint if args.game else None
     if args.replay and args.replay.checkpoint:
         checkpoint = args.replay.checkpoint
