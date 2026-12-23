@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Fabian Schmieder
 
-//! Private A500 PAL trace. See scripts/fsuae/probe.inc for the reference producer.
+//! Private PAL trace. See scripts/fsuae/probe.inc for the reference producer.
 
 use rumiga_core::{emulator::Emulator, memory::MemoryConfig, replay::InputRecording};
 use std::io::{self, BufWriter, Write};
@@ -50,12 +50,17 @@ fn record(
 }
 
 fn main() -> io::Result<()> {
-    let rom = std::env::args_os()
-        .nth(1)
-        .expect("expected Kickstart 1.3 path");
-    let mut machine = Emulator::new(MemoryConfig::a500());
+    let mut args = std::env::args_os().skip(1).peekable();
+    let config = if args.peek().is_some_and(|arg| arg == "--a1200") {
+        args.next();
+        MemoryConfig::a1200()
+    } else {
+        MemoryConfig::a500()
+    };
+    let rom = args.next().expect("expected Kickstart path");
+    let mut machine = Emulator::new(config);
     machine.load_rom(&std::fs::read(rom)?);
-    if let Some(disk) = std::env::args_os().nth(2) {
+    if let Some(disk) = args.next() {
         machine.mount_boot_floppy(0, std::fs::read(disk)?);
     }
     let fields = std::env::var("RUMIGA_FIELDS")

@@ -36,6 +36,9 @@ def build(archive):
     shutil.copyfile(HERE / "probe.inc", source / "src/rumiga.inc")
     insert(cpu, "#ifndef CPUEMU_11\n\nstatic void m68k_run_1 (void)", '#include "rumiga.inc"\n')
     insert(cpu, "r->opcode = r->ir;\n\n#if DEBUG_CD32CDTVIO", "rumiga_dispatch();\n                ")
+    # m68k_run_2ce takes its opcode from IRC, unlike the 68000 IR.
+    insert(cpu, "r->opcode = regs.irc;\n#if 0\n\t\t\t\tprevopcode = r->opcode;",
+           "rumiga_dispatch();\n\t\t\t\t")
     insert(source / "src/fs-uae/main.c", "fs_uae_record_frame(g_fs_uae_frame);", """
     extern int rumiga_sample(unsigned int);
     if (rumiga_sample(g_fs_uae_frame)) fs_emu_quit();

@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Compare A500 PAL dispatches and frame boundaries from two isolated runs."""
+"""Compare PAL dispatches and frame boundaries from two isolated runs."""
 import argparse
+from collections import deque
 import subprocess
 from itertools import zip_longest
 
-from record import (ADF, MOUSE_INPUT, ROM, ROOT, ROW, digest, field_count,
+from record import (A1200, GAMES, ROOT, ROW, TURRICAN_LEVEL, digest, field_count,
                     profile, trace_env)
 
 REFERENCE_SHA256 = "f23001269799a9bf2d424e8e13c2d7d0b4fdc844c2fee2c930c19f2911e308fe"
 WORKBENCH_SHA256 = "7055bfa4599c571daeb4c268891f5396f32bf386c697bc2a1827b1d8aa2403f1"
-INTERACTIVE_SHA256 = "1855ed38de55ecb972a14d20848ad42390b586ea4dd92f536a5163f30b2d21e9"
 MISSING = 0xffffffff
 # FS-UAE caches BBUSY and BZERO on DMACONR reads. All other bits must agree.
 CACHED_BLITTER = 0x6000
@@ -49,7 +49,7 @@ def compare_timing(frames_a, frames_b, origin_a, origin_b, check_fields):
     durations = zip(periods(frames_a, origin_a), periods(frames_b, origin_b), strict=True)
     matches = sum(a == b for a, b in durations)
     drift = (frames_b[-1][5] - origin_b) - (frames_a[-1][5] - origin_a)
-    print(f"Matching field lengths: {matches}/{fields}. Final Rumiga drift: {drift:+} CPU clocks.")
+    print(f"Matching field lengths: {matches}/{fields}. Final Rumiga drift: {drift:+} base clocks.")
     if check_fields and (matches != fields or drift):
         raise SystemExit(f"field timing differs: {matches}/{fields} matching lengths, drift {drift:+}")
 
@@ -105,7 +105,18 @@ def check_execution(first):
         raise SystemExit(f"{key} differs at dispatch {index}")
 
 
-def compare(reference, candidate, *, fields, check_fields=False):
+def checkpoint_field(path, sequence, fields):
+    """Locate a PC sequence independently of the other machine's dispatch count."""
+    frames = []
+    recent = deque(maxlen=len(sequence))
+    for row in dispatches(path, frames, fields):
+        recent.append((row[2], len(frames) + 1))
+        if row[2] == sequence[-1] and tuple(pc for pc, _ in recent) == sequence:
+            return recent[0][1]
+    return None
+
+
+def compare(reference, candidate, *, fields, check_fields=False, checkpoint=None):
     frames_a, frames_b = [], []
     left, right = dispatches(reference, frames_a, fields), dispatches(candidate, frames_b, fields)
     first = {}
@@ -119,12 +130,21 @@ def compare(reference, candidate, *, fields, check_fields=False):
         if b[3] == MISSING:
             unknown += 1
         compare_dispatch(i, a, b, origin_a, origin_b, first)
-        if "PC" not in first:
+        if "PC" in first:
+            print(f"PC split at field {len(frames_a) + 1} line {a[6]} / "
+                  f"field {len(frames_b) + 1} line {b[6]} (FS-UAE / Rumiga).")
+        else:
             matched += 1
     print(f"Matching PCs: {matched:,}. Unavailable opcodes: {unknown}.")
     print("First differences by dispatch (zero-based), FS-UAE / Rumiga")
     for field, (index, x, y) in first.items():
         print(f"  {field:<24} {index:>9}  {x:08x} / {y:08x}")
+    if checkpoint:
+        a, b = (checkpoint_field(path, checkpoint, fields) for path in (reference, candidate))
+        print(f"PC sequence at ${checkpoint[0]:06X}, first field (FS-UAE / Rumiga): "
+              f"{a or 'missing'} / {b or 'missing'}")
+        if check_fields and (a is None or b is None):
+            raise SystemExit("missing game checkpoint")
     compare_timing(frames_a, frames_b, origin_a, origin_b, check_fields)
     compare_samples(frames_a, frames_b, origin_a, origin_b, check_fields)
     compare_dma(frames_a, frames_b, check_fields)
@@ -135,8 +155,12 @@ def compare(reference, candidate, *, fields, check_fields=False):
 
 
 def reference_profile(args):
-    if args.interactive:
-        return " --interactive", INTERACTIVE_SHA256
+    if args.replay:
+        game = f" --game {args.game}" if args.game else ""
+        flag = "--level" if args.replay == TURRICAN_LEVEL else "--interactive"
+        return f"{game} {flag}", args.replay.trace_sha256
+    if args.game:
+        return f" --game {args.game}", GAMES[args.game].trace_sha256
     if args.workbench:
         return " --workbench", WORKBENCH_SHA256
     return "", REFERENCE_SHA256
@@ -147,30 +171,37 @@ def check_reference(parser, args, output):
     reference = output / "fsuae-full.bin"
     if not reference.is_file():
         parser.error(f"run scripts/fsuae/record.py{flag} first")
-    if args.workbench and digest(ADF) != (output / "adf.sha256").read_text().strip():
+    if args.disk and digest(args.disk) != (output / "adf.sha256").read_text().strip():
         parser.error("different disk images, record a matching reference")
-    if args.interactive and digest(MOUSE_INPUT) != (output / "input.sha256").read_text().strip():
-        parser.error("different mouse input, record a matching reference")
+    if args.replay and digest(args.replay.path) != (output / "input.sha256").read_text().strip():
+        parser.error("different input recording, record a matching reference")
     if args.check and digest(reference) != expected:
-        parser.error("reference differs from the pinned KS 1.3 run, omit --check for diagnosis")
-    if digest(ROM) != (output / "rom.sha256").read_text().strip():
+        parser.error("reference differs from the pinned run, omit --check for diagnosis")
+    if not args.machine.rom.is_file():
+        parser.error(f"Expected a private {args.machine.model} ROM at {args.machine.rom}")
+    if digest(args.machine.rom) != (output / "rom.sha256").read_text().strip():
         parser.error("different ROMs, record a matching reference")
     return reference
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="require exact KS 1.3 execution and field timing")
+    parser.add_argument("--check", action="store_true", help="require exact execution and field timing")
     args, output = profile(parser)
     reference = check_reference(parser, args, output)
     candidate = output / "rumiga-full.bin"
     with candidate.open("wb") as stream:
         subprocess.run(["cargo", "run", "--release", "--locked", "-p", "rumiga-desktop",
-                        "--no-default-features", "--example", "uae_trace", "--", ROM,
-                        *([ADF] if args.workbench else [])],
-                       cwd=ROOT, stdout=stream, check=True, env=trace_env(args.interactive))
+                        "--no-default-features", "--example", "uae_trace", "--",
+                        *(["--a1200"] if args.machine == A1200 else []), args.machine.rom,
+                        *([args.disk] if args.disk else [])],
+                       cwd=ROOT, stdout=stream, check=True, env=trace_env(args.replay))
+    checkpoint = GAMES[args.game].checkpoint if args.game else None
+    if args.replay:
+        checkpoint = args.replay.checkpoint
     compare(reference, candidate, check_fields=args.check,
-            fields=field_count(args.interactive))
+            fields=field_count(args.replay),
+            checkpoint=checkpoint)
 
 
 if __name__ == "__main__":

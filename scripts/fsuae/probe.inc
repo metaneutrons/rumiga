@@ -5,7 +5,7 @@
 static uint32_t dispatches;
 static bool complete;
 
-// Replay the mouse subset of rumiga.input-recording.v1 at field boundaries.
+// Replay the mouse and joystick subset of rumiga.input-recording.v1 at field boundaries.
 // JOYSET takes absolute counter values. X and Y wrap independently.
 static void rumiga_input(uint32_t frame)
 {
@@ -35,6 +35,14 @@ static void rumiga_input(uint32_t frame)
         } else if (!strcmp(action, "buttons")) {
             if (!inputdevice_uaelib("JOY1_FIRE_BUTTON", x, 1, false)
                 || !inputdevice_uaelib("JOY1_2ND_BUTTON", y, 1, false)) abort();
+        } else if (!strcmp(action, "stick")) {
+            static const char *directions[] = {
+                "JOY2_LEFT", "JOY2_RIGHT", "JOY2_UP", "JOY2_DOWN"
+            };
+            if (x < 0 || x > 15 || (y != 0 && y != 1)) abort();
+            for (int bit = 0; bit < 4; ++bit)
+                if (!inputdevice_uaelib(directions[bit], (x >> bit) & 1, 1, false)) abort();
+            if (!inputdevice_uaelib("JOY2_FIRE_BUTTON", y, 1, false)) abort();
         } else abort();
         next = 0;
     }
@@ -48,7 +56,8 @@ extern "C" int rumiga_sample(uint32_t frame)
     complete = frame == limit;
     static FILE *out = fopen(getenv("RUMIGA_TRACE"), "wb");
     static_assert(sizeof(unsigned long) == 8, "need a 64-bit cycle counter");
-    if (!out || !currprefs.cpu_cycle_exact || currprefs.cpu_model != 68000)
+    if (!out || !currprefs.cpu_cycle_exact
+        || (currprefs.cpu_model != 68000 && currprefs.cpu_model != 68020))
         abort();
 
     const uint32_t sr = (regs.t1 << 15) | (regs.t0 << 14) | (regs.s << 13)
@@ -58,7 +67,7 @@ extern "C" int rumiga_sample(uint32_t frame)
     row[0] = frame;
     row[1] = dispatches;
     row[2] = m68k_getpc();
-    row[3] = regs.ir;
+    row[3] = currprefs.cpu_model == 68020 ? regs.irc : regs.ir;
     row[4] = sr;
     row[5] = get_cycles() / (CYCLE_UNIT / 2);
     row[6] = vpos;

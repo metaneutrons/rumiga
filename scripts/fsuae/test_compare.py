@@ -41,6 +41,72 @@ class BootProfile(unittest.TestCase):
                     _, boot = record.profile(argparse.ArgumentParser())
                     self.assertEqual(boot, empty / "workbench13")
 
+    def test_game_profiles_require_the_first_disk_and_isolate_recordings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            disk = Path(directory).resolve() / "boot.adf"
+            disk.write_bytes(bytes(record.ADF_SIZE))
+            for name, machine in (("turrican2", record.A500), ("stardust", record.A1200)):
+                game = record.GAMES[name]
+                argv = ["record.py", "--game", name]
+                with (self.subTest(name=name), patch.dict(os.environ, {game.disk_env: str(disk)}),
+                      patch("sys.argv", argv), redirect_stderr(io.StringIO())):
+                    with self.assertRaises(SystemExit):
+                        record.profile(argparse.ArgumentParser())
+                    with patch.object(record, "digest", return_value=game.disk_sha256):
+                        args, output = record.profile(argparse.ArgumentParser())
+                        self.assertEqual(args.machine, machine)
+                        self.assertEqual(args.disk, disk)
+                        self.assertEqual(output, record.OUT / "game-boots" / name)
+                        self.assertEqual(compare.reference_profile(args)[1], game.trace_sha256)
+                        if name == "turrican2":
+                            with patch("sys.argv", argv + ["--interactive"]):
+                                run, dest = record.profile(argparse.ArgumentParser())
+                            self.assertEqual(dest, output / "mouse")
+                            self.assertEqual(run.disk, args.disk)
+                            self.assertEqual(run.replay, record.TURRICAN_REPLAY)
+                            self.assertEqual(record.trace_env(run.replay)["RUMIGA_FIELDS"], "2500")
+                            self.assertEqual(compare.reference_profile(run),
+                                             (" --game turrican2 --interactive", run.replay.trace_sha256))
+                        for flag in (["--workbench", "--interactive"] if name == "stardust" else ["--workbench"]):
+                            with patch("sys.argv", argv + [flag]), self.assertRaises(SystemExit):
+                                record.profile(argparse.ArgumentParser())
+
+    def test_level_run_needs_the_game_disk_and_uses_a_separate_trace(self):
+        for flags in ([], ["--game", "stardust"], ["--game", "turrican2", "--interactive"]):
+            with (patch("sys.argv", ["record.py", "--level", *flags]),
+                  redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                record.profile(argparse.ArgumentParser())
+        with tempfile.TemporaryDirectory() as directory:
+            disk = Path(directory) / "game.adf"
+            disk.write_bytes(bytes(record.ADF_SIZE))
+            game = record.GAMES["turrican2"]
+            with (patch.dict(os.environ, {game.disk_env: str(disk)}),
+                  patch.object(record, "digest", return_value=game.disk_sha256),
+                  patch("sys.argv", ["record.py", "--game", "turrican2", "--level"])):
+                args, output = record.profile(argparse.ArgumentParser())
+            self.assertEqual(output, record.OUT / "game-boots/turrican2/level")
+            self.assertEqual(record.field_count(args.replay), 4250)
+            self.assertEqual(compare.reference_profile(args),
+                             (" --game turrican2 --level", record.TURRICAN_LEVEL.trace_sha256))
+
+    def test_a1200_config_and_effective_settings_must_agree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory)
+            config = record.write_config(run, "boot.adf", record.A1200).read_text().splitlines()
+            for item in ("amiga_model = A1200", "chip_memory = 2048", "uae_chipset = aga"):
+                self.assertIn(item, config)
+            settings = run / "logs/debug.uae"
+            settings.parent.mkdir()
+            values = ["floppy0=boot.adf", "chipmem_size=4", "bogomem_size=0", "fastmem_size=0",
+                      "ntsc=false", "chipset=aga", "cpu_model=68020", "cpu_cycle_exact=true",
+                      "cpu_24bit_addressing=true", "cpu_speed=real", "blitter_cycle_exact=true",
+                      "nr_floppies=1", "floppy_speed=100", f"kickstart_rom_file={record.A1200.rom}"]
+            settings.write_text("\n".join(values))
+            record.check_settings(run, run, "boot.adf", record.A1200)
+            settings.write_text(settings.read_text().replace("68020", "68000"))
+            with self.assertRaisesRegex(ValueError, "cpu_model"):
+                record.check_settings(run, run, "boot.adf", record.A1200)
+
     def test_reference_binary_must_be_a_local_file(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory).resolve()
@@ -49,7 +115,7 @@ class BootProfile(unittest.TestCase):
             with patch.object(record, "OUT", output):
                 with self.assertRaisesRegex(ValueError, "local FS-UAE"):
                     record.reference_binary()
-                program.symlink_to(record.MOUSE_INPUT)
+                program.symlink_to(record.WORKBENCH_REPLAY.path)
                 with self.assertRaisesRegex(ValueError, "local FS-UAE"):
                     record.reference_binary()
                 program.unlink()
@@ -65,14 +131,14 @@ class BootProfile(unittest.TestCase):
             self.assertTrue(args.workbench)
             self.assertEqual(out, record.OUT / "workbench13-mouse")
         with patch.dict(os.environ, RUMIGA_MOUSE_INPUT="other", RUMIGA_FIELDS="9"):
-            self.assertNotIn("RUMIGA_MOUSE_INPUT", record.trace_env(False))
-            self.assertEqual(record.trace_env(False)["RUMIGA_FIELDS"], "1200")
-            env = record.trace_env(True)
-            self.assertEqual(env["RUMIGA_MOUSE_INPUT"], str(record.MOUSE_INPUT))
+            self.assertNotIn("RUMIGA_MOUSE_INPUT", record.trace_env(None))
+            self.assertEqual(record.trace_env(None)["RUMIGA_FIELDS"], "1200")
+            env = record.trace_env(record.WORKBENCH_REPLAY)
+            self.assertEqual(env["RUMIGA_MOUSE_INPUT"], str(record.WORKBENCH_REPLAY.path))
             self.assertEqual(env["RUMIGA_FIELDS"], "4000")
 
     def test_changed_inputs_stop_comparison_before_launch(self):
-        for mouse, message in [(False, "different disk images"), (True, "different mouse input")]:
+        for mouse, message in [(False, "different disk images"), (True, "different input recording")]:
             with self.subTest(mouse=mouse), tempfile.TemporaryDirectory() as directory:
                 out = Path(directory)
                 disk = out / "boot.adf"
@@ -83,10 +149,11 @@ class BootProfile(unittest.TestCase):
                     (out / "input.sha256").write_text("different")
                 else:
                     disk.write_bytes(b"X" + bytes(record.ADF_SIZE - 1))
-                options = argparse.Namespace(workbench=True, interactive=mouse, check=False)
+                options = argparse.Namespace(workbench=True, interactive=mouse, check=False,
+                                             replay=record.WORKBENCH_REPLAY if mouse else None,
+                                             machine=record.A500, game=None, disk=disk)
                 error = io.StringIO()
-                with (patch.object(compare, "ADF", disk),
-                      patch.object(compare, "profile", return_value=(options, out)),
+                with (patch.object(compare, "profile", return_value=(options, out)),
                       patch.object(compare.subprocess, "run") as run,
                       redirect_stderr(error), self.assertRaises(SystemExit)):
                     compare.main()
@@ -106,6 +173,16 @@ class Comparison(unittest.TestCase):
     def compare(self, *, check_fields=False):
         with redirect_stdout(self.output):
             return compare.compare(self.left, self.right, fields=1, check_fields=check_fields)
+
+    def test_checkpoint_counts_fields_without_matching_boundary_pcs(self):
+        trace(self.left, (1, "PC", 42), (2, "PC", 44), (4, "PC", 46))
+        self.assertEqual(compare.checkpoint_field(self.left, (42, 44), 1), 1)
+        self.assertIsNone(compare.checkpoint_field(self.left, (46,), 1))
+        with self.left.open("ab") as stream:
+            stream.write(compare.ROW.pack(0, 4, 48, *([0] * 26)))
+            stream.write(compare.ROW.pack(2, 5, 0, *([0] * 26)))
+        self.assertEqual(compare.checkpoint_field(self.left, (48,), 2), 2)
+        self.assertEqual(compare.checkpoint_field(self.left, (0, 48), 2), 1)
 
     def test_clock_origin_is_relative(self):
         trace(self.right, *((i, "clocks", i * 10 + 8) for i in range(5)))
