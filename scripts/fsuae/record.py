@@ -43,7 +43,8 @@ STARDUST_EXTENDED = Replay(None, 2400,
 STARDUST_LEVEL = Replay(HERE / "stardust-level.input", 8100,
                         "ab0b955297415e598504c5abb471c8a51174d4af16d35f1fa66f76d57838d668",
                         (0x435F6, 0x435FE, 0x43600, 0x43608, 0x43C32), flag="--level",
-                        swaps=((1300, 0), (1364, 6), (2130, 0), (2192, 1), (5200, 0), (5260, 2)))
+                        swaps=((1300, 0), (1364, 6), (2130, 0),
+                               (2192, 1), (5200, 0), (5260, 2)))
 STARDUST_DISKS = {
     2: "2e4f1fbca9dd194882870e8cea88be4bb5c4d3ad7d38218acf9ad24287b010c2",
     6: "326de9523dead5065bddfbaee51181582444c9ce6c6cbd6d2c5d4d08eba8da37",
@@ -96,11 +97,13 @@ def swap_images(replay, disk, run):
     images = {0: "", 1: "boot.adf" if run else str(disk)}
     for number, expected in STARDUST_DISKS.items():
         key = f"RUMIGA_SUPER_STARDUST_DISK{number}_ADF"
-        source = Path(os.environ.get(key, disk.with_name(f"disk{number}.adf"))).resolve()
-        if not source.is_file() or source.stat().st_size != ADF_SIZE or digest(source) != expected:
-            raise ValueError(f"Set {key} to private Super Stardust disk {number} with SHA-256 {expected}")
+        name = f"disk{number}.adf"
+        source = Path(os.environ.get(key, disk.with_name(name))).resolve()
+        if (not source.is_file() or source.stat().st_size != ADF_SIZE
+                or digest(source) != expected):
+            raise ValueError(f"Set {key} to private Super Stardust disk {number} "
+                             f"with SHA-256 {expected}")
         if run:
-            name = f"disk{number}.adf"
             (run / name).write_bytes(source.read_bytes())
             images[number] = name
         else:
@@ -130,7 +133,7 @@ def profile(parser):
     inputs.add_argument("--extended", action="store_true",
                         help="run Super Stardust for 2,400 fields without input")
     inputs.add_argument("--level", action="store_true",
-                        help="replay the first playable level of Turrican II or Super Stardust")
+                        help="replay the first level of Turrican II or Super Stardust")
     inputs.add_argument("--interactive", action="store_true",
                         help="double-click the Workbench disk icon or leave the Turrican II intro")
     parser.add_argument("--game", choices=GAMES, help="cold boot the pinned first disk in DF0")
@@ -259,9 +262,11 @@ def record(output, machine, disk, replay=None):
             identity = digest(run / drive)
         config = write_config(run, drive, machine)
         trace = run / "reference.bin"
-        env = dict(trace_env(replay, disk, run), HOME=directory, RUMIGA_TRACE=str(trace))
+        env = trace_env(replay, disk, run)
+        env.update(HOME=directory, RUMIGA_TRACE=str(trace))
         timeout = 900 if replay and replay.swaps else 120
-        subprocess.run([executable, config], cwd=run, env=env, check=True, timeout=timeout)
+        subprocess.run([executable, config], cwd=run, env=env, check=True,
+                       timeout=timeout)
         check_settings(run, output, drive, machine)
         check_trace(trace, fields)
         reference = output / "fsuae-full.bin"

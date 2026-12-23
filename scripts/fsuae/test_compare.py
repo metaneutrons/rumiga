@@ -90,14 +90,16 @@ class BootProfile(unittest.TestCase):
                              (" --game turrican2 --level", record.TURRICAN_LEVEL.trace_sha256))
 
     def test_stardust_level_uses_the_same_private_disks_on_both_hosts(self):
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.dict(os.environ, {}, clear=True)):
             root = Path(directory).resolve()
             disk = root / "disk1.adf"
             disk.write_bytes(bytes(record.ADF_SIZE))
             os.environ["RUMIGA_SUPER_STARDUST_ADF"] = str(disk)
             os.environ["RUMIGA_DF0_AT_42"] = "stray"
             with (patch("sys.argv", ["record.py", "--game", "stardust", "--level"]),
-                  patch.object(record, "digest", return_value=record.GAMES["stardust"].disk_sha256)):
+                  patch.object(record, "digest",
+                               return_value=record.GAMES["stardust"].disk_sha256)):
                 args, output = record.profile(argparse.ArgumentParser())
             self.assertEqual(output, record.OUT / "game-boots/stardust/level")
             self.assertEqual(record.field_count(args.replay), 8100)
@@ -120,8 +122,8 @@ class BootProfile(unittest.TestCase):
             run = root / "run"
             run.mkdir()
             (run / "boot.adf").write_bytes(disk.read_bytes())
-            with patch.object(record, "STARDUST_DISKS",
-                              {n: record.digest(root / f"disk{n}.adf") for n in (2, 6)}):
+            hashes = {n: record.digest(root / f"disk{n}.adf") for n in (2, 6)}
+            with patch.object(record, "STARDUST_DISKS", hashes):
                 ref = record.trace_env(args.replay, disk, run)
                 host = record.trace_env(args.replay, disk)
             for field, number in args.replay.swaps:
@@ -130,7 +132,8 @@ class BootProfile(unittest.TestCase):
                     self.assertEqual((ref[key], host[key]), ("", ""))
                 else:
                     self.assertEqual(Path(host[key]), root / f"disk{number}.adf")
-                    self.assertEqual((run / ref[key]).read_bytes(), Path(host[key]).read_bytes())
+                    self.assertEqual((run / ref[key]).read_bytes(),
+                                     Path(host[key]).read_bytes())
 
     def test_extended_stardust_keeps_the_cold_boot_and_uses_no_input(self):
         for flags in ([], ["--game", "turrican2"], ["--game", "stardust", "--interactive"]):
