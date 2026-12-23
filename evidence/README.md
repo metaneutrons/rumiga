@@ -34,7 +34,7 @@ Use Python 3.12+, Rust, a 64-bit little-endian build host, a graphical session
 and the native dependencies for building FS-UAE. Tested on Apple Silicon with
 Xcode and Homebrew (including SDL2, gettext, GLib, libmpeg2 and pkg-config).
 Download the [FS-UAE 3.2.35 source release](https://github.com/FrodeSolheim/fs-uae/releases/download/v3.2.35/fs-uae-3.2.35.tar.xz).
-The build verifies its SHA-256, adds two observation points and builds locally
+The build verifies its SHA-256, instruments both CPU loops and the field boundary and builds locally
 with JIT disabled. Run the build once, using the path to your archive.
 
 ```sh
@@ -285,6 +285,149 @@ They do not measure write timing, accelerated drives or pixel equality.
   latch in `VPOSW` and field alternation under `BPLCON0.LACE`. The
   [synthetic PAL tests](../crates/rumiga-core/tests/ocs_regressions.rs)
   cover instruction overrun, field length and resuming on the extra line.
+
+## Private PAL game boots with FS-UAE
+
+Follow the [reference build instructions](#a500-differential-run-with-fs-uae)
+with a fresh build directory after updating the probe. The 68020
+cycle-exact loop in `src/newcpu.cpp` uses IRC for its next instruction.
+The 68000 loop uses IR. Select a first disk from the following sets.
+The [game profiles](../scripts/fsuae/record.py) pin the uncompressed ADF
+and reference trace by SHA-256. Missing or different disks fail on selection.
+
+| Profile | Disk 1 | PAL configuration | PC sequence starts at |
+| --- | --- | --- | --- |
+| `turrican2` | Turrican II, Defjam | A500, KS 34.005, 512 KiB chip, OCS | `$0407F8` |
+| `stardust` | Super Stardust, PSG | A1200, KS 40.068, 2 MiB chip, AGA | `$070646` |
+
+```sh
+export RUMIGA_TURRICAN2_ADF=/path/to/turrican2-disk1.adf
+export RUMIGA_SUPER_STARDUST_ADF=/path/to/super-stardust-disk1.adf
+for game in turrican2 stardust; do
+    python3 -B scripts/fsuae/record.py --game "$game" &&
+    python3 -B scripts/fsuae/compare.py --game "$game"
+done
+```
+
+Each run records 1,200 fields with DF0 at 100%, no expansions, disk swaps
+or user input. Allow 6 GiB for both pairs of traces under
+`target/uae/game-boots/`. The comparison reports the first field containing
+the start of a five-instruction PC sequence in loaded code on each machine,
+even after the PCs diverge. This measures boot progress only. Add `--check`
+to the comparison for strict equality, including the reference hash.
+
+In Turrican II, `MOVE.B D0,(A0)+` at `$03019A` starts two base clocks before
+field 217. A separate FS-UAE 3.2.35 probe in `op_10c0_13` measured IPL3
+at the prefetch after the write, 18 clocks into line zero. Holding the
+sample from the start of the write let Rumiga execute one extra DBF.
+The [bus contention regression](../crates/rumiga-core/tests/cia_timing.rs)
+covers both sides of that poll with synthetic byte and word stores.
+
+Both machines now dispatch `$FC0D14` at clock 30,655,510. In field 242,
+line 150, the CPU writes `$87E0` to DMACON in slot 15. FS-UAE 3.2.35
+`custom.cpp` (`compute_spcflag_copper`, `COP_start_delay`) grants the
+Copper slot 16 for its pending restart. The CPU prefetch waits until
+slot 17. The first list read uses slot 18. Both machines dispatch
+`$0402B4` at clock 34,276,130 with the Copper PC at `$042B00`.
+The [synthetic test](../crates/rumiga-core/tests/cia_timing.rs)
+covers even and odd slots with master and Copper DMA enabled together
+or separately.
+
+The next divergence was at dispatch 3,915,953 in field 381, line 41.
+Rumiga reached `$04081A` 14 clocks early after `ADD.W (A0)+,D2`. A blit
+held the CPU across HSYNC. The [bus arbiter](../crates/rumiga-core/src/emulator/dma.rs)
+now latches the vertical display window before advancing VPOS, so planes
+4 and 2 reserve slots 41 and 43 on the next line. Both machines reach
+the loaded code in field 349 and match for all 7,827,415 dispatches over
+1,200 fields. A local framebuffer capture still shows the Defjam scroller
+at the end of this run.
+
+### Turrican II title sequence
+
+Keep disk 1 in DF0. The [replay](../scripts/fsuae/turrican2.input) presses
+the left mouse button after field 500 and releases it after field 850.
+Allow another 7 GiB for the two traces in `target/uae/game-boots/turrican2/mouse/`.
+
+```sh
+python3 -B scripts/fsuae/compare.py --game turrican2 --check
+python3 -B scripts/fsuae/record.py --game turrican2 --interactive
+python3 -B scripts/fsuae/compare.py --game turrican2 --interactive --check
+```
+
+The interactive run first differed in field 734. During a full line of
+CPU contention the drive had missed an HSYNC. The [scanline tests](../crates/rumiga-core/src/emulator/scanline.rs)
+check spindle phase and drive readiness. Later comparisons exposed the
+CIA-B TOD carry, disk sync outside read DMA, and Paula audio bus requests.
+The [audio regression](../crates/rumiga-core/src/audio/dma.rs) checks the
+first two AUD3 interrupts at period 199 and length 148.
+
+Both machines dispatch the sequence beginning at `$020DD4` in field 2,350
+and set COP1LC to `$020DE0`. In field 2,436 a priority blit stalls the CPU
+from line 264 across VSYNC. Reusing the first line's audio grants and
+Copper position put Rumiga 92 base clocks behind. With fresh arbitration
+at each HSYNC, INTREQ is `$37A2` at the field boundary and `$37E2` at the
+next dispatch, `$03FE00` in field 2,437, line 35, slot 68, clock 346,137,908.
+
+All 31,053,081 dispatches and all 2,500 field lengths match with zero
+drift. The existing strict check reports the two cached DMACONR blitter
+flags separately and compares every DMA control bit. A local Rumiga
+capture shows the Turrican logo at field 2,500. The run ends during the
+title animation. It does not measure gameplay, pixel equality or audio
+output equality.
+
+### Turrican II first playable level
+
+Keep the same disk 1 in DF0. Allow another 12 GiB for the two traces in
+`target/uae/game-boots/turrican2/level/`.
+
+```sh
+python3 -B scripts/fsuae/record.py --game turrican2 --level
+python3 -B scripts/fsuae/compare.py --game turrican2 --level --check
+```
+
+The [level replay](../scripts/fsuae/turrican2-level.input) repeats the mouse
+input above. It presses fire on port 2 after field 2,650 and releases it
+after 2,675. In the first level it holds right from the end of field 4,150
+to the end of 4,210 and fires during fields 4,191 through 4,200.
+
+The first new difference was INTREQ at dispatch 34,302,157, field 2,739,
+line 158, PC `$000AF4`. A `BTST` crossed HSYNC. The disk sync match in
+slot 7 of the new line was already visible in FS-UAE 3.2.35. The
+[scanline tests](../crates/rumiga-core/src/emulator/scanline.rs) cover this
+edge, an AUD3 request two slots after acknowledgement (field 2,917),
+and a period reload between the AUD0PER write and the following prefetch
+(field 2,943).
+
+In field 3,727 a blitter wait spanned a Copper list change and a new
+DDFSTRT. The [DMA tests](../crates/rumiga-core/src/emulator/dma.rs) check
+the projected fetch window and sprite stop across multiple lines. The
+scanline tests also check VERTB across a long wait, a pending level 4
+interrupt visible on the second prefetch after INTENA (field 3,893),
+and the CIA bus phase after a transfer spanning VSYNC (field 4,177).
+
+Both traces have 53,684,693 matching dispatches over 4,250 fields with
+zero drift. In field 4,151 the JOY1DAT read at `$0032FE` returns `$0003`
+after JOYTEST. In field 4,191 both machines take the fire path through
+`$00331E`, `$003326`, `$003328`, `$00332C` and `$003330`. The strict check
+requires this sequence. Local Rumiga captures show horizontal scrolling,
+the running timer, enemies and a projectile in flight in field 4,200.
+
+A separate local probe compared all 512 KiB of chip RAM every tenth
+field from 4,110 through 4,250. All 15 samples matched at VSYNC. Sample
+inside the device advance at the field edge. In field 4,250 a stalled
+`RTS` at `$006174` retires after VSYNC, by which time the blitter has
+changed a word at `$062856`. Both memories also matched at the next
+dispatch, `$006064`. The standard trace checks execution and timing.
+Pixel and audio output equality and later gameplay remain untested.
+
+### Super Stardust
+
+Super Stardust differs at reset (SR `$2700` vs `$2704`) and at dispatch 1 in
+elapsed base clocks (2 vs 4). The first PC split is at dispatch 429,473
+(`$F80CC0` vs `$F80CA4`). The checkpoint occurs in fields 237 and 283 respectively.
+All pairs list FS-UAE first. One base clock is half a colour clock.
+Rumiga's 68020 observer lacks a prefetched opcode and records `0xffffffff`
+for unavailable values. Strict checks reject missing opcodes.
 
 ## Local A500 capture
 

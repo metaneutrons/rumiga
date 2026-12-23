@@ -148,26 +148,28 @@ impl CustomChipState {
     }
 
     // A transfer can cross the field boundary before vpos advances.
-    pub(crate) fn vertb_clock(&self) -> Option<u32> {
-        if self.vpos == 0 {
-            Some(2)
-        } else if self.last_field_line() {
-            Some(u32::from(crate::events::LINE_CLOCKS) * 2 + 2)
+    pub(crate) fn vertb_clock(&self) -> u32 {
+        // A high-priority blit can keep the CPU waiting from any
+        // scanline through VSYNC. The edge is one slot into line zero.
+        let lines = if self.vpos == 0 {
+            0
         } else {
-            None
-        }
+            self.video_standard
+                .field_last_line(self.long_field)
+                .saturating_sub(self.vpos)
+                + 1
+        };
+        u32::from(lines) * u32::from(crate::events::LINE_CLOCKS) * 2 + 2
     }
 
     // Paula latches VERTB one colour clock into line zero. IPL follows
     // three colour clocks later, independently of the CIA outputs.
     pub(crate) fn cpu_level(&self, requests: u16, mut delayed: u16, line_clock: u64) -> u8 {
-        if self.intena & custom::INT_SETCLR == 0 {
+        if self.intena & custom::INT_MASTER == 0 {
             return 0;
         }
-        if let Some(edge) = self.vertb_clock()
-            && (u64::from(edge)..u64::from(edge) + u64::from(crate::cia::PAULA_DELAY))
-                .contains(&line_clock)
-        {
+        let edge = u64::from(self.vertb_clock());
+        if (edge..edge + u64::from(crate::cia::PAULA_DELAY)).contains(&line_clock) {
             delayed |= custom::INT_VERTB;
         }
         Self::level_for((self.intreq | requests) & self.intena & 0x3fff & !delayed)

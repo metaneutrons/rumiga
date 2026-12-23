@@ -49,6 +49,10 @@ fn noise(seed: u32) -> [u32; 10] {
     samples
 }
 
+fn track_bit(track: &[u16], pos: u32) -> u16 {
+    (track[(pos / 16) as usize % track.len()] >> (15 - pos % 16)) & 1
+}
+
 impl FloppyController {
     pub(crate) fn vsync(&mut self) {
         self.vsync_count = self.vsync_count.wrapping_add(1);
@@ -98,7 +102,7 @@ impl FloppyController {
             let mut pos = d.mfm_pos;
             for _ in 0..bits {
                 let track = &self.drives[drive].mfm_track;
-                let bit = (track[(pos / 16) as usize % track.len()] >> (15 - pos % 16)) & 1;
+                let bit = track_bit(track, pos);
                 self.shift(bit, dma, wordsync);
                 pos += 1;
                 if pos == TRACK_BITS {
@@ -116,6 +120,29 @@ impl FloppyController {
             self.grants = if dma { self.fifo_len } else { 0 };
         }
         index
+    }
+
+    // FS-UAE 3.2.35 disk_doupdate_predict schedules a separate sync
+    // interrupt outside read DMA. The prediction starts with whole bit
+    // cells at the last update, independently of the spindle remainder.
+    pub(crate) fn sync_slot(&self) -> Option<u16> {
+        if self.dsksync == 0 || self.dma_state != DskDmaState::Off || !self.timed_read() {
+            return None;
+        }
+        let drive = &self.drives[self.selected_drive_with_disk()?];
+        if !drive.motor || drive.mfm_track.is_empty() {
+            return None;
+        }
+        let mut word = self.word;
+        let remaining = u32::from(LINE_CLOCKS - self.disk_hpos) * 256;
+        for n in 1..=remaining / BIT_TICKS {
+            let pos = (drive.mfm_pos + n - 1) % TRACK_BITS;
+            word = (word << 1) | track_bit(&drive.mfm_track, pos);
+            if word == self.dsksync {
+                return Some(self.disk_hpos + u16::try_from(n * BIT_TICKS / 256).ok()?);
+            }
+        }
+        None
     }
 
     fn shift(&mut self, bit: u16, dma: bool, wordsync: bool) {
@@ -159,6 +186,12 @@ impl FloppyController {
 
     pub(crate) fn disk_slot(&self, h: u16) -> bool {
         matches!(h, 7 | 9 | 11) && h + 2 * u16::from(self.grants) >= 13
+    }
+
+    // FS-UAE 3.2.35 dmal_func -> DSKDATR raises DSKBLK at the start
+    // of the final FIFO slot, before a simultaneous CPU data sample.
+    pub(crate) fn completes_read_at(&self, h: u16) -> bool {
+        self.disk_slot(h) && self.dsk_length == 0 && self.fifo_len == 1
     }
 
     pub(crate) fn drain_word(&mut self, ram: &mut [u8]) {
@@ -252,11 +285,14 @@ mod tests {
         assert!(!disk.disk_slot(7));
         assert!(disk.disk_slot(9) && disk.disk_slot(11));
         assert_eq!(disk.dsk_length, 0);
+        assert!(!disk.completes_read_at(9));
         let mut ram = [0; 4];
         disk.drain_word(&mut ram);
         assert_eq!(ram, [0x55, 0x55, 0, 0]);
         assert_eq!(disk.take_interrupts(), 0);
         assert!(!disk.disk_slot(9) && disk.disk_slot(11));
+        assert!(!disk.completes_read_at(10));
+        assert!(disk.completes_read_at(11));
         disk.drain_word(&mut ram);
         assert_eq!(ram, [0x55; 4]);
         assert_eq!(disk.dskpt, 4);
@@ -266,6 +302,26 @@ mod tests {
         assert_eq!(disk.delayed_interrupt(), custom::INT_DSKBLK);
         disk.advance_ipl(1);
         assert_eq!(disk.delayed_interrupt(), 0);
+    }
+
+    // FS-UAE 3.2.35 disk_doupdate_predict / DISK_handler, PAL DD.
+    // Two adjacent sync marks, with the first four bits already shifted.
+    #[test]
+    fn idle_drive_predicts_sync_slots_without_changing_phase() {
+        let mut disk = spinning();
+        disk.drives[0].mfm_track = vec![0x4489, 0x4489];
+        disk.drives[0].mfm_pos = 4;
+        disk.drives[0].bit_ticks = 1148;
+        disk.word = 4;
+        assert_eq!(disk.sync_slot(), None);
+        disk.write_dsksync(0x4489);
+        assert_eq!(disk.sync_slot(), Some(85));
+        assert_eq!(disk.drives[0].mfm_pos, 4);
+        disk.rotate(85, 0, false, true);
+        assert_eq!(disk.sync_slot(), Some(199));
+        disk.write_dsklen(0x8002, 0x400);
+        disk.write_dsklen(0x8002, 0x400);
+        assert_eq!(disk.sync_slot(), None);
     }
 
     // FS-UAE wordsync_detected follows doreaddma on each bit.

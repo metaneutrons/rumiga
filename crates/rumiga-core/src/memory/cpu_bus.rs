@@ -33,6 +33,7 @@ pub struct CpuBus<'a> {
     ipl: Option<u8>,
     hold_ipl: bool,
     cia_clear: Option<(usize, u64)>,
+    intena: Option<(u64, u16)>,
 }
 
 impl<'a> CpuBus<'a> {
@@ -59,6 +60,7 @@ impl<'a> CpuBus<'a> {
             ipl: None,
             hold_ipl: false,
             cia_clear: None,
+            intena: None,
         }
     }
 
@@ -77,18 +79,25 @@ impl<'a> CpuBus<'a> {
         if self.hold_ipl || self.access < self.start {
             return;
         }
-        if self.devices.chipset.intena & custom::INT_SETCLR == 0 {
+        // FS-UAE INTENA / send_intena_do. A memory-to-absolute MOVE
+        // has two trailing prefetches. Only the second can sample the
+        // new enable mask on an uncontended 68000 bus.
+        if let Some((at, value)) = self.intena
+            && self.access >= at
+        {
+            self.devices.chipset.write_register(custom::INTENA, value);
+            self.intena = None;
+        }
+        if self.devices.chipset.intena & custom::INT_MASTER == 0 {
             self.ipl = Some(0);
             return;
         }
         self.advance_to(self.access);
         let line_clock = self.line_clock(self.access);
-        self.ipl = Some(self.devices.chipset.cpu_level(
+        self.ipl = Some(self.devices.cpu_level(
             self.requests,
-            self.devices.memory.cia.get_mut().delayed_interrupts()
-                | self.devices.blitter.delayed_interrupt()
-                | self.devices.floppy.delayed_interrupt(),
             line_clock,
+            self.line.spill.as_deref(),
         ));
     }
 
@@ -140,6 +149,7 @@ impl<'a> CpuBus<'a> {
             let h = u16::try_from(h).expect("horizontal position");
             if dma
                 || self.devices.chipset.dmaen(custom::DMA_DISK)
+                || self.devices.audio.active()
                 || self.devices.copper.enabled
                 || self
                     .devices
@@ -198,6 +208,11 @@ impl<'a> CpuBus<'a> {
             custom::INTREQR => {
                 self.advance_to(data_clock);
                 self.devices.memory.custom_regs[index] |= self.requests;
+                let slot =
+                    u16::try_from(self.data_hpos() % u64::from(LINE_CLOCKS)).expect("line slot");
+                if self.devices.floppy.completes_read_at(slot) {
+                    self.devices.memory.custom_regs[index] |= custom::INT_DSKBLK;
+                }
             }
             custom::VPOSR | custom::VHPOSR => {
                 self.devices.memory.custom_regs[index] =
@@ -239,14 +254,34 @@ impl<'a> CpuBus<'a> {
             && let Some(&(offset, value)) = self.devices.memory.reg_write_log.last()
         {
             let h = u16::try_from(self.data_hpos()).expect("one instruction");
-            if offset == custom::INTREQ
-                && value & custom::INT_SETCLR == 0
-                && value & (custom::INT_PORTS | custom::INT_EXTER) != 0
-            {
-                self.cia_clear = Some((pending, self.access - 2));
+            if offset == custom::INTENA {
+                self.intena = Some((self.access - 2 + u64::from(crate::cia::PAULA_DELAY), value));
+            }
+            if offset == custom::INTREQ && value & custom::INT_SETCLR == 0 {
+                if value & (custom::INT_PORTS | custom::INT_EXTER) != 0 {
+                    self.cia_clear = Some((pending, self.access - 2));
+                }
+                // Paula may raise another request between the CPU data
+                // strobe and instruction retirement. Clear the audio latch
+                // now so a later DMA request survives that same write.
+                let audio = value
+                    & (custom::INT_AUD0 | custom::INT_AUD1 | custom::INT_AUD2 | custom::INT_AUD3);
+                if audio != 0 {
+                    self.requests &= !audio;
+                    self.devices.chipset.write_register(offset, audio);
+                    self.devices.memory.reg_write_log[pending].1 &= !audio;
+                }
             }
             if matches!(offset, custom::DSKLEN | custom::DSKSYNC) {
                 self.devices.clock_disk(h % LINE_CLOCKS);
+                self.devices.memory.reg_write_log.pop();
+                self.devices.dispatch_register_write(offset, value);
+            } else if matches!(
+                offset,
+                custom::AUD0PER | custom::AUD1PER | custom::AUD2PER | custom::AUD3PER
+            ) {
+                // FS-UAE AUDxPER advances sound up to the write. A byte
+                // edge during the trailing prefetch loads the new period.
                 self.devices.memory.reg_write_log.pop();
                 self.devices.dispatch_register_write(offset, value);
             } else if offset == custom::BLTSIZE {
@@ -255,24 +290,20 @@ impl<'a> CpuBus<'a> {
                 self.advance_to(self.access);
                 self.devices.memory.reg_write_log.pop();
                 self.devices.dispatch_register_write(offset, value);
-            } else if offset == custom::DMACON
-                && self.devices.blitter.busy
-                && !self.devices.chipset.dmaen(custom::DMA_BLITTER)
-            {
-                // A pending size starts its two warm-up slots at the
-                // DMACON data strobe when the channel becomes enabled.
+            } else if offset == custom::DMACON {
+                // All DMA channels see the data strobe, including a pending
+                // blit and the bitplane enable comparator.
+                let was_enabled = self.devices.copper.enabled;
                 self.devices.memory.reg_write_log.pop();
                 self.devices.write_at_slot(self.line, h, offset, value);
-            } else if offset == custom::DMACON && value & custom::DMA_BITPLANE != 0 {
-                // Sample BPLEN at the data strobe. The other channels retain
-                // their own start timing, particularly the Copper restart.
-                self.devices.memory.reg_write_log[pending].1 &= !custom::DMA_BITPLANE;
-                self.devices.write_at_slot(
-                    self.line,
-                    h,
-                    offset,
-                    value & (0x8000 | custom::DMA_BITPLANE),
-                );
+                if !was_enabled && self.devices.copper.enabled {
+                    // FS-UAE compute_spcflag_copper starts at (h + 2) & !1.
+                    // Exclude the strobe slot itself, but arbitrate the
+                    // trailing instruction prefetch against the Copper.
+                    self.devices.copper.enabled = false;
+                    self.advance_to(self.access);
+                    self.devices.copper.enabled = true;
+                }
             } else if (custom::BPL1PTH..=custom::BPL6PTL).contains(&offset)
                 || matches!(offset, custom::DDFSTRT | custom::DDFSTOP)
             {
@@ -340,26 +371,11 @@ impl AddressBus for CpuBus<'_> {
         }
     }
 
-    // FS-UAE 3.2.35 samples at the last transfer: the prefetch for
-    // op_20c0_13 and the second destination write for op_2108_13.
-    fn ipl_hold_move_long(&mut self) {}
-
-    // FS-UAE op_4aa8_13 samples after the operand on the final prefetch.
-    fn ipl_hold_operand_sample(&mut self) {}
-
-    // op_42a8_13 polls again on the final high-word write.
-    fn ipl_poll_clr_long_write(&self) -> bool {
-        self.timed
-    }
-
-    // FS-UAE 3.2.35 op_5168_13 polls on the final SUBQ.W memory write.
-    fn ipl_poll_subq_word_write(&self) -> bool {
-        self.timed
-    }
-
-    fn ipl_hold_sample(&mut self) {
-        self.hold_ipl = true;
-    }
+    // FS-UAE 3.2.35 polls again on the final transfer, including
+    // both MOVE.B/W store orders (op_10c0_13, op_1100_13, op_30c0_13,
+    // op_3100_13). Let the final write or prefetch replace earlier
+    // samples. Explicit branch and internal poll points still hold IPL.
+    fn ipl_hold_sample(&mut self) {}
 
     fn ipl_poll_internal(&mut self) {
         self.hold_ipl = false;

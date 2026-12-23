@@ -52,6 +52,10 @@ pub struct CopperState {
     pub cop1lc: u32,
     /// Copper list 2 pointer.
     pub cop2lc: u32,
+    /// Newly set INTREQ bits awaiting propagation to the CPU.
+    pub irq_mask: u16,
+    /// Base clocks remaining until Paula presents these bits on IPL.
+    pub irq_delay: u8,
     /// Current program counter.
     pub pc: u32,
     /// First instruction word (fetched).
@@ -79,12 +83,23 @@ impl CopperState {
         Self {
             cop1lc: 0,
             cop2lc: 0,
+            irq_mask: 0,
+            irq_delay: 0,
             pc: 0,
             ir1: 0,
             ir2: 0,
             state: CopperExecState::Idle,
             enabled: false,
             danger: false,
+        }
+    }
+
+    pub(crate) fn advance_ipl(&mut self, clocks: u32) {
+        self.irq_delay = self
+            .irq_delay
+            .saturating_sub(u8::try_from(clocks).unwrap_or(u8::MAX));
+        if self.irq_delay == 0 {
+            self.irq_mask = 0;
         }
     }
 
@@ -99,6 +114,24 @@ impl CopperState {
     /// Called on vertical blank — restarts execution from `cop1lc`.
     pub fn restart_vertical_blank(&mut self) {
         self.state = CopperExecState::Restart;
+    }
+
+    pub(crate) fn write_list_pointer(&mut self, offset: u16, value: u16, ram_len: usize) {
+        use crate::custom;
+        let pointer = match offset {
+            custom::COP1LCH | custom::COP1LCL => &mut self.cop1lc,
+            custom::COP2LCH | custom::COP2LCL => &mut self.cop2lc,
+            _ => return,
+        };
+        let address = if matches!(offset, custom::COP1LCH | custom::COP2LCH) {
+            (*pointer & 0xffff) | (u32::from(value) << 16)
+        } else {
+            (*pointer & 0xffff_0000) | u32::from(value & !1)
+        };
+        *pointer = address
+            & u32::try_from(ram_len)
+                .expect("chip RAM address space")
+                .wrapping_sub(1);
     }
 
     /// Set the Copper list 1 address from high and low words.

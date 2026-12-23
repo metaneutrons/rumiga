@@ -313,7 +313,7 @@ impl CiaState {
                 } else {
                     self.tod[0] = value;
                     self.tod_running = true;
-                    self.check_alarm();
+                    self.check_alarm(self.tod);
                 }
             }
             REG_TOD_MID => {
@@ -443,16 +443,22 @@ impl CiaState {
         }
         self.tod[0] = self.tod[0].wrapping_add(1);
         if self.tod[0] == 0 {
+            // FS-UAE 3.2.35 checkalarm models the 8520 TODMED
+            // ripple carry. The low nibble clears before the high
+            // nibble increments, briefly exposing a second match.
+            if self.tod[1] & 0x0f == 0x0f {
+                self.check_alarm([0, self.tod[1] & 0xf0, self.tod[2]]);
+            }
             self.tod[1] = self.tod[1].wrapping_add(1);
             if self.tod[1] == 0 {
                 self.tod[2] = self.tod[2].wrapping_add(1);
             }
         }
-        self.check_alarm();
+        self.check_alarm(self.tod);
     }
 
-    fn check_alarm(&mut self) {
-        if self.tod == self.tod_alarm {
+    fn check_alarm(&mut self, value: [u8; 3]) {
+        if value == self.tod_alarm {
             self.icr_data |= ICR_ALARM;
             self.rethink_irq();
         }
@@ -791,6 +797,23 @@ mod tests {
         let val = cia.read(REG_ICR);
         assert_eq!(val, ICR_TA | ICR_TB);
         assert_eq!(cia.icr_data, 0);
+    }
+
+    // FS-UAE 3.2.35 checkalarm: the low twelve bits briefly clear
+    // before the carry reaches the upper twelve bits. Only ticks do this.
+    #[test]
+    fn tod_alarm_compares_the_transient_carry_value() {
+        let mut cia = CiaState::new();
+        cia.tod_alarm = [0, 0x20, 1];
+        cia.tod = [0xff, 0x2f, 1];
+        cia.write(REG_TOD_LO, 0xff);
+        assert_eq!(cia.read(REG_ICR), 0);
+        cia.tick_tod();
+        assert_eq!(cia.tod, [0, 0x30, 1]);
+        assert_eq!(cia.read(REG_ICR), ICR_ALARM);
+        cia.tod = [0xff, 0x2e, 1];
+        cia.tick_tod();
+        assert_eq!(cia.read(REG_ICR), 0);
     }
 
     #[test]

@@ -13,6 +13,9 @@
     clippy::cast_precision_loss
 )]
 
+mod dma;
+pub use dma::{AudioDma, AudioPhase};
+
 /// Number of audio channels (Paula has 4).
 pub const NUM_CHANNELS: usize = 4;
 
@@ -42,6 +45,8 @@ pub struct AudioChannel {
     pub period: u16,
     /// Volume 0–64 (`AUDxVOL`).
     pub volume: u16,
+    /// DMA startup and playback phase.
+    pub phase: AudioPhase,
     /// Data register (`AUDxDAT`).
     pub dat: u16,
     /// Reload pointer (latched at start).
@@ -68,6 +73,7 @@ impl Default for AudioChannel {
             period: 1,
             volume: 0,
             dat: 0,
+            phase: AudioPhase::Idle,
             ptr_reload: 0,
             len_counter: 0,
             period_counter: 0,
@@ -84,6 +90,8 @@ crate::state::device_state! {
     /// Paula audio state for all four channels.
     #[derive(Clone, Debug)]
     pub struct AudioState {
+        /// Requests and interrupts shared by the four chip-bus channels.
+        dma: AudioDma,
         /// The four audio channels.
         pub channels: [AudioChannel; NUM_CHANNELS],
         /// Per-channel stereo mix configuration.
@@ -107,6 +115,7 @@ impl AudioState {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            dma: AudioDma::default(),
             channels: [
                 AudioChannel::default(),
                 AudioChannel::default(),

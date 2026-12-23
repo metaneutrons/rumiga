@@ -131,6 +131,15 @@ impl MachineState {
         if !self.memory.cia.valid_timing() {
             return Err(StateError("CIA timing"));
         }
+        if !self.audio.dma.valid() {
+            return Err(StateError("audio timing"));
+        }
+        if self.copper.irq_delay > crate::cia::PAULA_DELAY
+            || self.copper.irq_mask & !0x3fff != 0
+            || (self.copper.irq_mask == 0) != (self.copper.irq_delay == 0)
+        {
+            return Err(StateError("Copper interrupt"));
+        }
         if !self.blitter.valid_state() {
             return Err(StateError("blitter timing"));
         }
@@ -166,12 +175,12 @@ impl MachineState {
         }
         if let Some((recording, cursor)) = &self.replay
             && (*cursor > recording.events.len()
-                || InputRecording::validate_order(&recording.events).is_err())
+                || InputRecording::validate_events(&recording.events).is_err())
         {
             return Err(StateError("input replay"));
         }
         if let Some(recorder) = &self.input_recorder {
-            InputRecording::validate_order(&recorder.events)
+            InputRecording::validate_events(&recorder.events)
                 .map_err(|_| StateError("input recorder"))?;
         }
         Ok(())

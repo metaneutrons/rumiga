@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Record a clean, offline A500 PAL boot with the instrumented FS-UAE."""
+"""Record a clean, offline PAL boot with the instrumented FS-UAE."""
 import argparse
+from dataclasses import dataclass
 import hashlib
 import os
 from pathlib import Path
@@ -16,20 +17,72 @@ ADF = Path(os.environ.get("RUMIGA_WORKBENCH13_ADF", ROOT / "assets/workbench13.a
 ADF_SIZE = 80 * 2 * 11 * 512
 ROW = struct.Struct("<29I")
 FRAMES = 1200
-INTERACTIVE_FRAMES = 4000
-MOUSE_INPUT = HERE / "workbench13.input"
 
 
-def field_count(interactive):
-    return INTERACTIVE_FRAMES if interactive else FRAMES
+@dataclass(frozen=True)
+class Replay:
+    path: Path
+    fields: int
+    trace_sha256: str
+    checkpoint: tuple[int, ...] | None = None
 
 
-def trace_env(interactive):
+WORKBENCH_REPLAY = Replay(HERE / "workbench13.input", 4000,
+                          "1855ed38de55ecb972a14d20848ad42390b586ea4dd92f536a5163f30b2d21e9")
+TURRICAN_REPLAY = Replay(HERE / "turrican2.input", 2500,
+                         "96da556b350aa02b364bd6243a653559319b64f1542d65080613d8508dfbe3f1",
+                         (0x20DD4, 0x20DDC, 0x22218, 0x2221E, 0x22222))
+TURRICAN_LEVEL = Replay(HERE / "turrican2-level.input", 4250,
+                        "11ec9297b9882c15e7f9e900e4a9b07e2c68a80f72d00b1f9ed3af09898639b3",
+                        (0x331E, 0x3326, 0x3328, 0x332C, 0x3330))
+
+
+@dataclass(frozen=True)
+class Machine:
+    model: str
+    cpu: int
+    chipset: str
+    chip_kib: int
+    rom: Path
+    rom_size: int
+
+
+A500 = Machine("A500/512K", 68000, "ocs", 512, ROM, 262144)
+A1200 = Machine("A1200", 68020, "aga", 2048, Path(os.environ.get(
+    "RUMIGA_A1200_ROM", ROOT / "assets/kick.a1200.40.068.rom")).resolve(), 524288)
+
+
+@dataclass(frozen=True)
+class Game:
+    machine: Machine
+    disk_env: str
+    disk_sha256: str
+    trace_sha256: str
+    checkpoint: tuple[int, ...]
+
+
+GAMES = {
+    "turrican2": Game(A500, "RUMIGA_TURRICAN2_ADF",
+                      "2c0e3e52e1302497ed8d8a082cbe28607f5fedb71601c446d58c44da26e97494",
+                      "6e752132fcc03788606a1f2208b56aa688acf47b92bf548b164f154039fd217c",
+                      (0x407F8, 0x407FC, 0x407FE, 0x40800, 0x40806)),
+    "stardust": Game(A1200, "RUMIGA_SUPER_STARDUST_ADF",
+                     "e7e9ae05d4084da986794c4b8de7a2443be044a017864ff4f23fed51f8e2aed5",
+                     "5c9a9b5cc8c726a0484e4a11747281d953ad8829a2c826267a9ad17bdabfdb2f",
+                     (0x70646, 0x7064A, 0x7064E, 0x70650, 0x70654)),
+}
+
+
+def field_count(replay):
+    return replay.fields if replay else FRAMES
+
+
+def trace_env(replay):
     env = os.environ.copy()
     env.pop("RUMIGA_MOUSE_INPUT", None)
-    if interactive:
-        env["RUMIGA_MOUSE_INPUT"] = str(MOUSE_INPUT)
-    env["RUMIGA_FIELDS"] = str(field_count(interactive))
+    if replay:
+        env["RUMIGA_MOUSE_INPUT"] = str(replay.path)
+    env["RUMIGA_FIELDS"] = str(field_count(replay))
     return env
 
 
@@ -41,28 +94,60 @@ def digest(path):
 def profile(parser):
     parser.add_argument("--workbench", action="store_true",
                         help="boot DF0 with RUMIGA_WORKBENCH13_ADF at normal speed")
-    parser.add_argument("--interactive", action="store_true",
-                        help="boot Workbench 1.3D and double-click its disk icon")
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--level", action="store_true",
+                        help="start Turrican II, move right and fire in the first level")
+    inputs.add_argument("--interactive", action="store_true",
+                        help="double-click the Workbench disk icon or leave the Turrican II intro")
+    parser.add_argument("--game", choices=GAMES, help="cold boot the pinned first disk in DF0")
     args = parser.parse_args()
+    args.machine = A500
+    args.disk = None
+    args.replay = None
+    if args.level and args.game != "turrican2":
+        parser.error("--level requires --game turrican2")
+    if args.game:
+        if args.workbench:
+            parser.error("--game cannot be used with Workbench")
+        game = GAMES[args.game]
+        args.machine = game.machine
+        args.disk = Path(os.environ.get(game.disk_env, ROOT / f"assets/{args.game}.adf")).resolve()
+        if not args.disk.is_file() or args.disk.stat().st_size != ADF_SIZE:
+            parser.error(f"Set {game.disk_env} to a private {ADF_SIZE}-byte first disk ADF")
+        if digest(args.disk) != game.disk_sha256:
+            parser.error(f"Unexpected {args.game} disk 1, expected SHA-256 {game.disk_sha256}")
+        destination = OUT / "game-boots" / args.game
+        if args.level:
+            args.replay = TURRICAN_LEVEL
+            return args, destination / "level"
+        if args.interactive:
+            if args.game != "turrican2":
+                parser.error("No input recording for this game")
+            args.replay = TURRICAN_REPLAY
+            return args, destination / "mouse"
+        return args, destination
     args.workbench = args.workbench or args.interactive
     if args.workbench and (not ADF.is_file() or ADF.stat().st_size != ADF_SIZE):
         parser.error(f"Expected a private {ADF_SIZE}-byte Workbench 1.3 ADF at {ADF}")
+    if args.workbench:
+        args.disk = ADF
     if args.interactive:
+        args.replay = WORKBENCH_REPLAY
         return args, OUT / "workbench13-mouse"
     return args, OUT / "workbench13" if args.workbench else OUT
 
 
-def write_config(run, drive):
-    config = run / "a500.fs-uae"
+def write_config(run, drive, machine):
+    config = run / "boot.fs-uae"
     config.write_text(f"""[fs-uae]
-amiga_model = A500/512K
-chip_memory = 512
+amiga_model = {machine.model}
+chip_memory = {machine.chip_kib}
 slow_memory = 0
 fast_memory = 0
-kickstart_file = {ROM}
+kickstart_file = {machine.rom}
 ntsc_mode = 0
 accuracy = 1
-uae_chipset = ocs
+uae_chipset = {machine.chipset}
 floppy_drive_count = 1
 floppy_drive_0 = {drive}
 floppy_drive_speed = 100
@@ -90,17 +175,18 @@ def reference_binary():
     return executable
 
 
-def check_settings(run, output, drive):
+def check_settings(run, output, drive, machine):
     settings = (run / "logs/debug.uae").read_text().splitlines()
     (output / "debug.uae").write_text("\n".join(settings) + "\n")
     mounted = next((s.removeprefix("floppy0=") for s in settings if s.startswith("floppy0=")), None)
     if (mounted is None or bool(mounted) != bool(drive)
             or (run / mounted).resolve() != (run / drive).resolve()):
         raise ValueError(f"Unexpected DF0 image {mounted!r}")
-    for option in ("chipmem_size=1", "bogomem_size=0", "fastmem_size=0",
-                   "ntsc=false", "chipset=ocs", "cpu_model=68000",
+    for option in (f"chipmem_size={machine.chip_kib // 512}", "bogomem_size=0", "fastmem_size=0",
+                   "ntsc=false", f"chipset={machine.chipset}", f"cpu_model={machine.cpu}",
+                   "cpu_24bit_addressing=true", "cpu_speed=real",
                    "cpu_cycle_exact=true", "blitter_cycle_exact=true",
-                   "nr_floppies=1", "floppy_speed=100", f"kickstart_rom_file={ROM}"):
+                   "nr_floppies=1", "floppy_speed=100", f"kickstart_rom_file={machine.rom}"):
         if option not in settings:
             raise ValueError(f"Reference did not apply {option}")
 
@@ -115,35 +201,39 @@ def check_trace(trace, fields):
         raise ValueError("Incomplete FS-UAE trace")
 
 
-def record(output, workbench, interactive=False):
-    fields = field_count(interactive)
-    if not ROM.is_file() or ROM.stat().st_size != 262144:
-        raise ValueError(f"Expected a private 256 KiB Kickstart 1.3 ROM at {ROM}")
+def record(output, machine, disk, replay=None):
+    fields = field_count(replay)
+    if not machine.rom.is_file() or machine.rom.stat().st_size != machine.rom_size:
+        raise ValueError(f"Expected a private {machine.rom_size}-byte {machine.model} ROM at {machine.rom}")
     executable = reference_binary()
+    probe = executable.parent / "src/rumiga.inc"
+    if (machine == A1200 or replay == TURRICAN_LEVEL) and (
+            not probe.is_file() or digest(probe) != digest(HERE / "probe.inc")):
+        raise ValueError("Rebuild FS-UAE with the current 68020 and joystick probe")
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as directory:
         run = Path(directory)
-        drive = "boot.adf" if workbench else ""
-        if workbench:
+        drive = "boot.adf" if disk else ""
+        if disk:
             # Treat the guest filesystem as writable without risking the original.
-            (run / drive).write_bytes(ADF.read_bytes())
+            (run / drive).write_bytes(disk.read_bytes())
             identity = digest(run / drive)
-        config = write_config(run, drive)
+        config = write_config(run, drive, machine)
         trace = run / "reference.bin"
-        env = dict(trace_env(interactive), HOME=directory, RUMIGA_TRACE=str(trace))
+        env = dict(trace_env(replay), HOME=directory, RUMIGA_TRACE=str(trace))
         subprocess.run([executable, config], cwd=run, env=env, check=True, timeout=120)
-        check_settings(run, output, drive)
+        check_settings(run, output, drive, machine)
         check_trace(trace, fields)
         reference = output / "fsuae-full.bin"
-        if workbench:
+        if disk:
             (output / "adf.sha256").write_text(identity + "\n")
-        if interactive:
-            (output / "input.sha256").write_text(digest(MOUSE_INPUT) + "\n")
+        if replay:
+            (output / "input.sha256").write_text(digest(replay.path) + "\n")
         trace.replace(reference)
-        (output / "rom.sha256").write_text(digest(ROM) + "\n")
+        (output / "rom.sha256").write_text(digest(machine.rom) + "\n")
         print(f"FS-UAE {VERSION} trace SHA-256 {digest(reference)}")
 
 
 if __name__ == "__main__":
     options, destination = profile(argparse.ArgumentParser(description=__doc__))
-    record(destination, options.workbench, options.interactive)
+    record(destination, options.machine, options.disk, options.replay)
