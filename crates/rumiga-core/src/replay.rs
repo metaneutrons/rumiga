@@ -13,7 +13,7 @@
 //!
 //! # Why the core records rather than the shell
 //!
-//! The three input entry points on [`crate::emulator::Emulator`] are the only way
+//! The input entry points on [`crate::emulator::Emulator`] are the only way
 //! input reaches the machine. Recording inside them makes a recording complete by
 //! construction. A shell that recorded at its own call sites would be correct only
 //! as long as every shell remembered to do it, and a second shell would silently
@@ -31,6 +31,7 @@
 //! 3 key 40 up
 //! 7 mouse -4 12
 //! 9 buttons 1 0
+//! 10 stick 2 1
 //! ```
 //!
 //! Frames must not decrease from line to line. Ordering carries meaning, so a
@@ -74,6 +75,13 @@ pub enum InputEvent {
         left: bool,
         /// Right button held.
         right: bool,
+    },
+    /// Digital joystick in port 2.
+    Joystick {
+        /// Left, right, up and down in bits 0 through 3.
+        directions: u8,
+        /// Primary fire button.
+        fire: bool,
     },
 }
 
@@ -140,19 +148,30 @@ impl InputRecording {
     /// # Errors
     ///
     /// Returns [`ReplayError::FramesOutOfOrder`] if a frame index decreases.
+    /// Returns [`ReplayError::MalformedLine`] if a joystick has unknown direction bits.
     pub fn from_events(events: Vec<RecordedInput>) -> Result<Self, ReplayError> {
-        Self::validate_order(&events)?;
+        Self::validate_events(&events)?;
         Ok(Self { events })
     }
 
-    pub(crate) fn validate_order(events: &[RecordedInput]) -> Result<(), ReplayError> {
+    fn validate_event(event: InputEvent, line: u32) -> Result<(), ReplayError> {
+        if let InputEvent::Joystick {
+            directions: 16.., ..
+        } = event
+        {
+            return Err(ReplayError::MalformedLine { line });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_events(events: &[RecordedInput]) -> Result<(), ReplayError> {
         let mut previous = 0_u64;
         for (index, recorded) in events.iter().enumerate() {
+            let line = u32::try_from(index + 2).unwrap_or(u32::MAX);
             if recorded.frame < previous {
-                return Err(ReplayError::FramesOutOfOrder {
-                    line: u32::try_from(index + 2).unwrap_or(u32::MAX),
-                });
+                return Err(ReplayError::FramesOutOfOrder { line });
             }
+            Self::validate_event(recorded.event, line)?;
             previous = recorded.frame;
         }
         Ok(())
@@ -207,6 +226,11 @@ impl InputRecording {
                     digest.write_u16(u16::from(left));
                     digest.write_u16(u16::from(right));
                 }
+                InputEvent::Joystick { directions, fire } => {
+                    digest.write_u16(3);
+                    digest.write_u16(u16::from(directions));
+                    digest.write_u16(u16::from(fire));
+                }
             }
         }
         digest.finish()
@@ -229,6 +253,14 @@ impl InputRecording {
                 }
                 InputEvent::MouseMove { dx, dy } => {
                     let _ = writeln!(text, "{} mouse {dx} {dy}", recorded.frame);
+                }
+                InputEvent::Joystick { directions, fire } => {
+                    let _ = writeln!(
+                        text,
+                        "{} stick {directions} {}",
+                        recorded.frame,
+                        u8::from(fire)
+                    );
                 }
                 InputEvent::MouseButtons { left, right } => {
                     let _ = writeln!(
@@ -300,6 +332,14 @@ impl InputRecording {
                     let dy = parse_i16(fields.next(), line_number)?;
                     InputEvent::MouseMove { dx, dy }
                 }
+                "stick" => {
+                    let directions = fields
+                        .next()
+                        .and_then(|v| v.parse::<u8>().ok())
+                        .ok_or(ReplayError::MalformedLine { line: line_number })?;
+                    let fire = parse_flag(fields.next(), line_number)?;
+                    InputEvent::Joystick { directions, fire }
+                }
                 "buttons" => {
                     let left = parse_flag(fields.next(), line_number)?;
                     let right = parse_flag(fields.next(), line_number)?;
@@ -310,6 +350,7 @@ impl InputRecording {
             if fields.next().is_some() {
                 return Err(ReplayError::MalformedLine { line: line_number });
             }
+            Self::validate_event(event, line_number)?;
             events.push(RecordedInput { frame, event });
         }
 
@@ -382,6 +423,13 @@ impl InputRecorder {
         });
     }
 
+    pub(crate) fn joystick(&mut self, frame: u64, directions: u8, fire: bool) {
+        self.events.push(RecordedInput {
+            frame,
+            event: InputEvent::Joystick { directions, fire },
+        });
+    }
+
     /// Events recorded so far.
     #[must_use]
     pub fn events(&self) -> &[RecordedInput] {
@@ -435,6 +483,18 @@ mod tests {
             },
         ])
         .expect("fixture is ordered")
+    }
+
+    #[test]
+    fn unknown_joystick_bits_are_rejected_before_serialization() {
+        let event = InputEvent::Joystick {
+            directions: 16,
+            fire: false,
+        };
+        assert_eq!(
+            InputRecording::from_events(vec![RecordedInput { frame: 0, event }]),
+            Err(ReplayError::MalformedLine { line: 2 })
+        );
     }
 
     #[test]

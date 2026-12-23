@@ -336,3 +336,21 @@ fn v1_preserves_active_audio_and_copper_interrupt_latches() {
             == encode_state(restored.suspend().state()).unwrap()
     );
 }
+
+#[test]
+fn v1_preserves_port_two_and_the_next_joystick_event() {
+    use rumiga_core::{custom, replay::InputRecording};
+    let mut machine = Emulator::new(MemoryConfig::a500());
+    machine.joystick(2, true);
+    machine.dispatch_register_write(custom::JOYTEST, 0);
+    machine.attach_input_replay(
+        InputRecording::parse("rumiga.input-recording.v1\n0 stick 0 0\n").unwrap(),
+    );
+    let bytes = encode_state(machine.suspend().state()).unwrap();
+    let paused = decode_state(&bytes).unwrap();
+    assert!(paused.state().memory.joystick_fire);
+    let mut restored = paused.resume();
+    assert_eq!(restored.memory.read_custom_reg(custom::JOY1DAT), 3);
+    restored.run_frame();
+    assert!(!restored.suspend().state().memory.joystick_fire);
+}

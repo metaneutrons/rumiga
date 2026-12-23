@@ -184,6 +184,8 @@ pub struct AmigaMemory {
     pub disk_status: u8,
     /// Left mouse button state.
     pub mouse_left: bool,
+    /// Primary fire input on port 2, active low on CIA-A PA7.
+    pub(crate) joystick_fire: bool,
     /// CIA pair (A and B) — lives here so `AddressBus` can read/write registers.
     pub cia: RefCell<CiaPair>,
     /// DSKBYTR shadow register for read-clearing behavior.
@@ -222,6 +224,7 @@ pub struct MemoryState {
     pub cia_b_prb_dirty: bool,
     pub disk_status: u8,
     pub mouse_left: bool,
+    pub joystick_fire: bool,
     pub cia: CiaPair,
     pub dskbytr: u16,
     pub gayle_irq: u8,
@@ -250,6 +253,7 @@ impl AmigaMemory {
             cia_b_prb_dirty: self.cia_b_prb_dirty,
             disk_status: self.disk_status,
             mouse_left: self.mouse_left,
+            joystick_fire: self.joystick_fire,
             cia: self.cia.into_inner(),
             dskbytr: self.dskbytr.into_inner(),
             gayle_irq: self.gayle_irq,
@@ -280,6 +284,7 @@ impl MemoryState {
             cia_b_prb_dirty: self.cia_b_prb_dirty,
             disk_status: self.disk_status,
             mouse_left: self.mouse_left,
+            joystick_fire: self.joystick_fire,
             cia: self.cia.into(),
             dskbytr: self.dskbytr.into(),
             gayle_irq: self.gayle_irq,
@@ -339,6 +344,7 @@ impl AmigaMemory {
             cia_b_prb_dirty: false,
             disk_status: 0x3C, // Default: all status bits high (no drive selected state)
             mouse_left: false,
+            joystick_fire: false,
             cia: RefCell::new(CiaPair::new()),
             dskbytr: Cell::new(0),
             gayle_irq: 0,
@@ -426,7 +432,9 @@ impl AmigaMemory {
             if !self.mouse_left {
                 input_bits |= 0x40; // Bit 6 high when not pressed
             }
-            input_bits |= 0x80; // Bit 7 high (joystick fire released)
+            if !self.joystick_fire {
+                input_bits |= 0x80;
+            }
             output_bits | (input_bits & !cia.cia_a.ddra)
         } else {
             self.cia.borrow_mut().cia_a.read(reg)

@@ -330,6 +330,7 @@ enum InputEventV1 {
     Key { keycode: u8, pressed: bool },
     MouseMove { dx: i16, dy: i16 },
     MouseButtons { left: bool, right: bool },
+    Joystick { directions: u8, fire: bool },
 }
 
 #[derive(Serialize, Deserialize)]

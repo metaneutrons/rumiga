@@ -70,6 +70,8 @@ pub(super) struct MemoryStateV1 {
     ide: AtaController,
     #[serde(with = "A2065StateV1")]
     a2065: A2065State,
+    #[serde(default, skip_serializing_if = "super::is_default")]
+    joystick_fire: bool,
 }
 
 #[derive(Serialize, Deserialize)]

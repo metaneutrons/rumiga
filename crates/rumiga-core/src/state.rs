@@ -175,12 +175,12 @@ impl MachineState {
         }
         if let Some((recording, cursor)) = &self.replay
             && (*cursor > recording.events.len()
-                || InputRecording::validate_order(&recording.events).is_err())
+                || InputRecording::validate_events(&recording.events).is_err())
         {
             return Err(StateError("input replay"));
         }
         if let Some(recorder) = &self.input_recorder {
-            InputRecording::validate_order(&recorder.events)
+            InputRecording::validate_events(&recorder.events)
                 .map_err(|_| StateError("input recorder"))?;
         }
         Ok(())

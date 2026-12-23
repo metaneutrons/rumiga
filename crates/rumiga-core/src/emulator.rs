@@ -463,6 +463,36 @@ impl Emulator {
         self.mouse_y_counter = self.mouse_y_counter.wrapping_add(dy as u8);
     }
 
+    /// Set port 2 directions (left, right, up, down in bits 0..3) and fire.
+    pub fn joystick(&mut self, directions: u8, fire: bool) {
+        let directions = directions & 15;
+        if let Some(recorder) = self.input_recorder.as_mut() {
+            recorder.joystick(self.frames_run, directions, fire);
+        }
+        self.apply_joystick(directions, fire);
+    }
+
+    fn apply_joystick(&mut self, directions: u8, fire: bool) {
+        // FS-UAE 3.2.35 inputdevice.cpp joymousecounter. Each axis
+        // changes two quadrature pins. A 0 <-> 3 edge crosses a wrap.
+        fn counter(old: u8, horizontal: bool, vertical: bool) -> u8 {
+            let pins = (2 * u8::from(horizontal)) | u8::from(horizontal ^ vertical);
+            let base = match (old & 3, pins) {
+                (0, 3) => old.wrapping_sub(4),
+                (3, 0) => old.wrapping_add(4),
+                _ => old,
+            };
+            (base & !3) | pins
+        }
+        let reg = &mut self.memory.custom_regs[usize::from(custom::JOY1DAT / 2)];
+        let [y, x] = reg.to_be_bytes();
+        *reg = u16::from_be_bytes([
+            counter(y, directions & 1 != 0, directions & 4 != 0),
+            counter(x, directions & 2 != 0, directions & 8 != 0),
+        ]);
+        self.memory.joystick_fire = fire;
+    }
+
     /// Set mouse button state.
     pub fn mouse_button(&mut self, left: bool, right: bool) {
         if let Some(recorder) = self.input_recorder.as_mut() {
@@ -539,6 +569,7 @@ impl Emulator {
                     let _ = self.apply_key_event(keycode, pressed);
                 }
                 InputEvent::MouseMove { dx, dy } => self.apply_mouse_move(dx, dy),
+                InputEvent::Joystick { directions, fire } => self.apply_joystick(directions, fire),
                 InputEvent::MouseButtons { left, right } => {
                     self.apply_mouse_buttons(left, right);
                 }
@@ -727,14 +758,25 @@ impl Emulator {
         // JOY0DAT ($00A): Port 1 mouse quadrature counters
         regs[(0x00A / 2) as usize] =
             (u16::from(self.mouse_y_counter) << 8) | u16::from(self.mouse_x_counter);
-        // JOY1DAT ($00C): no joystick movement
-        regs[(0x00C / 2) as usize] = 0x0000;
         // DENISEID ($07C): OCS Denise returns $FFFF (register doesn't exist)
         regs[(0x07C / 2) as usize] = 0xFFFF;
     }
 
     /// Dispatch a single custom chip register write to the appropriate subsystem.
     pub fn dispatch_register_write(&mut self, offset: u16, value: u16) {
+        // FS-UAE inputdevice.cpp JOYTEST. The CPU can preset the upper
+        // six bits of each counter without changing the quadrature pins.
+        if offset == custom::JOYTEST {
+            let [y, x] = value.to_be_bytes();
+            self.mouse_x_counter = (self.mouse_x_counter & 3) | (x & !3);
+            self.mouse_y_counter = (self.mouse_y_counter & 3) | (y & !3);
+            let regs = &mut self.memory.custom_regs;
+            regs[usize::from(custom::JOY0DAT / 2)] =
+                u16::from_be_bytes([self.mouse_y_counter, self.mouse_x_counter]);
+            let stick = &mut regs[usize::from(custom::JOY1DAT / 2)];
+            *stick = (*stick & 0x0303) | (value & 0xfcfc);
+            return;
+        }
         self.split_bus().1.dispatch_register_write(offset, value);
     }
 
@@ -1134,6 +1176,11 @@ impl Emulator {
         digest.write_u16(u16::from(self.mouse_y_counter));
         digest.write_u16(u16::from(self.mouse_left));
         digest.write_u16(u16::from(self.mouse_right));
+        let stick = self.memory.read_custom_reg(custom::JOY1DAT);
+        if stick != 0 || self.memory.joystick_fire {
+            digest.write_u16(stick);
+            digest.write_u16(u16::from(self.memory.joystick_fire));
+        }
         {
             let cia = self.memory.cia.borrow();
             digest.write_u16(u16::from(cia.bus_phase));
@@ -1729,7 +1776,37 @@ mod tests {
         (emu.state_digest(), emu.frame_digest())
     }
 
-    /// A recording exercising all three event kinds across several frames.
+    // FS-UAE 3.2.35 joymousecounter, JOYTEST and CIA-A PRA.
+    // Right wraps the X counter. CLR.W JOYTEST retains its low pins.
+    #[test]
+    fn port_two_joystick_replays_counter_edges_and_active_low_fire() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.start_input_recording();
+        e.joystick(2, true);
+        let recorded = e.finish_input_recording().unwrap().unwrap();
+        let text = recorded.to_text();
+        assert_eq!(text, "rumiga.input-recording.v1\n0 stick 2 1\n");
+        let mut replay = Emulator::new(MemoryConfig::a500());
+        replay.attach_input_replay(InputRecording::parse(&text).unwrap());
+        replay.apply_replayed_input();
+        for machine in [&mut e, &mut replay] {
+            assert_eq!(machine.memory.read_custom_reg(custom::JOY1DAT), 0xff);
+            assert_eq!(machine.memory.read_byte(0xbf_e001) & 0xc0, 0x40);
+            machine.dispatch_register_write(custom::JOYTEST, 0);
+            assert_eq!(machine.memory.read_custom_reg(custom::JOY1DAT), 3);
+            machine.joystick(0, false);
+            machine.dispatch_register_write(custom::JOYTEST, 0);
+            assert_eq!(machine.memory.read_custom_reg(custom::JOY1DAT), 0);
+            assert_eq!(machine.memory.read_byte(0xbf_e001) & 0xc0, 0xc0);
+        }
+        for bad in ["0 stick 16 0", "0 stick 0 2", "0 stick 1"] {
+            assert!(
+                InputRecording::parse(&alloc::format!("rumiga.input-recording.v1\n{bad}")).is_err()
+            );
+        }
+    }
+
+    /// Keyboard and mouse input across several frames.
     fn input_fixture() -> InputRecording {
         InputRecording::parse(
             "rumiga.input-recording.v1\n             0 buttons 0 0\n             1 key 40 down\n             2 mouse 5 -3\n             3 key 40 up\n             4 buttons 1 0\n             5 mouse -2 7\n",
