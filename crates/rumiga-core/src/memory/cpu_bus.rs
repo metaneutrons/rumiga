@@ -501,6 +501,42 @@ impl<'a> CpuBus<'a> {
         }
     }
 
+    fn transfer_plan_020(
+        &mut self,
+        access: Access020,
+        addr: u32,
+        write: bool,
+    ) -> Option<(CpuClock, u32, AfterTransfer)> {
+        match access {
+            Access020::Wake => None,
+            Access020::Pending { pc, clock } => {
+                let (head, tail) = self.data_access(pc, clock, write, self.mode)?;
+                if matches!(tail, AfterTransfer::RteProbe) {
+                    // m68k 58948fa decode.rs probes SP+6 before pulling
+                    // the frame. FS-UAE op_4e73_21 only charges the final
+                    // format read and overlaps it with 6+4 internal ticks.
+                    self.access_020 = Some(Access020::Active {
+                        clock,
+                        ticks: 0,
+                        overlap: 0,
+                        tail: AfterTransfer::RteFrame { format_addr: addr },
+                    });
+                    return None;
+                }
+                Some((clock, head, tail))
+            }
+            Access020::Active {
+                clock,
+                ticks,
+                tail,
+                overlap,
+            } => {
+                let (head, next) = tail.next(self, clock, ticks, overlap);
+                Some((clock, head, next))
+            }
+        }
+    }
+
     fn transfer_020(&mut self, addr: u32, write: bool, split: bool) {
         let Some(access) = self.access_020 else {
             return;
@@ -524,35 +560,8 @@ impl<'a> CpuBus<'a> {
         if !(memory.on_chip_bus(addr, write) || fast || cia) {
             return;
         }
-        let (clock, head, tail) = match access {
-            Access020::Wake => return,
-            Access020::Pending { pc, clock } => {
-                let Some((head, tail)) = self.data_access(pc, clock, write, self.mode) else {
-                    return;
-                };
-                if matches!(tail, AfterTransfer::RteProbe) {
-                    // m68k 58948fa decode.rs probes SP+6 before pulling
-                    // the frame. FS-UAE op_4e73_21 only charges the final
-                    // format read and overlaps it with 6+4 internal ticks.
-                    self.access_020 = Some(Access020::Active {
-                        clock,
-                        ticks: 0,
-                        overlap: 0,
-                        tail: AfterTransfer::RteFrame { format_addr: addr },
-                    });
-                    return;
-                }
-                (clock, head, tail)
-            }
-            Access020::Active {
-                clock,
-                ticks,
-                tail,
-                overlap,
-            } => {
-                let (head, next) = tail.next(self, clock, ticks, overlap);
-                (clock, head, next)
-            }
+        let Some((clock, head, tail)) = self.transfer_plan_020(access, addr, write) else {
+            return;
         };
         let overlap = if fast {
             FAST_READ * if split { 2 } else { 1 }

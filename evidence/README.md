@@ -459,7 +459,7 @@ Both machines now start with opcode `$4FF8` and SR `$2700`.
 
 Dispatch 1 was two base clocks late. FS-UAE `cfgfile.cpp`
 (`set_68020_compa`) selects four CPU cycles per colour clock. A base
-clock is half a colour clock. The [scanline test](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+clock is half a colour clock. The [scanline test](../crates/rumiga-core/src/emulator/scanline/a1200/)
 checks the 2:1 conversion and the [host test](../desktop/src/state/tests.rs)
 checks that a leftover CPU cycle survives a save and restore.
 
@@ -518,7 +518,7 @@ The [CPU bus](../crates/rumiga-core/src/memory/cpu_bus.rs) aligns each
 request to the next colour clock and checks for DMA conflicts. This covers
 uncached ROM `MOVE.B/W #imm,abs.L` and `CLR.B/W abs.L` writes to Gayle,
 including its rejection of unselected CIA pages. The [synthetic ROM
-tests](../crates/rumiga-core/src/emulator/scanline/a1200.rs) reproduce the 21-
+tests](../crates/rumiga-core/src/emulator/scanline/a1200/) reproduce the 21-
 and 20-tick stores and additional refresh waits. The NOP following the
 first write consumes no additional ticks. A [host round-trip test](../desktop/src/state/tests.rs)
 checks the remaining overlap after a store crosses HSYNC.
@@ -536,7 +536,7 @@ at CPU tick 2,549,673. A diagnostic build recorded these ticks in FS-UAE
 
 On the A1200, the E-clock spans 20 CPU ticks. The same uncached ROM
 stores now wait for the next E-clock edge, write eight ticks later and
-release the bus after another twelve ticks. The [CIA tests](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+release the bus after another twelve ticks. The [CIA tests](../crates/rumiga-core/src/emulator/scanline/a1200/)
 cover both reset alignments, a request on VSYNC and timer writes that
 change the reference. The [host test](../desktop/src/state/tests.rs)
 restores a timer write across HSYNC and checks the next dispatch times.
@@ -583,7 +583,7 @@ At dispatch 432,701 in field 11, line 16, `ADDQ.B #1,(d16,A6)` at
 probe in `custom.cpp` recorded the read request for `$087F` at CPU tick
 2,848,292, a read strobe at 2,848,296 and a write request at 2,848,298.
 The second grant came at 2,848,300, the write strobe at 2,848,304 and
-the next dispatch at 2,848,306. The [bus tests](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+the next dispatch at 2,848,306. The [bus tests](../crates/rumiga-core/src/emulator/scanline/a1200/)
 check the combined duration of both accesses at
 both instruction alignments. They also cover the two ROM operands of
 `CMPM.B` at `$F81A12` (11 ticks), the displaced `CMPA.L` at `$F81D54`
@@ -662,7 +662,7 @@ On the second RTE only `$F80840` missed. Rumiga's supervisor tag for
 `$2700` then missed its grant at tick 15,609,000. Both machines now
 dispatch `$F819BC` at tick 15,609,013.
 
-The [RTE test](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+The [RTE test](../crates/rumiga-core/src/emulator/scanline/a1200/)
 unmasks a pending level 3 interrupt by returning to user mode. The
 handler clears INTREQ just before the second RTE. In `op_4e73_21`
 IPL is sampled again between the frame reads and the target prefetch.
@@ -756,7 +756,7 @@ longwords, each after three effective-address ticks. At `$FC63FC`
 ASL.W should overlap a preceding byte write. The next MOVE.L
 has an index word `$6008` that resembles a branch. FS-UAE still
 prefetches `$FC6404` at tick 26,656,366. At reset offset `$102`
-the [synthetic test](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+the [synthetic test](../crates/rumiga-core/src/emulator/scanline/a1200/)
 measures three ticks for the shift instead of seven.
 
 In field 95 CLR.B at `$FC5B88` uses a brief indexed destination.
@@ -768,7 +768,7 @@ the pinned capture byte for byte through field 98. It fetched
 `$00D644` in slot 66 and wrote `$002658` in slot 68. Both now reach
 `$00D63E` at the same relative time.
 
-The [Chip RAM tests](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+The [Chip RAM tests](../crates/rumiga-core/src/emulator/scanline/a1200/)
 copy a subroutine using MOVE.L #imm,abs.W. An immediate containing
 the RTS opcode is data. With reset offset `$100` the first call takes
 26 CPU ticks. The push, LEA, MOVE.L, pop and RTS take 16, 8, 8, 12
@@ -821,7 +821,7 @@ eight ticks. Both reset alignments give the same loop timings.
 In field 169, line 133, MOVE.L at `$070CFC` took three base clocks
 instead of twelve. Its PC-relative displacement uses the same
 effective-address timing as an address-register displacement.
-The [Chip RAM tests](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+The [Chip RAM tests](../crates/rumiga-core/src/emulator/scanline/a1200/)
 exercise both operand widths of MOVEA, all three widths of MOVE,
 word ADD and SUB, and immediate long ADD. At reset offset `$100`,
 FS-UAE `op_203a_21` fetches `$1008` in slot 41 and reads `$1020`
@@ -852,7 +852,7 @@ In field 175, line 91, AND.B abs.L,D0 at `$078636` took 18 base
 clocks in FS-UAE and two in Rumiga. The diagnostic build matched
 the pinned prefix through field 176. It fetched `$078640` in slot
 55 and dispatched `$07863C` at CPU tick 49,498,066. In the
-[Chip RAM tests](../crates/rumiga-core/src/emulator/scanline/a1200.rs)
+[Chip RAM tests](../crates/rumiga-core/src/emulator/scanline/a1200/)
 reading CIA-A takes 43 or 39 ticks depending on reset alignment,
 with the following BSET taking 82. On line 99, MOVE.L at `$079552`
 reads an unaligned operand in slots 85 and 87, prefetches in 89

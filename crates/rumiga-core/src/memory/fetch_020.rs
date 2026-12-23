@@ -8,6 +8,8 @@
 use super::{AmigaMemory, CpuBus, InstructionCache, instruction_cache::FetchMode};
 use m68k::{CpuCore, CpuType};
 
+mod operand;
+
 const INTERNAL: u32 = 2;
 pub(super) const FAST_READ: u32 = 3;
 const OVERLAP: u32 = FAST_READ - INTERNAL;
@@ -432,32 +434,7 @@ fn shifts_queue(words: &[u8]) -> Option<bool> {
     if !stops_queue(next) {
         return Some(true);
     }
-    // A single-word instruction lets the pipeline see the branch.
-    // Extension words that resemble branches must not stop prefetch.
-    if first == 0x21fc
-        || indexed_register_store(first)
-        || register_load(first) && matches!(first & 0x3f, 0x28..=0x3c)
-        || matches!(first & 0xf1ff, 0x41f8..=0x41fa)
-    {
-        return Some(true);
-    }
-    if matches!(
-        first & 0xfff8,
-        0x0800
-            | 0x0840
-            | 0x0880
-            | 0x08c0
-            | 0x4890
-            | 0x48a0
-            | 0x4c90
-            | 0x4c98
-            | 0x4ca8
-            | 0x48d0
-            | 0x48e0
-            | 0x4cd0
-            | 0x4cd8
-            | 0x4ce8
-    ) {
+    if has_extension(first) {
         return Some(true);
     }
     if memory_arithmetic(first) && matches!(first & 0x38, 0x10 | 0x18)
@@ -479,6 +456,32 @@ fn shifts_queue(words: &[u8]) -> Option<bool> {
     }
 }
 
+fn has_extension(first: u16) -> bool {
+    // A single-word instruction lets the pipeline see the branch.
+    // Extension words that resemble branches must not stop prefetch.
+    first == 0x21fc
+        || indexed_register_store(first)
+        || register_load(first) && matches!(first & 0x3f, 0x28..=0x3c)
+        || matches!(first & 0xf1ff, 0x41f8..=0x41fa)
+        || matches!(
+            first & 0xfff8,
+            0x0800
+                | 0x0840
+                | 0x0880
+                | 0x08c0
+                | 0x4890
+                | 0x48a0
+                | 0x4c90
+                | 0x4c98
+                | 0x4ca8
+                | 0x48d0
+                | 0x48e0
+                | 0x4cd0
+                | 0x4cd8
+                | 0x4ce8
+        )
+}
+
 fn swap_or_extend(op: u32) -> bool {
     matches!(op & 0xfff8, 0x4840 | 0x4880 | 0x48c0 | 0x49c0)
 }
@@ -497,6 +500,76 @@ fn simple_register_op(op: u32) -> bool {
         || matches!(op & 0xf1f0, 0x1000 | 0x2000 | 0x2040 | 0x3000 | 0x3040) // MOVE / MOVEA
         || matches!(op & 0xf1f0, 0x91c0 | 0xd1c0) // SUBA.L / ADDA.L
         || matches!(op & 0xf130, 0x8000 | 0x9000 | 0xb000 | 0xd000) && op & 0xc0 != 0xc0
+}
+
+// CPUEMU_21 limits overlap separately on entry and after IRC.
+// MULU/S.W can hide only two of its 23 internal ticks behind
+// the last fetch, even when the chip bus held it up longer.
+fn sequential_timing(op: u32) -> Option<(u32, u32, u32, u32)> {
+    Some(match op & 0xf1ff {
+        _ if matches!(op, 0x4c00..=0x4c07) => (2, MAX_OVERLAP, 28, MAX_OVERLAP), // MULL
+        _ if matches!(op, 0x4c40..=0x4c47) => (2, MAX_OVERLAP, 48, MAX_OVERLAP), // DIVL
+        _ if matches!(op, 0x0800..=0x0807) => (2, MAX_OVERLAP, 2, MAX_OVERLAP),
+        _ if matches!(op, 0x0840..=0x0847 | 0x0880..=0x0887 | 0x08c0..=0x08c7 | 0x4e7a | 0x4e7b) => {
+            (2, MAX_OVERLAP, 4, MAX_OVERLAP)
+        }
+        0xc000..=0xc007 | 0xc040..=0xc047 | 0xc080..=0xc087 => (1, 0, 0, 2), // AND Dn,Dm
+        _ if swap_or_extend(op) || matches!(op, 0x4e60..=0x4e6f) => {
+            (1, MAX_OVERLAP, 2, MAX_OVERLAP)
+        } // SWAP, EXT or MOVE USP
+        _ if register_shift(op) => {
+            // CPUEMU_21: the operation and count source select
+            // the internal tail, independent of the operand size.
+            let tail = match op & 0x38 {
+                0x08 => 2,         // immediate logical shift
+                0x10 | 0x30 => 10, // rotate through extend
+                0x38 => 6,         // register rotate
+                _ => 4,
+            };
+            (1, MAX_OVERLAP, tail, MAX_OVERLAP)
+        }
+        0x0100..=0x0107 | 0xd0c0..=0xd0cf | 0xb1c0..=0xb1cf | 0xc140..=0xc14f | 0xc188..=0xc18f => {
+            (1, MAX_OVERLAP, 2, MAX_OVERLAP)
+        }
+        _ if matches!(op, 0x007c | 0x027c) => (2, MAX_OVERLAP, 0, MAX_OVERLAP), // ORI/ANDI to SR
+        _ if op & 0xfff8 == 0x40c0 => (1, MAX_OVERLAP, 2, MAX_OVERLAP),         // MOVE SR,Dn
+        _ if op & 0xfff8 == 0x46c0 => (1, 0, 6, 0),                             // MOVE Dn,SR
+        _ if op == 0x46fc => (2, 0, 6, 0),                                      // MOVE.W #imm,SR
+        _ => return operand_timing(op),
+    })
+}
+
+fn operand_timing(op: u32) -> Option<(u32, u32, u32, u32)> {
+    Some(match op & 0xf1ff {
+        0x103c | 0x303c | 0x307c => (2, 2, 0, 0),
+        0x203c | 0x207c => (3, 4, 0, 0),
+        0xd0fc => (2, 0, 2, MAX_OVERLAP),          // ADDA.W #imm,An
+        0x90fc | 0xb0fc => (2, 0, 2, 0),           // SUBA.W / CMPA.W #imm,An
+        0x41f0..=0x41f7 => (2, 6, 0, MAX_OVERLAP), // LEA brief indexed
+        0x803c | 0x807c | 0x903c | 0x907c | 0xb03c | 0xb07c | 0xd03c | 0xd07c => (2, 0, 0, 0), // OR, SUB, CMP, ADD #imm,Dn
+        0x90bc | 0xb0bc | 0xd0bc | 0xd1fc => (3, 0, 0, 0), // SUB/CMP/ADD/ADDA.L immediate
+        0xb1fc => (3, 0, 2, 0),                            // CMPA.L #imm,An
+        0xc0c0..=0xc0c7 | 0xc1c0..=0xc1c7 => (1, 0, 23, 2), // MULU/MULS.W Dn,Dm
+        0x80c0..=0x80c7 | 0x81c0..=0x81c7 => (1, MAX_OVERLAP, 52, MAX_OVERLAP), // DIVU/DIVS.W Dn,Dm
+        0x80fc | 0x81fc => (2, 0, 52, 0),                  // DIVU/DIVS.W #imm,Dn
+        0xc0fc | 0xc1fc => (2, 0, 23, 2),                  // MULU/MULS.W #imm,Dn
+        0xc0bc => (3, 0, 1, 0),                            // AND.L #imm,Dn
+        0x0140..=0x0147 | 0x0180..=0x0187 | 0x01c0..=0x01c7 => (1, MAX_OVERLAP, 4, MAX_OVERLAP),
+        0xc03c | 0xc07c => (2, 0, 1, 0), // AND.B/W #imm,Dn
+        // Byte and word immediates use one extension word.
+        _ if matches!(op & 0xffb8, 0x0000 | 0x0200 | 0x0400 | 0x0600 | 0x0c00)
+            || matches!(op & 0xf1ff, 0x41e8..=0x41ef | 0x41f8 | 0x41fa) =>
+        {
+            (2, 4, 0, MAX_OVERLAP)
+        }
+        _ if matches!(op, 0x0280..=0x0287 | 0x0480..=0x0487 | 0x0680..=0x0687 | 0x0c80..=0x0c87)
+            || op & 0xf1ff == 0x41f9 =>
+        {
+            (3, 6, 0, MAX_OVERLAP)
+        }
+        _ if simple_register_op(op) => (1, MAX_OVERLAP, 0, MAX_OVERLAP),
+        _ => return None,
+    })
 }
 
 impl AmigaMemory {
@@ -575,69 +648,7 @@ impl CpuBus<'_> {
         {
             return Some((clock.internal(8), 0, false));
         }
-        // CPUEMU_21 limits overlap separately on entry and after IRC.
-        // MULU/S.W can hide only two of its 23 internal ticks behind
-        // the last fetch, even when the chip bus held it up longer.
-        let (words, head, internal, tail_limit) = match op & 0xf1ff {
-            _ if matches!(op, 0x4c00..=0x4c07) => (2, MAX_OVERLAP, 28, MAX_OVERLAP), // MULL
-            _ if matches!(op, 0x4c40..=0x4c47) => (2, MAX_OVERLAP, 48, MAX_OVERLAP), // DIVL
-            _ if matches!(op, 0x0800..=0x0807) => (2, MAX_OVERLAP, 2, MAX_OVERLAP),
-            _ if matches!(op, 0x0840..=0x0847 | 0x0880..=0x0887 | 0x08c0..=0x08c7 | 0x4e7a | 0x4e7b) => {
-                (2, MAX_OVERLAP, 4, MAX_OVERLAP)
-            }
-            0xc000..=0xc007 | 0xc040..=0xc047 | 0xc080..=0xc087 => (1, 0, 0, 2), // AND Dn,Dm
-            _ if swap_or_extend(op) || matches!(op, 0x4e60..=0x4e6f) => {
-                (1, MAX_OVERLAP, 2, MAX_OVERLAP)
-            } // SWAP, EXT or MOVE USP
-            _ if register_shift(op) => {
-                // CPUEMU_21: the operation and count source select
-                // the internal tail, independent of the operand size.
-                let tail = match op & 0x38 {
-                    0x08 => 2,         // immediate logical shift
-                    0x10 | 0x30 => 10, // rotate through extend
-                    0x38 => 6,         // register rotate
-                    _ => 4,
-                };
-                (1, MAX_OVERLAP, tail, MAX_OVERLAP)
-            }
-            0x0100..=0x0107
-            | 0xd0c0..=0xd0cf
-            | 0xb1c0..=0xb1cf
-            | 0xc140..=0xc14f
-            | 0xc188..=0xc18f => (1, MAX_OVERLAP, 2, MAX_OVERLAP),
-            _ if matches!(op, 0x007c | 0x027c) => (2, MAX_OVERLAP, 0, MAX_OVERLAP), // ORI/ANDI to SR
-            _ if op & 0xfff8 == 0x40c0 => (1, MAX_OVERLAP, 2, MAX_OVERLAP),         // MOVE SR,Dn
-            _ if op & 0xfff8 == 0x46c0 => (1, 0, 6, 0),                             // MOVE Dn,SR
-            _ if op == 0x46fc => (2, 0, 6, 0), // MOVE.W #imm,SR
-            0x103c | 0x303c | 0x307c => (2, 2, 0, 0),
-            0x203c | 0x207c => (3, 4, 0, 0),
-            0xd0fc => (2, 0, 2, MAX_OVERLAP), // ADDA.W #imm,An
-            0x90fc | 0xb0fc => (2, 0, 2, 0),  // SUBA.W / CMPA.W #imm,An
-            0x41f0..=0x41f7 => (2, 6, 0, MAX_OVERLAP), // LEA brief indexed
-            0x803c | 0x807c | 0x903c | 0x907c | 0xb03c | 0xb07c | 0xd03c | 0xd07c => (2, 0, 0, 0), // OR, SUB, CMP, ADD #imm,Dn
-            0x90bc | 0xb0bc | 0xd0bc | 0xd1fc => (3, 0, 0, 0), // SUB/CMP/ADD/ADDA.L immediate
-            0xb1fc => (3, 0, 2, 0),                            // CMPA.L #imm,An
-            0xc0c0..=0xc0c7 | 0xc1c0..=0xc1c7 => (1, 0, 23, 2), // MULU/MULS.W Dn,Dm
-            0x80c0..=0x80c7 | 0x81c0..=0x81c7 => (1, MAX_OVERLAP, 52, MAX_OVERLAP), // DIVU/DIVS.W Dn,Dm
-            0x80fc | 0x81fc => (2, 0, 52, 0), // DIVU/DIVS.W #imm,Dn
-            0xc0fc | 0xc1fc => (2, 0, 23, 2), // MULU/MULS.W #imm,Dn
-            0xc0bc => (3, 0, 1, 0),           // AND.L #imm,Dn
-            0x0140..=0x0147 | 0x0180..=0x0187 | 0x01c0..=0x01c7 => (1, MAX_OVERLAP, 4, MAX_OVERLAP),
-            0xc03c | 0xc07c => (2, 0, 1, 0), // AND.B/W #imm,Dn
-            // Byte and word immediates use one extension word.
-            _ if matches!(op & 0xffb8, 0x0000 | 0x0200 | 0x0400 | 0x0600 | 0x0c00)
-                || matches!(op & 0xf1ff, 0x41e8..=0x41ef | 0x41f8 | 0x41fa) =>
-            {
-                (2, 4, 0, MAX_OVERLAP)
-            }
-            _ if matches!(op, 0x0280..=0x0287 | 0x0480..=0x0487 | 0x0680..=0x0687 | 0x0c80..=0x0c87)
-                || op & 0xf1ff == 0x41f9 =>
-            {
-                (3, 6, 0, MAX_OVERLAP)
-            }
-            _ if simple_register_op(op) => (1, MAX_OVERLAP, 0, MAX_OVERLAP),
-            _ => return None,
-        };
+        let (words, head, internal, tail_limit) = sequential_timing(op)?;
         if next_pc.checked_sub(cpu.ppc)? != words * 2 {
             return None;
         }
@@ -666,432 +677,6 @@ impl CpuBus<'_> {
             remaining,
             data && remaining != 0,
         ))
-    }
-
-    // CPUEMU_21. Account for effective-address fetches before the
-    // store. Only the leading clocks can overlap preceding work.
-    fn store_head(pipe: &mut Pipeline<'_, '_>, op: u16, mut clock: CpuClock) -> Option<u32> {
-        let (words, head, internal, discard) = match op {
-            0x13c0..=0x13c7 | 0x23c0..=0x23cf | 0x33c0..=0x33cf => (3, 0, 4, true), // MOVE Rn,abs.L
-            0x23fc => (5, 4, 4, true),          // MOVE.L #imm,abs.L
-            0x13fc | 0x33fc => (4, 2, 4, true), // MOVE.B/W #imm,abs.L
-            0x4230..=0x4237 | 0x4270..=0x4277 | 0x42b0..=0x42b7
-                if pipe.source()?.get(2)? & 1 == 0 =>
-            {
-                (2, 4, 1, true)
-            } // CLR brief indexed
-            0x4239 | 0x4279 => (3, 4, 1, true), // CLR.B/W abs.L
-            0x4870..=0x4877 | 0x487b if pipe.source()?.get(2)? & 1 == 0 => (2, 4, 2, true), // PEA brief indexed
-            0x4879 => (3, 4, 2, true), // PEA abs.L
-            0x4868..=0x486f | 0x4878 | 0x487a => (2, 2, 2, true), // PEA with displacement or abs.W
-            0x21c0..=0x21cf => (2, 0, 2, false), // MOVE.L Rn,abs.W
-            // MOVE Rn,(d8,An,Xn). Full indexed modes can fetch
-            // additional displacements and indirect operands.
-            _ if indexed_register_store(op) && pipe.source()?.get(2)? & 1 == 0 => (2, 0, 4, false),
-            _ if matches!(op & 0xf1ff, 0x20bc | 0x20fc | 0x213c) => (3, 4, 2, false), // MOVE.L #imm to memory
-            _ if op & 0xf1ff == 0x313c => (2, 2, 2, false), // MOVE.W #imm,-(An)
-            0x4e50..=0x4e57 => (2, MAX_OVERLAP, 2, false),  // LINK.W An,#imm
-            _ if op == 0x21fc || op & 0xf1ff == 0x217c => (4, 4, 2, false), // MOVE.L #imm,abs.W or (d16,An)
-            0x4228..=0x422f | 0x4268..=0x426f | 0x42a8..=0x42af | 0x4238 | 0x4278 | 0x42b8 => {
-                (2, 2, 1, true)
-            } // CLR (d16,An) or abs.W
-            _ if matches!(op & 0xf1f0, 0x1140 | 0x2140 | 0x3140) => (2, 0, 2, false), // MOVE Rn,(d16,An)
-            _ if op & 0xf0f8 == 0x50e8 => (2, 2, 0, true), // Scc (d16,An)
-            _ if predecrement_store(op) => (1, MAX_OVERLAP, 2, false), // MOVE Rn,-(An)
-            _ if matches!(op & 0xf1ff, 0x117c | 0x317c) => (3, 2, 2, false), // MOVE.W #imm,(d16,An)
-            _ if matches!(op & 0xf1ff, 0x10bc | 0x30bc | 0x10fc | 0x30fc) => (2, 2, 2, false), // MOVE #imm,(An)[+]
-            // MOVE Rn,(An) and MOVE Rn,(An)+.
-            _ if matches!(
-                op & 0xf1f0,
-                0x1080 | 0x10c0 | 0x2080 | 0x20c0 | 0x3080 | 0x30c0
-            ) =>
-            {
-                (1, MAX_OVERLAP, 1, false)
-            }
-            _ => return None,
-        };
-        clock.overlap = clock.overlap.min(head);
-        let (ticks, overlap, _) = pipe.stream(clock, words, 0)?;
-        let used = if discard { 0 } else { overlap.min(internal) };
-        Some(ticks + internal - used)
-    }
-
-    // CPUEMU_21. Split at the actual data bus callback, so arbitration
-    // and device events run between the head and the final prefetch.
-    pub(super) fn data_access(
-        &mut self,
-        pc: u32,
-        mut clock: CpuClock,
-        write: bool,
-        mode: FetchMode,
-    ) -> Option<(u32, AfterTransfer)> {
-        let mut pipe = Pipeline {
-            bus: self,
-            pc,
-            mode,
-        };
-        let source = pipe.source()?;
-        let [hi, lo, ..] = source else {
-            return None;
-        };
-        let op = u16::from_be_bytes([*hi, *lo]);
-
-        match op {
-            // The extension precedes the Line-F stack frame even
-            // when the coprocessor is missing (op_f200_21).
-            0xf200..=0xf23f if write => {
-                return Some((
-                    pipe.word(&mut clock, 2, 1, 0)?,
-                    AfterTransfer::Branch { internal: 0 },
-                ));
-            }
-            0x4eb9 if write => {
-                clock.overlap = clock.overlap.min(INTERNAL);
-                return Some((
-                    clock.internal(2 * INTERNAL),
-                    AfterTransfer::Branch { internal: 0 },
-                ));
-            }
-            // JSR (An), JSR (d16,An) and BSR.W have already stopped the pipeline.
-            0x4e90..=0x4e97 | 0x4ea8..=0x4eaf | 0x4eba | 0x6100 if write => {
-                return Some((
-                    clock.internal(INTERNAL),
-                    AfterTransfer::Branch { internal: 0 },
-                ));
-            }
-            // A privileged immediate operation in user mode raises
-            // vector 8 before consuming the immediate (op_007c_21).
-            0x007c | 0x027c | 0x6101..=0x61fe if write => {
-                return Some((0, AfterTransfer::Branch { internal: 0 }));
-            }
-            0x4e73 if !write => return Some((0, AfterTransfer::RteProbe)),
-            0x4e75 if !write => return Some((0, AfterTransfer::Branch { internal: 3 })),
-            0x4e58..=0x4e5f if !write => {
-                // UNLK reads the saved frame pointer, then overlaps
-                // IRC and three internal clocks with the stack transfer.
-                return Some((
-                    0,
-                    AfterTransfer::Prefetch {
-                        limit: MAX_OVERLAP,
-                        refill: pipe.lookup(1, 1)?,
-                        internal: 3,
-                    },
-                ));
-            }
-            _ if matches!(op & !0x40, 0x4890..=0x4897 | 0x48a0..=0x48b7 | 0x4c90..=0x4c9f | 0x4ca8..=0x4caf) =>
-            {
-                let words = match op & 0x38 {
-                    0x30 if source.get(4)? & 1 != 0 => return None, // full extension
-                    0x28 | 0x30 => 3,
-                    _ => 2,
-                };
-                let mut head = pipe.extensions(&mut clock, words, 0)?;
-                head += clock.internal(if write { 2 } else { 6 });
-                return Some((
-                    head,
-                    AfterTransfer::Prefetch {
-                        limit: MAX_OVERLAP,
-                        internal: 0,
-                        refill: pipe.lookup(words, words)?,
-                    },
-                ));
-            }
-            0x40d0..=0x40d7 if write => {
-                // MOVE SR,(An) can overlap the EA and IRC clocks.
-                clock.overlap = clock.overlap.min(4);
-                let head = clock.internal(INTERNAL);
-                let head = head + pipe.word(&mut clock, 1, 1, head)? + clock.internal(INTERNAL);
-                return Some((head, AfterTransfer::Store));
-            }
-            0x4850..=0x4857 if write => {
-                let head = clock.internal(INTERNAL);
-                clock.overlap = 0;
-                let irc = pipe.word(&mut clock, 1, 1, head)?;
-                return Some((head + irc + INTERNAL, AfterTransfer::Store));
-            }
-            _ if write && indirect_clear(op) => {
-                clock.overlap = if op & 8 == 0 {
-                    clock.overlap.min(INTERNAL)
-                } else {
-                    0
-                };
-                let head = clock.internal(INTERNAL);
-                let head = head + pipe.word(&mut clock, 1, 1, head)? + 1;
-                return Some((head, AfterTransfer::Store));
-            }
-            _ if write => {
-                return Some((
-                    Self::store_head(&mut pipe, op, clock)?,
-                    AfterTransfer::Store,
-                ));
-            }
-            _ => {}
-        }
-        let (head, words, internal) = match op & 0xf1ff {
-            // Indexed and absolute sources can feed a push or
-            // a displaced destination. Fetch the source extensions
-            // before requesting the first operand slot.
-            _ if matches!(op & 0xf1ff, 0x213b | 0x313b | 0x117b | 0x217b | 0x317b)
-                || matches!(
-                    op & 0xf1f8,
-                    0x2130 | 0x3130 | 0x1170 | 0x2170 | 0x3170 | 0x11b0 | 0x21b0 | 0x31b0
-                ) =>
-            {
-                if source.get(2)? & 1 != 0 || op & 0x1c0 == 0x180 && source.get(4)? & 1 != 0 {
-                    return None;
-                }
-                let displaced = has_destination_extension(op);
-                let head = clock.internal(4);
-                clock.overlap = 0;
-                let head = head + pipe.word(&mut clock, 2 + u32::from(displaced), 1, head)?;
-                return Some((head, pipe.copy_tail(2, op)?));
-            }
-            0x2139 | 0x3139 | 0x2179 | 0x3179 => {
-                let displaced = has_destination_extension(op);
-                let words = 3 + u32::from(displaced);
-                clock.overlap = clock.overlap.min(1);
-                let mut head = clock.internal(3);
-                for i in 1..=2 {
-                    head += pipe.word(&mut clock, words, i, head)?;
-                }
-                return Some((head, pipe.copy_tail(3, op)?));
-            }
-            0xc03b | 0xc07b | 0xc0bb => (pipe.brief_index(&mut clock)?, 2, 1), // AND (d8,PC,Xn),Dn
-            0xc010..=0xc017 | 0xc050..=0xc057 | 0xc090..=0xc097 => (2 - clock.overlap.min(1), 1, 1),
-            0xc018..=0xc01f | 0xc058..=0xc05f | 0xc098..=0xc09f => (3, 1, 1), // AND (An)+,Dn
-            0xc028..=0xc02f | 0xc068..=0xc06f | 0xc0a8..=0xc0af => {
-                clock.overlap = clock.overlap.min(INTERNAL);
-                (pipe.word(&mut clock, 2, 1, 0)?, 2, 1)
-            }
-            _ if matches!(op & 0xffc0, 0x13c0 | 0x23c0 | 0x33c0) => {
-                // Both words of the absolute destination and IRC
-                // follow the source read, before four internal ticks.
-                let (head, words) = match op & 0x3f {
-                    0x10..=0x17 => (2 - clock.overlap.min(1), 3),
-                    0x18..=0x1f => (3, 3),
-                    0x28..=0x2f | 0x3a => {
-                        clock.overlap = clock.overlap.min(INTERNAL);
-                        (pipe.word(&mut clock, 4, 1, 0)?, 4)
-                    }
-                    _ => return None,
-                };
-                let reads = [
-                    pipe.lookup(words, words - 2)?,
-                    pipe.lookup(words, words - 1)?,
-                    pipe.lookup(words, words)?,
-                ];
-                return Some((head, AfterTransfer::ReadModifyWrite { internal: 4, reads }));
-            }
-            // MOVE (d16,An),(d16,An) or (An)+. A PC-relative
-            // source has the same extension and data transfer order.
-            _ if matches!(
-                op & 0xf1ff,
-                0x10ba | 0x20ba | 0x30ba | 0x10fa | 0x20fa | 0x30fa | 0x217a | 0x317a
-            ) || matches!(
-                op & 0xf1f8,
-                0x1168
-                    | 0x2168
-                    | 0x3168
-                    | 0x2128
-                    | 0x3128
-                    | 0x10a8
-                    | 0x20a8
-                    | 0x30a8
-                    | 0x10e8
-                    | 0x20e8
-                    | 0x30e8
-            ) =>
-            {
-                let displaced = has_destination_extension(op);
-                let words = if displaced { 3 } else { 2 };
-                clock.overlap = clock.overlap.min(INTERNAL);
-                let head = pipe.word(&mut clock, words, 1, 0)?;
-                return Some((head, pipe.copy_tail(2, op)?));
-            }
-            _ if cmpm(op) => {
-                return Some((
-                    0,
-                    AfterTransfer::Prefetch {
-                        limit: MAX_OVERLAP,
-                        refill: pipe.lookup(1, 1)?,
-                        internal: 6,
-                    },
-                ));
-            }
-            _ if matches!(op >> 8, 0x00 | 0x02 | 0x04 | 0x06 | 0x08 | 0x0c) => {
-                return pipe.immediate_access(op, clock);
-            }
-            _ if matches!(op & 0xf138, 0x0110 | 0x0128) || op & 0xf1ff == 0x0139 => {
-                let head = if op & 0xf1ff == 0x0139 {
-                    // CPUEMU_21 op_0139 fetches both address words
-                    // and IRC before requesting the byte.
-                    clock.overlap = clock.overlap.min(1);
-                    {
-                        let ea = clock.internal(3);
-                        ea + pipe.stream(clock, 3, ea)?.0
-                    }
-                } else if op & 0x38 == 0x10 {
-                    let ea = clock.internal(1);
-                    clock.overlap = 0;
-                    ea + pipe.word(&mut clock, 1, 1, ea)?
-                } else {
-                    clock.overlap = clock.overlap.min(2);
-                    pipe.stream(clock, 2, 0)?.0
-                };
-                if op & 0xc0 == 0 {
-                    // BTST loads IRC before the operand read. The
-                    // two internal clocks are covered by that read.
-                    return Some((
-                        head,
-                        AfterTransfer::Prefetch {
-                            refill: Fetch::Held,
-                            limit: MAX_OVERLAP,
-                            internal: 0,
-                        },
-                    ));
-                }
-                return Some((head, AfterTransfer::BitSet));
-            }
-            _ if indirect_copy(op)
-                || matches!(op & 0xf1f0, 0x1150 | 0x2150 | 0x3150)
-                || matches!(op & 0xf1f8, 0x1160 | 0x2160 | 0x3160) =>
-            {
-                let head = match op & 0x38 {
-                    0x20 => clock.internal(INTERNAL), // -(An)
-                    0x18 => 3,                        // (An)+
-                    _ => 2 - clock.overlap.min(1),    // (An)
-                };
-                return Some((head, pipe.copy_tail(1, op)?));
-            }
-            _ if op & 0xff00 == 0x4600 && op & 0xc0 != 0xc0 => {
-                // NOT reads before IRC and discards overlap before the write.
-                let (head, words) = match op & 0x38 {
-                    0x10 => (2 - clock.overlap.min(1), 1),
-                    0x18 => (3, 1),
-                    0x28 => {
-                        clock.overlap = clock.overlap.min(INTERNAL);
-                        (pipe.word(&mut clock, 2, 1, 0)?, 2)
-                    }
-                    _ => return None,
-                };
-                let reads = [pipe.lookup(words, words)?, Fetch::Held, Fetch::Held];
-                return Some((head, AfterTransfer::ReadModifyWrite { internal: 1, reads }));
-            }
-            _ if op & 0xf03f == 0x5039 && op & 0xc0 != 0xc0 => {
-                // ADDQ/SUBQ abs.L fetch the full address and IRC before
-                // the read. The ALU tick remains between read and write.
-                clock.overlap = clock.overlap.min(1);
-                let head = clock.internal(3);
-                let (ticks, _, _) = pipe.stream(clock, 3, head)?;
-                return Some((
-                    head + ticks,
-                    AfterTransfer::ReadModifyWrite {
-                        internal: 1,
-                        reads: [Fetch::Held; 3],
-                    },
-                ));
-            }
-            _ if memory_arithmetic(op) => {
-                if op & 0x38 == 0x18 {
-                    clock.overlap = 0;
-                    return Some((
-                        INTERNAL + pipe.word(&mut clock, 1, 1, INTERNAL)?,
-                        AfterTransfer::Store,
-                    ));
-                }
-                if op & 0x38 == 0x10 {
-                    // (An) overlaps one EA clock, then loads IRC before
-                    // the read. The data transfer covers the ALU tick.
-                    let head = clock.internal(1);
-                    clock.overlap = 0;
-                    return Some((
-                        head + pipe.word(&mut clock, 1, 1, head)?,
-                        AfterTransfer::Store,
-                    ));
-                }
-                // ADD(Q)/SUB(Q) fetch both words before requesting the
-                // read slot. The read covers the internal arithmetic tick.
-                clock.overlap = clock.overlap.min(INTERNAL);
-                let (ticks, _, _) = pipe.stream(clock, 2, 0)?;
-                return Some((ticks, AfterTransfer::Store));
-            }
-            0x2038 | 0x2078 => {
-                clock.overlap = clock.overlap.min(INTERNAL);
-                (pipe.word(&mut clock, 2, 1, 0)?, 2, 0)
-            }
-            // Brief indexed register load or test. The index word follows four EA
-            // clocks. Full extensions require separate indirect reads.
-            _ if register_load(op) && matches!(op & 0x3f, 0x30..=0x37 | 0x3b) => {
-                (pipe.brief_index(&mut clock)?, 2, 0)
-            }
-            _ if matches!(op & 0xf1f8, 0x80e8 | 0x81e8) => {
-                // DIVU/DIVS.W (d16,An),Dn discard overlap after IRC.
-                clock.overlap = clock.overlap.min(INTERNAL);
-                (pipe.word(&mut clock, 2, 1, 0)?, 2, 52)
-            }
-            // The final prefetch of MULU.W/MULS.W overlaps at most
-            // two of the 23 internal clocks. ADDA.W retains up to four.
-            _ if matches!(
-                op & 0xf1f8,
-                0xc0d0 | 0xc1d0 | 0xc0e8 | 0xc1e8 | 0xc0f0 | 0xc1f0 | 0xd0d0 | 0xd0e8 | 0xd0f0
-            ) =>
-            {
-                let (limit, internal) = if op >> 12 == 0xc { (2, 23) } else { (4, 2) };
-                let (head, words) = match op & 0x38 {
-                    0x10 => (2 - clock.overlap.min(1), 1),
-                    0x30 => (pipe.brief_index(&mut clock)?, 2),
-                    _ => {
-                        clock.overlap = clock.overlap.min(INTERNAL);
-                        (pipe.word(&mut clock, 2, 1, 0)?, 2)
-                    }
-                };
-                return Some((
-                    head,
-                    AfterTransfer::Prefetch {
-                        refill: pipe.lookup(words, words)?,
-                        limit,
-                        internal,
-                    },
-                ));
-            }
-            0xd1d0..=0xd1d7 => (2 - clock.overlap.min(1), 1, 0), // ADDA.L (An),An
-            0x91e8..=0x91ef | 0xd1e8..=0xd1ef => {
-                clock.overlap = clock.overlap.min(INTERNAL);
-                (pipe.word(&mut clock, 2, 1, 0)?, 2, 0)
-            }
-            0xb1e8..=0xb1ef => {
-                clock.overlap = clock.overlap.min(INTERNAL);
-                (pipe.word(&mut clock, 2, 1, 0)?, 2, INTERNAL)
-            }
-            0xb1d0..=0xb1d7 => (2 - clock.overlap.min(1), 1, INTERNAL),
-            0xb1e0..=0xb1e7 => (clock.internal(INTERNAL), 1, INTERNAL),
-            _ if matches!(
-                op & 0xf1ff,
-                0x1039 | 0x2039 | 0x3039 | 0x3079 | 0xc039 | 0xc079 | 0xc0b9
-            ) || matches!(op, 0x4a39 | 0x4a79 | 0x4ab9) =>
-            {
-                // AND abs.L finishes one ALU tick after the final prefetch.
-                let internal = u32::from(op >> 12 == 0xc);
-                clock.overlap = clock.overlap.min(1);
-                let mut head = clock.internal(3);
-                head += pipe.extensions(&mut clock, 3, head)?;
-                (head, 3, internal)
-            }
-            _ if register_load(op) => match op & 0x3f {
-                0x10..=0x17 => (2 - clock.overlap.min(1), 1, 0), // (An)
-                0x18..=0x1f => (3, 1, 0),                        // (An)+
-                0x20..=0x27 => (clock.internal(INTERNAL), 1, 0), // -(An)
-                0x28..=0x2f | 0x3a => {
-                    // (d16,An) or (d16,PC)
-                    clock.overlap = clock.overlap.min(INTERNAL);
-                    (pipe.word(&mut clock, 2, 1, 0)?, 2, 0)
-                }
-                _ => return None,
-            },
-            _ => return None,
-        };
-        let refill = pipe.lookup(words, words)?;
-        Some((head, AfterTransfer::Writeback { refill, internal }))
     }
 }
 
