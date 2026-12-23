@@ -264,9 +264,7 @@ def record(output, machine, disk, replay=None):
         trace = run / "reference.bin"
         env = trace_env(replay, disk, run)
         env.update(HOME=directory, RUMIGA_TRACE=str(trace))
-        timeout = 900 if replay and replay.swaps else 120
-        subprocess.run([executable, config], cwd=run, env=env, check=True,
-                       timeout=timeout)
+        subprocess.run([executable, config], cwd=run, env=env, check=True, timeout=120)
         check_settings(run, output, drive, machine)
         check_trace(trace, fields)
         reference = output / "fsuae-full.bin"
