@@ -853,9 +853,12 @@ fn update_pot_pins(pins: &mut u16, potgo: u16, mouse_right: bool) {
 impl CustomBus<'_> {
     pub(crate) fn update_disk_status(&mut self) {
         let mut st: u8 = 0x3C; // default: all status bits high (active-low deasserted)
-        if self.floppy.any_drive_selected() {
-            let dr = self.floppy.first_selected_drive();
-            let d = &self.floppy.drives[dr];
+        // DISK_status_ciaa combines the active-low lines of all selected
+        // drives. Empty drives keep their ID. Unpopulated ports have none.
+        for (dr, d) in self.floppy.drives.iter().enumerate() {
+            if self.floppy.selected & (1 << dr) != 0 || d.drive_id == 0 {
+                continue;
+            }
 
             // DSKTRACK0 (bit 4, active low)
             if d.cyl == 0 {
@@ -876,7 +879,7 @@ impl CustomBus<'_> {
             let ready = if d.motor || (dr == 0 && self.memory.timed_cpu_bus()) {
                 d.dskready
             } else {
-                self.floppy.drive_id_bit() != 0
+                d.id_bit()
             };
             if ready {
                 st &= !0x20;
@@ -904,9 +907,9 @@ impl CustomBus<'_> {
             custom::BPLCON3 => self.playfield.bplcon3 = value,
             custom::BPLCON4 => self.playfield.bplcon4 = value,
             custom::FMODE => self.playfield.fmode = value,
-            custom::DIWSTRT => self.playfield.diwstrt = value,
-            custom::DIWSTOP => self.playfield.diwstop = value,
-            custom::DIWHIGH => self.playfield.diwhigh = value,
+            custom::DIWSTRT | custom::DIWSTOP | custom::DIWHIGH => {
+                self.playfield.write_window(offset, value);
+            }
             custom::DDFSTRT => self.playfield.ddfstrt = value,
             custom::DDFSTOP => self.playfield.ddfstop = value,
             custom::DMACON => {
@@ -936,10 +939,23 @@ impl CustomBus<'_> {
                     .write_list_pointer(offset, value, self.memory.chip_ram().len());
             }
             custom::COPJMP1 | custom::COPJMP2
-                if self.memory.timed_cpu_bus() && !self.copper.enabled =>
+                if self.memory.stock_020()
+                    || self.memory.timed_cpu_bus() && !self.copper.enabled =>
             {
+                use crate::copper::CopperExecState;
                 self.copper.ir1 = offset;
-                self.copper.state = crate::copper::CopperExecState::JumpRead;
+                // CPU writes retire after the active Copper slot. With DMA
+                // disabled both the dummy read and pointer load remain.
+                // CPU strobes during WAIT use two unallocated cycles
+                // (FS-UAE COP_strobe_delay1x and COP_strobe_delay2x).
+                self.copper.state =
+                    if self.copper.enabled && self.copper.state == CopperExecState::Execute {
+                        CopperExecState::WaitJump
+                    } else if self.copper.enabled {
+                        CopperExecState::JumpLoad
+                    } else {
+                        CopperExecState::JumpRead
+                    };
             }
             custom::COPJMP1 => self.copper.strobe_cop1(),
             custom::COPJMP2 => self.copper.strobe_cop2(),
@@ -984,7 +1000,7 @@ impl CustomBus<'_> {
                     custom::AUD0PER => ch.period = if value == 0 { u16::MAX } else { value.max(4) },
                     custom::AUD0VOL => ch.volume = (value & 0x7f).min(64),
                     custom::AUD0DAT => {
-                        ch.dat = value;
+                        ch.write_data(value);
                         if !self.chipset.dmaen(custom::DMA_AUD0 << channel) {
                             self.chipset.intreq |= custom::INT_AUD0 << channel;
                         }
@@ -1009,17 +1025,8 @@ impl CustomBus<'_> {
                 self.sprites
                     .write_pointer(offset, value, self.memory.timed_sprite_dma());
             }
-            o if (custom::SPR0POS..=custom::SPR7DATB).contains(&o) => {
-                let reg_idx = ((o - custom::SPR0POS) / 2) as usize;
-                let sprite = reg_idx / 4;
-                if sprite < 8 {
-                    match reg_idx % 4 {
-                        0 => self.sprites.sprites[sprite].pos = value,
-                        1 => self.sprites.sprites[sprite].ctl = value,
-                        2 => self.sprites.sprites[sprite].data_a[0] = value,
-                        _ => self.sprites.sprites[sprite].data_b[0] = value,
-                    }
-                }
+            custom::SPR0POS..=custom::SPR7DATB => {
+                self.sprites.write_register(self.chipset, offset, value);
             }
             o if (custom::BLTCON0..=custom::BLTADAT).contains(&o) => {
                 self.dispatch_blitter_write(o, value);
@@ -1392,6 +1399,24 @@ mod tests {
         }
     }
 
+    // FS-UAE 3.2.35 custom.cpp COP_strobe_delay1x / COP_strobe_delay2x.
+    #[test]
+    fn a1200_cpu_jump_during_copper_wait_leaves_both_slots_free() {
+        use crate::copper::CopperExecState;
+        let mut e = Emulator::new(MemoryConfig::a1200());
+        e.copper.pc = 0x100;
+        e.copper.cop2lc = 0x400;
+        e.copper.enabled = true;
+        e.copper.state = CopperExecState::Execute;
+        e.dispatch_register_write(custom::COPJMP2, 0);
+        for (h, pc) in [(10, 0x100), (12, 0x400)] {
+            assert!(!e.copper.wants_bus(h));
+            e.copper.dma_slot(&[], 0, h, false);
+            assert_eq!(e.copper.pc, pc);
+        }
+        assert!(e.copper.wants_bus(14));
+    }
+
     // FS-UAE 3.2.35 audio.cpp AUDxDAT, idle state 0 to 2.
     #[test]
     fn manual_audio_data_requests_the_corresponding_interrupt() {
@@ -1434,6 +1459,21 @@ mod tests {
             emu.sync_readable_regs();
             assert_eq!(emu.memory.read_custom_reg(custom::POTGOR), expected);
         }
+    }
+
+    // FS-UAE 3.2.35 DISK_status_ciaa masks unpopulated connectors.
+    #[test]
+    fn only_installed_floppy_drives_pull_status_lines_low() {
+        let mut emu = Emulator::new(MemoryConfig::a1200());
+        for select in [0xef, 0xdf, 0xbf] {
+            emu.floppy.disk_select(select);
+            emu.update_disk_status();
+            assert_eq!(emu.memory.disk_status, 0x3c);
+        }
+        emu.floppy.disk_select(0xef);
+        emu.insert_floppy(1, alloc::vec![]);
+        drop(emu.eject_floppy(1));
+        assert_eq!(emu.memory.disk_status & 0x1c, 0);
     }
 
     #[test]

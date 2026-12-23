@@ -134,7 +134,7 @@ impl AudioState {
     fn fetch_word(&mut self, i: usize, ram: &[u8]) -> u16 {
         let mut irq = 0;
         let ch = &mut self.channels[i];
-        ch.dat = (ch.ptr as usize)
+        let data = (ch.ptr as usize)
             .checked_rem(ram.len())
             .and_then(|addr| ram.get(addr..addr + 2))
             .map_or(0, |bytes| u16::from_be_bytes([bytes[0], bytes[1]]));
@@ -143,8 +143,8 @@ impl AudioState {
         } else {
             ch.ptr.wrapping_add(2)
         };
+        ch.write_data(data);
         match ch.phase {
-            AudioPhase::Idle => {}
             AudioPhase::Prime => {
                 irq |= custom::INT_AUD0 << i;
                 self.dma.irq_delay[i] = crate::cia::PAULA_DELAY;
@@ -158,20 +158,27 @@ impl AudioState {
                 ch.play_word();
                 self.dma.requests |= 1 << i;
             }
-            AudioPhase::Playing(_) => {
-                if ch.len_counter == 1 {
-                    ch.len_counter = ch.len;
-                    ch.irq_pending = true;
-                } else {
-                    ch.len_counter = ch.len_counter.wrapping_sub(1);
-                }
-            }
+            AudioPhase::Idle | AudioPhase::Playing(_) => {}
         }
         irq
     }
 }
 
 impl AudioChannel {
+    // FS-UAE AUDxDAT. During playback both CPU and DMA writes clock
+    // the length counter. Only the DMA fetch advances the pointer.
+    pub(crate) fn write_data(&mut self, data: u16) {
+        self.dat = data;
+        if self.dma_enabled && matches!(self.phase, AudioPhase::Playing(_)) {
+            if self.len_counter == 1 {
+                self.len_counter = self.len;
+                self.irq_pending = true;
+            } else {
+                self.len_counter = self.len_counter.wrapping_sub(1);
+            }
+        }
+    }
+
     fn play_word(&mut self) {
         self.phase = AudioPhase::Playing(self.dat);
         self.sample_byte = self.dat.to_be_bytes()[0].cast_signed();

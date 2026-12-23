@@ -84,7 +84,7 @@ impl SpriteEngine {
     const LAST_SLOT: u16 = Self::FIRST_SLOT + 4 * (NUM_SPRITES as u16 - 1) + 2;
 
     pub(crate) fn overlaps_dma_window(start: u32, end: u32) -> bool {
-        start <= u32::from(Self::LAST_SLOT) * 2 && end > u32::from(Self::FIRST_SLOT) * 2
+        start < (u32::from(Self::LAST_SLOT) + 1) * 2 && end > u32::from(Self::FIRST_SLOT) * 2
     }
 
     pub(crate) fn write_pointer(&mut self, offset: u16, value: u16, timed: bool) {
@@ -129,12 +129,107 @@ impl SpriteEngine {
         let phase = h - Self::FIRST_SLOT;
         let index = usize::from(phase / 4);
         let sprite = &self.sprites[index];
-        let control = chips.vpos == first || chips.vpos == Self::vstop(sprite);
-        (control || sprite.active || chips.vpos == Self::vstart(sprite)).then_some(SpriteFetch {
+        let (start, stop) = Self::dma_window(sprite, chips.aga);
+        let control = chips.vpos == first || chips.vpos == stop;
+        (control || sprite.active || chips.vpos == start).then_some(SpriteFetch {
             index,
             second: phase & 2 != 0,
             control,
         })
+    }
+
+    // FS-UAE custom.cpp start_bpl_dma and do_sprites_1. DDFSTRT
+    // closes sprite DMA even with BPU=0. The comparators keep running.
+    pub(crate) fn dma_blocked(
+        chips: &crate::chipset::CustomChipState,
+        pf: &crate::playfield::PlayfieldState,
+        h: u16,
+    ) -> bool {
+        let start = pf.ddfstrt & 0xfe;
+        chips.aga && start >= 0x18 && h >= start && pf.dma_line(chips)
+    }
+
+    pub(crate) fn clock_slot(
+        &mut self,
+        chips: &crate::chipset::CustomChipState,
+        pf: &crate::playfield::PlayfieldState,
+        h: u16,
+        ram: &[u8],
+    ) {
+        if let Some(fetch) = self.fetch_slot(chips, h) {
+            if Self::dma_blocked(chips, pf, h) {
+                self.sprites[fetch.index].active = !fetch.control;
+            } else {
+                self.fetch_timed_slot(chips, fetch, ram, pf.fmode);
+            }
+        }
+    }
+
+    // FS-UAE SPRxCTLPOS evaluates both the old and new vertical
+    // comparators. A write before the DMA slot cannot erase a stop.
+    pub(crate) fn write_register(
+        &mut self,
+        chips: &crate::chipset::CustomChipState,
+        offset: u16,
+        value: u16,
+    ) {
+        let reg = usize::from((offset - crate::custom::SPR0POS) / 2);
+        let sprite = &mut self.sprites[reg / 4];
+        let compare = |sprite: &mut SpriteState| {
+            if chips.aga
+                && chips.vpos >= chips.video_standard().first_visible_line() - 1
+                && !chips.last_field_line()
+            {
+                let (start, stop) = Self::dma_window(sprite, chips.aga);
+                if chips.vpos == stop {
+                    sprite.active = false;
+                } else if chips.vpos == start {
+                    sprite.active = true;
+                }
+            }
+        };
+        match reg % 4 {
+            0 | 1 => {
+                compare(sprite);
+                if reg.is_multiple_of(2) {
+                    sprite.pos = value;
+                } else {
+                    sprite.ctl = value;
+                }
+                compare(sprite);
+            }
+            2 => sprite.data_a[0] = value,
+            _ => sprite.data_b[0] = value,
+        }
+    }
+
+    fn dma_window(sprite: &SpriteState, aga: bool) -> (u16, u16) {
+        // AGA inherits the extra vertical comparator bits of ECS Agnus.
+        let high = if aga { sprite.ctl } else { 0 };
+        (
+            Self::vstart(sprite) | ((high & 0x40) << 3),
+            Self::vstop(sprite) | ((high & 0x20) << 4),
+        )
+    }
+
+    fn fetch_timed_slot(
+        &mut self,
+        chips: &crate::chipset::CustomChipState,
+        fetch: SpriteFetch,
+        ram: &[u8],
+        fmode: u16,
+    ) {
+        self.fetch_dma_slot(fetch, ram, fmode);
+        // FS-UAE do_sprites_1 calls sprstartstop after loading CTL.
+        // VSTOP wins a tie. The VBLANK reload leaves DMA inactive.
+        if fetch.control
+            && fetch.second
+            && chips.vpos != chips.video_standard().first_visible_line() - 1
+        {
+            let sprite = &mut self.sprites[fetch.index];
+            let (start, stop) = Self::dma_window(sprite, chips.aga);
+            sprite.active = start == chips.vpos && stop != chips.vpos;
+        }
     }
 
     const fn words_per_slot(fmode: u16) -> usize {
@@ -147,7 +242,7 @@ impl SpriteEngine {
 
     // AGA transfers up to four words in a slot. POS and CTL latch only
     // the first word of each transfer, but the pointer skips the rest.
-    pub(crate) fn fetch_dma_slot(&mut self, fetch: SpriteFetch, ram: &[u8], fmode: u16) {
+    fn fetch_dma_slot(&mut self, fetch: SpriteFetch, ram: &[u8], fmode: u16) {
         let sprite = &mut self.sprites[fetch.index];
         let addr = sprite.pt as usize;
         let words = Self::words_per_slot(fmode);
@@ -351,6 +446,61 @@ mod tests {
             pos,
             ctl,
             ..SpriteState::new()
+        }
+    }
+
+    // FS-UAE 3.2.35 custom.cpp expands both vertical comparators
+    // to ten bits on ECS Agnus and AGA. OCS ignores CTL bits 5 and 6.
+    #[test]
+    fn aga_sprite_dma_compares_the_high_vertical_bits() {
+        let mut engine = SpriteEngine::new();
+        let mut chips = crate::chipset::CustomChipState::default();
+        chips.dmacon = 0x220;
+        for (line, mask) in [(0x40, 0x20), (0x30, 0x40)] {
+            chips.vpos = line;
+            engine.sprites[0] = make_sprite(0x3000, 0x4000 | mask);
+            for aga in [false, true] {
+                chips.aga = aga;
+                assert_eq!(engine.fetch_slot(&chips, 0x15).is_some(), !aga);
+            }
+        }
+    }
+
+    #[test]
+    fn aga_copper_replacing_stop_before_sprite_slot_preserves_match() {
+        let mut chips = crate::chipset::CustomChipState::default();
+        chips.aga = true;
+        chips.dmacon = 0x220;
+        chips.vpos = 284;
+        let mut engine = SpriteEngine::new();
+        engine.sprites[0].active = true;
+        engine.sprites[0].pos = 0x1300;
+        engine.sprites[0].ctl = 0x1c06;
+        engine.write_register(&chips, crate::custom::SPR0POS + 2, 0x2606);
+        engine.write_register(&chips, crate::custom::SPR0POS, 0x1d00);
+        assert!(engine.fetch_slot(&chips, 21).is_none());
+        chips.vpos += 1;
+        assert!(engine.fetch_slot(&chips, 21).is_some());
+    }
+
+    #[test]
+    fn aga_control_reload_rechecks_start_and_stop_on_the_same_line() {
+        let mut chips = crate::chipset::CustomChipState::default();
+        chips.aga = true;
+        chips.dmacon = 0x220;
+        chips.vpos = 128;
+        for (ctl, active) in [(0, true), (0x8000, false), (0x0040, false)] {
+            let mut engine = SpriteEngine::new();
+            engine.sprites[7].ctl = 0x8000;
+            let mut ram = [0; 16];
+            ram[0] = 128;
+            ram[8..10].copy_from_slice(&u16::to_be_bytes(ctl));
+            for h in [49, 51] {
+                assert!(SpriteEngine::overlaps_dma_window(2 * h + 1, 2 * h + 2));
+                let fetch = engine.fetch_slot(&chips, h as u16).unwrap();
+                engine.fetch_timed_slot(&chips, fetch, &ram, 12);
+            }
+            assert_eq!(engine.sprites[7].active, active);
         }
     }
 

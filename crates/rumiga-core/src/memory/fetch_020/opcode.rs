@@ -11,7 +11,7 @@ pub(super) fn dbcc(op: u16) -> bool {
 
 // One- and two-word branches stop the pipeline on the next word.
 pub(super) fn stops_queue(op: u16) -> bool {
-    matches!(op, 0x4e73 | 0x4e75 | 0x4eba)
+    matches!(op, 0x4e73 | 0x4e75 | 0x4eba | 0x4ef8 | 0x4efa)
         || matches!(op & 0xfff8, 0x4e90 | 0x4ea8 | 0x4ed0 | 0x4ee8)
         || dbcc(op)
         || op >> 12 == 6 && op & 0xff != 0xff
@@ -38,13 +38,13 @@ pub(super) fn indirect_clear(op: u16) -> bool {
 // Register-indirect copies with no extension words.
 pub(super) fn indirect_copy(op: u16) -> bool {
     matches!(op & 0xf1b0, 0x1090 | 0x2090 | 0x3090)
-        || matches!(op & 0xf1f0, 0x2110 | 0x3110)
+        || matches!(op & 0xf1f0, 0x1110 | 0x2110 | 0x3110)
         || matches!(op & 0xf1f8, 0x1120 | 0x2120 | 0x3120)
 }
 
-// Displaced and brief indexed MOVE destinations add one word.
+// Displaced, brief indexed and absolute short MOVE destinations add one word.
 pub(super) fn has_destination_extension(op: u16) -> bool {
-    matches!(op & 0x1c0, 0x140 | 0x180)
+    matches!(op & 0x1c0, 0x140 | 0x180) || op & 0xfc0 == 0x1c0
 }
 
 pub(super) fn indexed_register_store(op: u16) -> bool {
@@ -56,7 +56,7 @@ pub(super) fn cmpm(op: u16) -> bool {
 }
 
 pub(super) fn memory_arithmetic(op: u16) -> bool {
-    matches!(op & 0x38, 0x10 | 0x18 | 0x28)
+    (matches!(op & 0x38, 0x10 | 0x18 | 0x28 | 0x30) || op & 0x3f == 0x39)
         && op & 0xc0 != 0xc0
         && (op >> 12 == 5 || matches!(op & 0xf100, 0x8100 | 0x9100 | 0xb100 | 0xc100 | 0xd100))
 }
@@ -66,7 +66,9 @@ pub(super) fn memory_arithmetic(op: u16) -> bool {
 // extension words rather than decoding them as opcodes.
 pub(super) fn shifts_queue(words: &[u8]) -> Option<bool> {
     let first = u16::from_be_bytes([words[0], words[1]]);
-    if stops_queue(first) || matches!(first, 0x4eb9 | 0x4ef9 | 0x4efb | 0x4ef0..=0x4ef7) {
+    if stops_queue(first)
+        || matches!(first, 0x4eb0..=0x4eb7 | 0x4eb9 | 0x4ef9 | 0x4efb | 0x4ef0..=0x4ef7)
+    {
         return Some(false);
     }
     let next = u16::from_be_bytes([words[2], words[3]]);
@@ -80,6 +82,7 @@ pub(super) fn shifts_queue(words: &[u8]) -> Option<bool> {
         || first & 0xf138 == 0x0110
         || indirect_copy(first) || cmpm(first) || register_load(first) && matches!(first & 0x38, 0x10 | 0x18 | 0x20)
         || indirect_clear(first)
+        || first & 0xf0f8 == 0x50d0 // Scc (An)
         || matches!(first & 0xfff8, 0x4e58 | 0x40c0 | 0x46c0) // UNLK, MOVE from/to SR
         || first & 0xf1f8 == 0xb1d0 // CMPA.L (An)
         || matches!(first & 0xf1f8, 0xc000 | 0xc040 | 0xc080 | 0xb1c0 | 0xb1c8 | 0xc140 | 0xc148 | 0x0100 | 0x0140 | 0x0180 | 0x01c0 | 0xc010 | 0xc050 | 0xc090 | 0xd0d0 | 0xd1d0 | 0xc018 | 0xc058 | 0xc098)
@@ -100,6 +103,8 @@ fn has_extension(first: u16) -> bool {
     // Extension words that resemble branches must not stop prefetch.
     first == 0x21fc
         || indexed_register_store(first)
+        || matches!(first & 0xf1f8,0xd0f0|0xd1f0) // ADDA indexed
+        || memory_arithmetic(first) && matches!(first & 0x38, 0x28 | 0x30 | 0x38)
         || register_load(first) && matches!(first & 0x3f, 0x28..=0x3c)
         || matches!(first & 0xf1ff, 0x41f8..=0x41fa)
         || matches!(
@@ -110,6 +115,7 @@ fn has_extension(first: u16) -> bool {
                 | 0x08c0
                 | 0x4890
                 | 0x48a0
+                | 0x4c00 | 0x4c40 // MULL / DIVL register pair
                 | 0x4c90
                 | 0x4c98
                 | 0x4ca8
@@ -146,6 +152,8 @@ fn simple_register_op(op: u32) -> bool {
 // the last fetch, even when the chip bus held it up longer.
 pub(super) fn sequential_timing(op: u32) -> Option<(u32, u32, u32, u32)> {
     Some(match op & 0xf1ff {
+        _ if op == 0x4c7c => (4, MAX_OVERLAP, 48, MAX_OVERLAP), // DIVL #imm
+        _ if op == 0x4c3c => (4, MAX_OVERLAP, 28, MAX_OVERLAP), // MULL #imm
         _ if matches!(op, 0x4c00..=0x4c07) => (2, MAX_OVERLAP, 28, MAX_OVERLAP), // MULL
         _ if matches!(op, 0x4c40..=0x4c47) => (2, MAX_OVERLAP, 48, MAX_OVERLAP), // DIVL
         _ if matches!(op, 0x0800..=0x0807) => (2, MAX_OVERLAP, 2, MAX_OVERLAP),
@@ -173,6 +181,7 @@ pub(super) fn sequential_timing(op: u32) -> Option<(u32, u32, u32, u32)> {
         _ if matches!(op, 0x007c | 0x027c) => (2, MAX_OVERLAP, 0, MAX_OVERLAP), // ORI/ANDI to SR
         _ if op & 0xfff8 == 0x40c0 => (1, MAX_OVERLAP, 2, MAX_OVERLAP),         // MOVE SR,Dn
         _ if op & 0xfff8 == 0x46c0 => (1, 0, 6, 0),                             // MOVE Dn,SR
+        _ if op == 0x44fc => (2, 0, 2, 0),                                      // MOVE.W #imm,CCR
         _ if op == 0x46fc => (2, 0, 6, 0),                                      // MOVE.W #imm,SR
         _ => return operand_timing(op),
     })
@@ -182,9 +191,10 @@ fn operand_timing(op: u32) -> Option<(u32, u32, u32, u32)> {
     Some(match op & 0xf1ff {
         0x103c | 0x303c | 0x307c => (2, 2, 0, 0),
         0x203c | 0x207c => (3, 4, 0, 0),
-        0xd0fc => (2, 0, 2, MAX_OVERLAP),          // ADDA.W #imm,An
-        0x90fc | 0xb0fc => (2, 0, 2, 0),           // SUBA.W / CMPA.W #imm,An
-        0x41f0..=0x41f7 => (2, 6, 0, MAX_OVERLAP), // LEA brief indexed
+        0x90c0..=0x90cf => (1, MAX_OVERLAP, 2, MAX_OVERLAP), // SUBA.W Rn,An
+        0xd0fc => (2, 0, 2, MAX_OVERLAP),                    // ADDA.W #imm,An
+        0x90fc | 0xb0fc => (2, 0, 2, 0),                     // SUBA.W / CMPA.W #imm,An
+        0x41f0..=0x41f7 => (2, 6, 0, MAX_OVERLAP),           // LEA brief indexed
         0x803c | 0x807c | 0x903c | 0x907c | 0xb03c | 0xb07c | 0xd03c | 0xd07c => (2, 0, 0, 0), // OR, SUB, CMP, ADD #imm,Dn
         0x90bc | 0xb0bc | 0xd0bc | 0xd1fc => (3, 0, 0, 0), // SUB/CMP/ADD/ADDA.L immediate
         0xb1fc => (3, 0, 2, 0),                            // CMPA.L #imm,An
@@ -196,12 +206,14 @@ fn operand_timing(op: u32) -> Option<(u32, u32, u32, u32)> {
         0x0140..=0x0147 | 0x0180..=0x0187 | 0x01c0..=0x01c7 => (1, MAX_OVERLAP, 4, MAX_OVERLAP),
         0xc03c | 0xc07c => (2, 0, 1, 0), // AND.B/W #imm,Dn
         // Byte and word immediates use one extension word.
-        _ if matches!(op & 0xffb8, 0x0000 | 0x0200 | 0x0400 | 0x0600 | 0x0c00)
-            || matches!(op & 0xf1ff, 0x41e8..=0x41ef | 0x41f8 | 0x41fa) =>
+        _ if matches!(
+            op & 0xffb8,
+            0x0000 | 0x0200 | 0x0400 | 0x0600 | 0x0a00 | 0x0c00
+        ) || matches!(op & 0xf1ff, 0x41e8..=0x41ef | 0x41f8 | 0x41fa) =>
         {
             (2, 4, 0, MAX_OVERLAP)
         }
-        _ if matches!(op, 0x0280..=0x0287 | 0x0480..=0x0487 | 0x0680..=0x0687 | 0x0c80..=0x0c87)
+        _ if matches!(op, 0x0280..=0x0287 | 0x0480..=0x0487 | 0x0680..=0x0687 | 0x0a80..=0x0a87 | 0x0c80..=0x0c87)
             || op & 0xf1ff == 0x41f9 =>
         {
             (3, 6, 0, MAX_OVERLAP)

@@ -13,6 +13,18 @@ fn v1_stock_image_has_a_stable_wire_layout() {
 }
 
 #[test]
+fn v1_preserves_an_explicit_zero_diwhigh_latch() {
+    let mut machine = Emulator::new(MemoryConfig::a1200());
+    machine.playfield.diwhigh_written = true;
+    machine.playfield.diwstop = 0x0281;
+    let paused = machine.suspend();
+    let image = encode_state(paused.state()).unwrap();
+    let loaded = decode_state(&image).unwrap();
+    assert!(loaded.state().playfield.diwhigh_written);
+    assert_eq!(loaded.state().playfield.display_window().3, 2);
+}
+
+#[test]
 fn a_valid_checksum_does_not_replace_device_validation() {
     let mut machine = Emulator::new(MemoryConfig::a500());
     machine.memory.chip_ram.pop();

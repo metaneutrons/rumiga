@@ -99,6 +99,12 @@ pub struct DriveState {
     pub dirty: bool,
 }
 
+impl DriveState {
+    pub(crate) fn id_bit(&self) -> bool {
+        self.drive_id & (1 << (31 - self.id_shift_count)) != 0
+    }
+}
+
 impl Default for DriveState {
     fn default() -> Self {
         Self {
@@ -280,14 +286,19 @@ impl FloppyController {
     }
 
     fn replace_disk(&mut self, drive: usize, image: Option<Vec<u8>>) -> Option<Vec<u8>> {
+        let position = if image.is_some() {
+            self.insert_position()
+        } else {
+            0
+        };
         let d = self.drives.get_mut(drive)?;
         if d.data.is_none() && image.is_none() {
             return None;
         }
         let previous = core::mem::replace(&mut d.data, image);
         d.mfm_track.clear();
-        d.mfm_pos = 0;
-        d.bit_ticks = 0;
+        // A medium change leaves the fractional bit clock in the drive.
+        d.mfm_pos = position;
         d.dskready = false;
         d.dskready_up_time = 0;
         d.disk_changed = true;
@@ -663,12 +674,12 @@ impl FloppyController {
     }
 
     /// Get the current drive ID bit (MSB of shift register) for the selected drive.
-    /// Returns 0 for standard DD drive, 1 for no drive / HD drive.
+    /// A standard DD drive shifts out ones. An absent drive returns zero.
     #[must_use]
     pub fn drive_id_bit(&self) -> u8 {
         let dr = self.first_selected_drive();
         let d = &self.drives[dr];
-        u8::from(d.drive_id & (1 << (31 - d.id_shift_count)) != 0)
+        u8::from(d.id_bit())
     }
 
     /// Check if any drive is currently selected.
