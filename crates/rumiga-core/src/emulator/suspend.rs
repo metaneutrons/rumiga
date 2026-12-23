@@ -21,10 +21,11 @@ impl Emulator {
     /// Freeze between execution calls without advancing time or copying media.
     pub fn suspend(mut self) -> SuspendedMachine {
         self.flush_trace();
+        let (memory, cpu_timing) = self.memory.into_state(self.cpu_clock);
         SuspendedMachine {
             state: MachineState {
                 cpu: self.cpu,
-                memory: self.memory.into_state(),
+                memory,
                 chipset: self.chipset.into_state(),
                 events: self.events.into_state(),
                 copper: self.copper,
@@ -42,6 +43,7 @@ impl Emulator {
                 frame_ready: self.frame_ready,
                 total_cycles: self.total_cycles,
                 cpu_lead: self.cpu_lead,
+                cpu_timing,
                 first_video_scanline: self.first_video_scanline,
                 early_video_scanlines: self.early_video_scanlines,
                 last_video_scanline: self.last_video_scanline,
@@ -106,7 +108,10 @@ impl SuspendedMachine {
     pub fn resume(self) -> Emulator {
         Emulator {
             cpu: self.state.cpu,
-            memory: self.state.memory.into_memory(),
+            memory: self
+                .state
+                .memory
+                .into_memory(self.state.cpu_timing.instruction_cache),
             chipset: self.state.chipset.into_device(),
             events: self.state.events.into_device(),
             copper: self.state.copper,
@@ -127,6 +132,7 @@ impl SuspendedMachine {
             frame_ready: self.state.frame_ready,
             total_cycles: self.state.total_cycles,
             cpu_lead: self.state.cpu_lead,
+            cpu_clock: self.state.cpu_timing.clock,
             first_video_scanline: self.state.first_video_scanline,
             early_video_scanlines: self.state.early_video_scanlines,
             last_video_scanline: self.state.last_video_scanline,

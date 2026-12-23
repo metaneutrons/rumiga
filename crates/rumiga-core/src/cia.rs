@@ -10,10 +10,13 @@ use crate::{custom, digest::StateDigest};
 
 /// 68000 clocks per CIA E-clock.
 pub(crate) const E_CLOCK: u8 = 10;
+/// Native CPU ticks per E-clock on the stock A1200.
+pub(crate) const E_CLOCK_020: u8 = 2 * E_CLOCK;
 // FS-UAE 3.2.35 src/cia.cpp RethinkICRA/B and src/custom.cpp
 // INT_PROCESSING_DELAY. INTREQ changes before the CPU sees IPL.
 pub(crate) const PAULA_DELAY: u8 = 6;
-const IRQ_DELAY: u8 = E_CLOCK + 5 + PAULA_DELAY;
+const PAULA_TICKS: u8 = 2 * PAULA_DELAY;
+const IRQ_DELAY: u8 = 2 * (E_CLOCK + 5) + PAULA_TICKS;
 
 /// Register index: Peripheral Data Register A.
 const REG_PRA: u8 = 0x0;
@@ -114,7 +117,7 @@ pub struct CiaState {
     pub timer_b_stats: CiaTimerStats,
     /// E-clock edges remaining before timers A and B start counting.
     pub start_delay: [u8; 2],
-    /// Clocks until IPL. The final six clocks follow the INTREQ latch.
+    /// Half base clocks until IPL. INTREQ precedes it by six base clocks.
     pub irq_delay: u8,
     /// Control Register A.
     pub cra: u8,
@@ -375,7 +378,7 @@ impl CiaState {
 impl CiaState {
     /// Advance one E-clock. Returns true on a rising CIA interrupt latch.
     pub fn tick(&mut self) -> bool {
-        self.advance_irq(E_CLOCK);
+        self.advance_irq(E_CLOCK_020);
         self.clock_timers();
         self.rethink_irq()
     }
@@ -426,14 +429,14 @@ impl CiaState {
         true
     }
 
-    pub(crate) fn advance_irq(&mut self, clocks: u8) -> bool {
-        let in_flight = self.irq_delay > PAULA_DELAY;
-        self.irq_delay = self.irq_delay.saturating_sub(clocks);
-        self.irq_delay <= PAULA_DELAY && (in_flight || self.icr_ir)
+    pub(crate) fn advance_irq(&mut self, ticks: u8) -> bool {
+        let in_flight = self.irq_delay > PAULA_TICKS;
+        self.irq_delay = self.irq_delay.saturating_sub(ticks);
+        self.irq_delay <= PAULA_TICKS && (in_flight || self.icr_ir)
     }
 
     fn awaiting_ipl(&self) -> bool {
-        (1..=PAULA_DELAY).contains(&self.irq_delay)
+        (1..=PAULA_TICKS).contains(&self.irq_delay)
     }
 
     /// Advance the TOD counter by one tick.
@@ -524,8 +527,10 @@ impl Default for CiaState {
 /// A pair of CIA chips (CIA-A and CIA-B) as found in the Amiga.
 #[derive(Clone, Debug)]
 pub struct CiaPair {
-    /// Phase at the last CIA timer reschedule, in 68000 clocks modulo ten.
+    /// Last CIA bus reference in native CPU ticks modulo one E-clock.
     pub bus_phase: u8,
+    /// Free-running timer origin in 020 CPU ticks, zero on the 68000.
+    pub timer_phase: u8,
     /// Number of keyboard startup bytes already sent, including resync.
     pub keyboard_startup: u8,
     /// Fields left until retransmission, zero after the CRA handshake.
@@ -541,12 +546,12 @@ pub struct CiaPair {
 impl CiaPair {
     // Time is measured from the start of the reset prefetch, so the E-clock
     // continues across instructions, scanlines, STOP and suspend/resume.
-    fn phase(clock: u64) -> u8 {
-        u8::try_from(clock % u64::from(E_CLOCK)).expect("phase fits in a byte")
+    fn phase(clock: u64, period: u8) -> u8 {
+        u8::try_from(clock % u64::from(period)).expect("phase fits in a byte")
     }
 
-    pub(crate) fn sync_bus(&mut self, clock: u64) {
-        self.bus_phase = Self::phase(clock);
+    pub(crate) fn sync_bus(&mut self, clock: u64, period: u8) {
+        self.bus_phase = Self::phase(clock, period);
     }
 
     pub(crate) fn vsync(&mut self) {
@@ -585,48 +590,56 @@ impl CiaPair {
         delayed
     }
 
-    pub(crate) fn valid_timing(&self) -> bool {
-        self.bus_phase < E_CLOCK
+    pub(crate) fn valid_timing(&self, period: u8) -> bool {
+        self.bus_phase < period
+            && (self.timer_phase == 0 || period == E_CLOCK_020 && self.timer_phase < period)
             && self.keyboard_startup <= 3
             && self.keyboard_retry <= 64
-            && [&self.cia_a, &self.cia_b]
-                .iter()
-                .all(|c| c.start_delay.iter().all(|delay| *delay <= 3) && c.irq_delay <= IRQ_DELAY)
+            && [&self.cia_a, &self.cia_b].iter().all(|c| {
+                c.start_delay.iter().all(|delay| *delay <= 3)
+                    && c.irq_delay <= IRQ_DELAY
+                    && (period == E_CLOCK_020 || c.irq_delay.is_multiple_of(2))
+            })
     }
 
     // FS-UAE cia_wait_pre/post. Start on the next E-edge relative to the
-    // last CIA_calctimers call, transfer at +4, release the bus at +10.
-    pub(crate) fn wait(&self, clock: u64) -> u8 {
-        (self.bus_phase + E_CLOCK - Self::phase(clock)) % E_CLOCK
+    // last CIA_calctimers call, transfer at 4/10, release at 10/10.
+    pub(crate) fn wait(&self, clock: u64, period: u8) -> u8 {
+        (self.bus_phase + period - Self::phase(clock, period)) % period
     }
 
-    pub(crate) fn reschedule(&mut self, reg: u8, data_clock: u64) {
+    pub(crate) fn reschedule(&mut self, reg: u8, data_clock: u64, period: u8) {
         if matches!(reg, REG_TALO..=REG_TBHI | REG_SDR | REG_CRA | REG_CRB) {
-            self.sync_bus(data_clock);
+            self.sync_bus(data_clock, period);
         }
     }
 
-    pub(crate) fn advance(&mut self, mut from: u64, to: u64) -> u16 {
+    // Timers and HSYNC-driven serial requests can start on opposite
+    // halves of a base clock. Keep each IRQ delay relative to its source.
+    pub(crate) fn advance_ticks(&mut self, mut from: u64, to: u64) -> u16 {
         let mut requests = 0;
+        // FS-UAE div10 retains the remainder at each CIA_update.
+        // Latch writes and VSYNC change the access reference only.
         while from < to {
-            let edge = E_CLOCK - Self::phase(from);
-            let clocks = edge.min(u8::try_from(to - from).unwrap_or(u8::MAX));
-            if self.cia_a.advance_irq(clocks) {
+            let phase = Self::phase(from, E_CLOCK_020);
+            let edge = E_CLOCK_020 - (phase + E_CLOCK_020 - self.timer_phase) % E_CLOCK_020;
+            let ticks = edge.min(u8::try_from(to - from).unwrap_or(u8::MAX));
+            if self.cia_a.advance_irq(ticks) {
                 requests |= custom::INT_PORTS;
             }
-            if self.cia_b.advance_irq(clocks) {
+            if self.cia_b.advance_irq(ticks) {
                 requests |= custom::INT_EXTER;
             }
-            if clocks == edge {
+            if ticks == edge {
                 let a = self.cia_a.clock_timers();
                 let b = self.cia_b.clock_timers();
                 if a || b {
-                    self.bus_phase = 0;
+                    self.bus_phase = self.timer_phase;
                     self.cia_a.rethink_irq();
                     self.cia_b.rethink_irq();
                 }
             }
-            from += u64::from(clocks);
+            from += u64::from(ticks);
         }
         requests
     }
@@ -636,6 +649,7 @@ impl CiaPair {
     pub const fn new() -> Self {
         Self {
             bus_phase: 0,
+            timer_phase: 0,
             keyboard_startup: 0,
             keyboard_retry: 0,
             keyboard_byte: 0,
@@ -678,17 +692,31 @@ mod tests {
     }
 
     #[test]
+    fn a1200_serial_irq_keeps_the_hsync_phase_across_odd_timer_edges() {
+        let mut cia = CiaPair::new();
+        cia.timer_phase = 7;
+        cia.cia_a.icr_mask = 8;
+        cia.send_keyboard_byte(0);
+        assert_eq!(cia.advance_ticks(0, 29), 0);
+        assert_eq!(cia.advance_ticks(29, 30), custom::INT_PORTS);
+        cia.advance_ticks(30, 41);
+        assert_eq!(cia.delayed_interrupts(), custom::INT_PORTS);
+        cia.advance_ticks(41, 42);
+        assert_eq!(cia.delayed_interrupts(), 0);
+    }
+
+    #[test]
     fn cia_b_irq_latch_precedes_level_six_and_keeps_its_request() {
         let mut cia = CiaPair::new();
         cia.cia_b.write(REG_ICR, ICR_SET | 0x10);
         assert!(cia.cia_b.set_flag());
-        assert_eq!(cia.advance(0, 14), 0);
-        assert_eq!(cia.advance(14, 15), custom::INT_EXTER);
+        assert_eq!(cia.advance_ticks(0, 28), 0);
+        assert_eq!(cia.advance_ticks(28, 30), custom::INT_EXTER);
         assert_eq!(cia.delayed_interrupts(), custom::INT_EXTER);
-        assert_eq!(cia.advance(15, 21), custom::INT_EXTER);
+        assert_eq!(cia.advance_ticks(30, 42), custom::INT_EXTER);
         assert_eq!(cia.delayed_interrupts(), 0);
         assert_eq!(cia.cia_b.read(REG_ICR), 0x90);
-        assert_eq!(cia.advance(21, 22), 0);
+        assert_eq!(cia.advance_ticks(42, 44), 0);
     }
 
     #[test]

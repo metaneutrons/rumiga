@@ -65,9 +65,11 @@ fn corrupted_or_incompatible_images_leave_the_original_resumable() {
 #[test]
 fn v1_populated_images_survive_restore_and_continued_execution() {
     use rumiga_core::{network::MacAddress, replay::InputRecorder};
-    for (config, expected_crc) in [
-        (MemoryConfig::a500(), 2_626_002_470_u32),
-        (MemoryConfig::a1200(), 2_693_747_110_u32),
+    // The field edge falls six base clocks into an E-clock. V1 keeps
+    // the native CIA phase so the A1200 can also represent odd ticks.
+    for (config, expected_phase, expected_crc) in [
+        (MemoryConfig::a500(), 6, 2_626_002_470_u32),
+        (MemoryConfig::a1200(), 12, 3_018_360_976_u32),
     ] {
         let mut machine = Emulator::new(config);
         machine.enable_a2065(MacAddress::A2065_COMPATIBLE_DEFAULT);
@@ -86,6 +88,12 @@ fn v1_populated_images_survive_restore_and_continued_execution() {
         machine.mouse_move(21, 3);
         machine.cpu.fpr[4] = m68k::fpu::FloatX80::from_extended(0x7fff, 0xc000_0000_0000_1234);
         let paused = machine.suspend();
+        assert_eq!(paused.state().memory.cia.bus_phase, expected_phase);
+        if paused.state().memory.config.cpu_type == m68k::CpuType::M68EC020 {
+            assert_eq!(paused.state().cpu.address_mask, 0x00ff_ffff);
+            assert!(!paused.state().cpu.fpu_present);
+            assert!(paused.state().chipset.aga);
+        }
         let image = encode_state(paused.state()).unwrap();
         assert_eq!(
             image.split_last_chunk::<4>().unwrap().1,
@@ -140,6 +148,136 @@ fn a_valid_crc_cannot_admit_an_invalid_cpu_queue_or_cache_index() {
     machine.cpu.prefetch_count = 0;
     machine.cpu.atc_030.mru = 22;
     assert!(encode_state(machine.suspend().state()).is_err());
+}
+
+#[test]
+fn a1200_reset_prefetch_survives_the_v1_round_trip() {
+    let mut machine = Emulator::new(MemoryConfig::a1200());
+    let mut rom = vec![0; 512 * 1024];
+    rom[..4].copy_from_slice(&0x8000_u32.to_be_bytes());
+    rom[4..8].copy_from_slice(&0x00f8_0102_u32.to_be_bytes());
+    rom[0x102..0x10a].copy_from_slice(&[0x70, 1, 0x72, 2, 0x4e, 0x72, 0x27, 0]);
+    machine.load_rom(&rom);
+    let paused = machine.suspend();
+    let clock = paused.state().cpu_timing.clock;
+    assert_eq!((clock.origin, clock.overlap), (1, 1));
+    assert_eq!(
+        paused.state().cpu_timing.instruction_cache.held,
+        0x00f8_0108
+    );
+    let bytes = encode_state(paused.state()).unwrap();
+    let restored = decode_state(&bytes).unwrap();
+    assert_eq!(restored.state().cpu_timing.clock, clock);
+    let mut original = paused.resume();
+    let mut restored = restored.resume();
+    original.run_scanline();
+    restored.run_scanline();
+    assert_eq!(restored.state_digest(), original.state_digest());
+}
+
+fn a1200_store_across_hsync(code: &[u8]) -> Emulator {
+    let mut machine = Emulator::new(MemoryConfig::a1200());
+    let mut rom = vec![0; 512 * 1024];
+    rom[..4].copy_from_slice(&0x8000_u32.to_be_bytes());
+    rom[4..8].copy_from_slice(&0x00f8_0100_u32.to_be_bytes());
+    for pair in rom[0x100..0x480].as_chunks_mut::<2>().0 {
+        *pair = 0x4e71_u16.to_be_bytes();
+    }
+    rom[0x480..0x480 + code.len()].copy_from_slice(code);
+    machine.load_rom(&rom);
+    machine.run_scanline();
+    machine
+}
+
+#[test]
+fn a1200_pending_paula_write_survives_the_v1_round_trip() {
+    let machine = a1200_store_across_hsync(&[
+        0x33, 0xfc, 0xc0, 0x10, 0, 0xdf, 0xf0, 0x9a, // MOVE.W #$C010,INTENA
+        0x4e, 0x72, 0x27, 0,
+    ]);
+    let paused = machine.suspend();
+    let writes = paused.state().chipset.ipl_writes;
+    assert_eq!(writes[0].1, 0x4010);
+    let bytes = encode_state(paused.state()).unwrap();
+    let restored = decode_state(&bytes).unwrap();
+    assert_eq!(restored.state().chipset.ipl_writes, writes);
+    let mut original = paused.resume();
+    let mut restored = restored.resume();
+    original.run_scanline();
+    restored.run_scanline();
+    assert_eq!(restored.state_digest(), original.state_digest());
+    assert_eq!(
+        restored.suspend().state().chipset.ipl_writes,
+        [(0, 0, 0); 2]
+    );
+}
+
+// FS-UAE 3.2.35 PAL A1200. After 448 NOPs the store crosses HSYNC
+// at CPU tick 915. The write strobe is at 920 and release at 922.
+#[test]
+fn a1200_gayle_overlap_survives_the_v1_round_trip() {
+    let machine = a1200_store_across_hsync(&[
+        0x13, 0xfc, 0, 0x12, 0, 0xda, 0x80, 0, 0x4e, 0x71, 0x4e, 0x71, 0x4e, 0x71, 0x4e, 0x72,
+        0x27, 0,
+    ]);
+    let paused = machine.suspend();
+    let clock = paused.state().cpu_timing.clock;
+    assert!(clock.data_overlap);
+    assert_eq!((clock.origin, clock.phase, clock.overlap), (3, 1, 7));
+    let bytes = encode_state(paused.state()).unwrap();
+    let mut restored = decode_state(&bytes).unwrap().resume();
+    let mut original = paused.resume();
+    let mut samples = Vec::new();
+    restored.run_frame_observed(|_, time| samples.push(time));
+    assert_eq!(samples, [458, 459, 459, 461]);
+    original.run_frame();
+    assert_eq!(restored.state_digest(), original.state_digest());
+}
+
+// FS-UAE 3.2.35 A1200 PAL. A timer write across HSYNC moves the
+// E-clock reference to tick 928. The next write strobes at tick 976.
+#[test]
+fn a1200_cia_phase_survives_the_v1_round_trip() {
+    let machine = a1200_store_across_hsync(&[
+        0x13, 0xfc, 0, 0x12, 0, 0xbf, 0xe4, 1, 0x13, 0xfc, 0, 0x23, 0, 0xbf, 0xe5, 1, 0x4e, 0x71,
+        0x4e, 0x72, 0x27, 0,
+    ]);
+    let paused = machine.suspend();
+    assert_eq!(paused.state().memory.cia.bus_phase, 17);
+    assert_eq!(paused.state().memory.cia.timer_phase, 9);
+    let bytes = encode_state(paused.state()).unwrap();
+    let mut restored = decode_state(&bytes).unwrap().resume();
+    let mut samples = Vec::new();
+    restored.run_frame_observed(|_, time| samples.push(time));
+    assert_eq!(samples, [467, 491, 492]);
+    let mut original = paused.resume();
+    original.run_frame();
+    assert_eq!(restored.state_digest(), original.state_digest());
+}
+
+// FS-UAE 3.2.35 CPUEMU_21. The three MOVEQs take 3, 1 and 2 CPU
+// ticks. After 129 seven-tick branches the CPU has run for 909 ticks,
+// one more than a PAL line. The next step must retain that half clock.
+#[test]
+fn a1200_half_clock_survives_the_v1_round_trip() {
+    let mut machine = Emulator::new(MemoryConfig::a1200());
+    let mut rom = vec![0; 512 * 1024];
+    rom[..4].copy_from_slice(&0x8000_u32.to_be_bytes());
+    rom[4..8].copy_from_slice(&0x00f8_0100_u32.to_be_bytes());
+    rom[0x100..0x108].copy_from_slice(&[0x70, 0, 0x70, 0, 0x70, 0, 0x60, 0xfe]);
+    machine.load_rom(&rom);
+    machine.run_scanline();
+    let paused = machine.suspend();
+    assert_eq!(paused.state().cpu_lead, 0);
+    assert_eq!(paused.state().cpu_timing.clock.phase, 1);
+    let bytes = encode_state(paused.state()).unwrap();
+    let mut restored = decode_state(&bytes).unwrap().resume();
+    let mut original = paused.resume();
+    assert_eq!(restored.state_digest(), original.state_digest());
+    original.run_scanline();
+    restored.run_scanline();
+    assert_eq!(restored.state_digest(), original.state_digest());
+    assert_eq!(restored.suspend().state().cpu_timing.clock.phase, 1);
 }
 
 #[test]
@@ -353,4 +491,30 @@ fn v1_preserves_port_two_and_the_next_joystick_event() {
     assert_eq!(restored.memory.read_custom_reg(custom::JOY1DAT), 3);
     restored.run_frame();
     assert!(!restored.suspend().state().memory.joystick_fire);
+}
+
+#[test]
+fn a1200_warm_instruction_cache_survives_the_v1_round_trip() {
+    let mut machine = Emulator::new(MemoryConfig::a1200());
+    let mut rom = vec![0; 512 * 1024];
+    rom[..4].copy_from_slice(&0x8000_u32.to_be_bytes());
+    rom[4..8].copy_from_slice(&0x00f8_0100_u32.to_be_bytes());
+    // Enable and clear the instruction cache, then run a long DBF loop.
+    rom[0x100..0x112].copy_from_slice(&[
+        0x70, 9, 0x4e, 0x7b, 0, 2, 0x72, 0xff, 0x4e, 0x71, 0x51, 0xc9, 0xff, 0xfc, 0x4e, 0x72,
+        0x27, 0,
+    ]);
+    machine.load_rom(&rom);
+    machine.run_scanline();
+    let paused = machine.suspend();
+    let cache = &paused.state().cpu_timing.instruction_cache;
+    assert_eq!(cache.tags[2], 0x00f8_0109);
+    assert_eq!(cache.tags[3], 0x00f8_010d);
+    let restored = decode_state(&encode_state(paused.state()).unwrap()).unwrap();
+    assert_eq!(restored.state().cpu_timing, paused.state().cpu_timing);
+    let mut original = paused.resume();
+    let mut restored = restored.resume();
+    original.run_scanline();
+    restored.run_scanline();
+    assert_eq!(restored.state_digest(), original.state_digest());
 }

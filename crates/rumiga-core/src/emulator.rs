@@ -27,7 +27,7 @@ use crate::copper::CopperState;
 use crate::custom;
 use crate::events::{EventScheduler, EventType};
 use crate::floppy::FloppyController;
-use crate::memory::{AmigaMemory, MemoryConfig};
+use crate::memory::{AmigaMemory, CpuClock, MemoryConfig};
 use crate::network::MacAddress;
 use crate::playfield::{self, PlayfieldState};
 use crate::sprites::SpriteEngine;
@@ -166,10 +166,12 @@ pub struct Emulator {
     trace_count: u64,
     /// Whether a complete frame has been rendered.
     pub frame_ready: bool,
-    /// Elapsed raster time in CPU clocks, including idle time.
+    /// Elapsed raster time in base clocks (two per colour clock), including idle time.
     pub total_cycles: u64,
     // Instructions retire atomically and can cross a scanline boundary.
     cpu_lead: u32,
+    // A stock 68EC020 can retire halfway through a raster base clock.
+    cpu_clock: CpuClock,
     /// First scanline in the current frame that rendered active bitplanes.
     pub first_video_scanline: Option<VideoScanlineSnapshot>,
     /// First active bitplane scanlines in the current frame.
@@ -222,16 +224,27 @@ impl Emulator {
         events.schedule(EventType::HSync, crate::events::CYCLES_PER_SCANLINE);
 
         let cpu_type = config.cpu_type;
-        let video_standard = config.video_standard;
+        let mut chipset = CustomChipState::new(config.video_standard);
+        chipset.aga = config.aga;
         let mut memory = AmigaMemory::new(config);
         let mut cpu = CpuCore::new();
         cpu.set_cpu_type(cpu_type);
+        // The CPU crate defaults both 020 variants to a full bus.
+        // Only A23..A0 leave the EC020. Logical registers stay 32-bit.
+        if cpu_type == m68k::CpuType::M68EC020 {
+            cpu.address_mask = crate::memory::EC020_ADDRESS_MASK;
+        }
+        // The stock A1200 has no external 68881/68882. Building the
+        // desktop with floating-point support must not populate the socket.
+        if memory.stock_020() {
+            cpu.fpu_present = false;
+        }
         cpu.reset(&mut memory);
 
         Self {
             cpu,
             memory,
-            chipset: CustomChipState::new(video_standard),
+            chipset,
             events,
             copper: CopperState {
                 state: crate::copper::CopperExecState::Restart,
@@ -254,6 +267,7 @@ impl Emulator {
             frame_ready: false,
             total_cycles: 0,
             cpu_lead: 0,
+            cpu_clock: CpuClock::default(),
             first_video_scanline: None,
             early_video_scanlines: Vec::new(),
             last_video_scanline: None,
@@ -273,10 +287,12 @@ impl Emulator {
     pub fn load_rom(&mut self, data: &[u8]) {
         self.memory.load_rom(data);
         self.cpu.reset(&mut self.memory);
+        // FS-UAE 3.2.35 m68k_reset2 clears XNZVC on every model.
+        // The CPU library defaults to Z set, independent of bus timing.
+        self.cpu.set_ccr(0);
+        self.cpu_clock = self.memory.reset_clock(&mut self.cpu);
         if self.memory.timed_cpu_bus() {
-            // FS-UAE cold reset starts with cleared condition codes and
-            // both IR and IRC loaded before the first instruction.
-            self.cpu.set_ccr(0);
+            // The timed 68000 has both IR and IRC loaded at dispatch.
             self.cpu.full_prefetch(&mut self.memory);
         }
     }
@@ -516,7 +532,7 @@ impl Emulator {
     }
 
     /// Run one frame and sample the machine immediately before each CPU step.
-    /// The second argument is the elapsed CPU clock count including work in
+    /// The second argument is the elapsed base clock count including work in
     /// the current scanline. Observers should never perform device accesses.
     /// Returns the raster sample at VSYNC, which may fall inside a CPU step.
     pub fn run_frame_observed(&mut self, mut observe: impl FnMut(&Self, u64)) -> FieldBoundary {
@@ -753,13 +769,16 @@ impl Emulator {
         regs[(custom::BEAMCON0 / 2) as usize] = self.chipset.video_standard().beamcon0();
         // SERDATR ($018): TBE (bit 13) + TSRE (bit 12) = transmit buffer empty
         regs[(0x018 / 2) as usize] = 0x3000;
-        regs[usize::from(custom::POTGOR / 2)] =
-            potgor(regs[usize::from(custom::POTGO / 2)], self.mouse_right);
+        let potgo = regs[usize::from(custom::POTGO / 2)];
+        update_pot_pins(
+            &mut regs[usize::from(custom::POTGOR / 2)],
+            potgo,
+            self.mouse_right,
+        );
         // JOY0DAT ($00A): Port 1 mouse quadrature counters
         regs[(0x00A / 2) as usize] =
             (u16::from(self.mouse_y_counter) << 8) | u16::from(self.mouse_x_counter);
-        // DENISEID ($07C): OCS Denise returns $FFFF (register doesn't exist)
-        regs[(0x07C / 2) as usize] = 0xFFFF;
+        regs[usize::from(custom::DENISEID / 2)] = self.chipset.read_register(custom::DENISEID);
     }
 
     /// Dispatch a single custom chip register write to the appropriate subsystem.
@@ -785,6 +804,11 @@ impl Emulator {
             &mut self.cpu,
             CustomBus {
                 mouse_right: self.mouse_right,
+                // CE020 synchronizes the Copper at the next absolute CCK
+                // boundary strictly before the end of the CPU interval.
+                // With one tick of reset skew that falls in the second
+                // half of a raster slot, with three in the first half.
+                copper_at_slot_end: self.memory.stock_020() && self.cpu_clock.origin == 1,
                 memory: &mut self.memory,
                 chipset: &mut self.chipset,
                 copper: &mut self.copper,
@@ -801,6 +825,7 @@ impl Emulator {
 
 /// Devices that can progress while the CPU owns an instruction.
 pub(crate) struct CustomBus<'a> {
+    copper_at_slot_end: bool,
     mouse_right: bool,
     pub(crate) memory: &'a mut AmigaMemory,
     pub(crate) chipset: &'a mut CustomChipState,
@@ -813,19 +838,20 @@ pub(crate) struct CustomBus<'a> {
     copper_writes: &'a mut Vec<playfield::PaletteWrite>,
 }
 
-fn potgor(potgo: u16, mouse_right: bool) -> u16 {
-    // POTGOR exposes the four data pins, not the direction bits.
-    // The mouse pulls its two inputs high. The other port is floating.
+fn update_pot_pins(pins: &mut u16, potgo: u16, mouse_right: bool) {
+    // Digital levels only. The mouse has pull-ups. Unconnected P5/P9
+    // retain their last level when released until START discharges them
+    // (FS-UAE inputdevice.cpp cap_check). POTGOR survives suspend.
     let outputs = (potgo >> 1) & 0x5500;
-    let mut pins = (potgo & outputs) | (0x0500 & !outputs);
+    let floating = if potgo & 1 == 0 { *pins & 0x5000 } else { 0 };
+    *pins = (potgo & outputs) | ((0x0500 | floating) & !outputs);
     if mouse_right {
-        pins &= !(1 << 10);
+        *pins &= !(1 << 10);
     }
-    pins
 }
 
 impl CustomBus<'_> {
-    fn update_disk_status(&mut self) {
+    pub(crate) fn update_disk_status(&mut self) {
         let mut st: u8 = 0x3C; // default: all status bits high (active-low deasserted)
         if self.floppy.any_drive_selected() {
             let dr = self.floppy.first_selected_drive();
@@ -890,6 +916,7 @@ impl CustomBus<'_> {
                 // On the timed bus COP_start_delay must win a slot before
                 // loading COP1LC. Untimed CPUs still restart immediately.
                 if !self.memory.timed_cpu_bus()
+                    && !self.memory.stock_020()
                     && self.copper.enabled
                     && self.copper.state == crate::copper::CopperExecState::Restart
                 {
@@ -937,8 +964,11 @@ impl CustomBus<'_> {
                 });
             }
             custom::POTGO => {
-                self.memory.custom_regs[usize::from(custom::POTGOR / 2)] =
-                    potgor(value, self.mouse_right);
+                update_pot_pins(
+                    &mut self.memory.custom_regs[usize::from(custom::POTGOR / 2)],
+                    value,
+                    self.mouse_right,
+                );
             }
             custom::AUD0LCH..=custom::AUD3DAT => {
                 let channel = usize::from((offset - custom::AUD0LCH) / 0x10);
@@ -977,7 +1007,7 @@ impl CustomBus<'_> {
             }
             custom::SPR0PTH..=custom::SPR7PTL => {
                 self.sprites
-                    .write_pointer(offset, value, self.memory.timed_cpu_bus());
+                    .write_pointer(offset, value, self.memory.timed_sprite_dma());
             }
             o if (custom::SPR0POS..=custom::SPR7DATB).contains(&o) => {
                 let reg_idx = ((o - custom::SPR0POS) / 2) as usize;
@@ -1142,6 +1172,25 @@ impl Emulator {
         }
         digest.write_u64(self.total_cycles);
         digest.write_u32(self.cpu_lead);
+        if self.cpu_clock != CpuClock::default() {
+            digest.write_u32(self.cpu_clock.phase);
+            digest.write_u32(self.cpu_clock.origin);
+            digest.write_u32(self.cpu_clock.overlap);
+            digest.write_u32(u32::from(self.cpu_clock.data_overlap));
+        }
+        if self.memory.stock_020() {
+            for (until, enable, request) in self.chipset.ipl_writes {
+                if until != 0 {
+                    digest.write_u64(until);
+                    digest.write_u16(enable);
+                    digest.write_u16(request);
+                }
+            }
+            digest.write_u32(self.memory.instruction_cache.held);
+            for &tag in &self.memory.instruction_cache.tags {
+                digest.write_u32(tag);
+            }
+        }
         if self.events.is_pending(EventType::VSync) {
             digest.write_u16(custom::INT_VERTB);
         }
@@ -1183,7 +1232,7 @@ impl Emulator {
         }
         {
             let cia = self.memory.cia.borrow();
-            digest.write_u16(u16::from(cia.bus_phase));
+            digest.write_u16(u16::from_le_bytes([cia.bus_phase, cia.timer_phase]));
             digest.write_bytes(&[cia.keyboard_startup, cia.keyboard_retry, cia.keyboard_byte]);
             cia.cia_a.write_digest(&mut digest);
             cia.cia_b.write_digest(&mut digest);
@@ -1263,38 +1312,30 @@ mod tests {
         assert!(emu.events.is_pending(EventType::HSync));
     }
 
+    // FS-UAE 3.2.35 newcpu.cpp m68k_reset2 clears all five condition
+    // codes before dispatch. BNE must see Z clear even without a queue.
     #[test]
-    fn load_rom_and_cpu_reads_reset_vector() {
-        let mut emu = Emulator::new(MemoryConfig::a500());
+    fn cold_reset_reads_vectors_and_branches_with_clear_condition_codes() {
+        for config in [MemoryConfig::a500(), MemoryConfig::a1200()] {
+            let start = 0x0100_0000 - config.rom_size + 8;
+            let mut rom = vec![0; config.rom_size as usize];
+            rom[..4].copy_from_slice(&0x800_u32.to_be_bytes());
+            rom[4..8].copy_from_slice(&start.to_be_bytes());
+            rom[8..14].copy_from_slice(&[0x66, 0x02, 0x4e, 0x71, 0x4e, 0x71]);
+            let mut emu = Emulator::new(config);
+            emu.cpu.set_ccr(0x1f);
+            emu.load_rom(&rom);
 
-        // Build a minimal ROM: SSP at 0x0000_0800, PC at 0x00FC_0008
-        let mut rom = vec![0u8; 256 * 1024];
-        // Initial SSP (address 0x00000000 via overlay)
-        rom[0] = 0x00;
-        rom[1] = 0x00;
-        rom[2] = 0x08;
-        rom[3] = 0x00;
-        // Initial PC (address 0x00000004 via overlay)
-        rom[4] = 0x00;
-        rom[5] = 0xFC;
-        rom[6] = 0x00;
-        rom[7] = 0x08;
-        // At PC=0x00FC0008 (ROM offset 8): NOP (0x4E71)
-        rom[8] = 0x4E;
-        rom[9] = 0x71;
-
-        emu.load_rom(&rom);
-
-        // The CPU reset happened before ROM load, so reset again to pick up vectors.
-        // Re-reset to pick up the new vectors.
-        emu.cpu.reset(&mut emu.memory);
-
-        // After reset, PC should be at the reset vector address
-        let pc = emu.cpu.pc;
-        assert!(
-            pc >= 0x00FC_0008,
-            "PC should point to reset vector address, got {pc:#010X}"
-        );
+            assert_eq!(emu.cpu.pc, start);
+            assert_eq!(emu.cpu.dar[15], 0x800);
+            assert_eq!(emu.cpu.get_sr(), 0x2700);
+            assert_eq!(
+                emu.cpu.prefetch_count,
+                if emu.cpu.prefetch_enabled() { 2 } else { 0 }
+            );
+            emu.step_instruction();
+            assert_eq!(emu.cpu.pc, start + 4);
+        }
     }
 
     #[test]

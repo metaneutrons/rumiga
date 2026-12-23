@@ -181,11 +181,18 @@ impl FloppyController {
     }
 
     pub(crate) fn has_grants(&self) -> bool {
-        self.grants > 0
+        self.grants > 0 && self.fifo_len > 0
+    }
+
+    // FS-UAE disk_dmal assigns the last N slots at HSYNC. A transfer
+    // consumes its word at the start of the slot, but the CPU cannot
+    // claim the remainder, even if a new instruction starts there.
+    pub(crate) fn owns_slot(&self, h: u16) -> bool {
+        matches!(h, 7 | 9 | 11) && h + 2 * u16::from(self.grants) >= 13
     }
 
     pub(crate) fn disk_slot(&self, h: u16) -> bool {
-        matches!(h, 7 | 9 | 11) && h + 2 * u16::from(self.grants) >= 13
+        self.owns_slot(h) && h + 2 * u16::from(self.fifo_len) >= 13
     }
 
     // FS-UAE 3.2.35 dmal_func -> DSKDATR raises DSKBLK at the start
@@ -202,7 +209,6 @@ impl FloppyController {
         }
         self.fifo.rotate_left(1);
         self.fifo_len -= 1;
-        self.grants -= 1;
         self.dskpt = self.dskpt.wrapping_add(2);
         if self.dsk_length == 0 && self.fifo_len == 0 {
             self.finish_read();
@@ -290,18 +296,23 @@ mod tests {
         disk.drain_word(&mut ram);
         assert_eq!(ram, [0x55, 0x55, 0, 0]);
         assert_eq!(disk.take_interrupts(), 0);
+        assert!(disk.owns_slot(9));
         assert!(!disk.disk_slot(9) && disk.disk_slot(11));
         assert!(!disk.completes_read_at(10));
         assert!(disk.completes_read_at(11));
         disk.drain_word(&mut ram);
         assert_eq!(ram, [0x55; 4]);
         assert_eq!(disk.dskpt, 4);
+        assert!(disk.owns_slot(11));
+        assert!(!disk.has_grants());
         assert_eq!(disk.take_interrupts(), custom::INT_DSKBLK);
         assert_eq!(disk.take_interrupts(), 0);
         disk.advance_ipl(5);
         assert_eq!(disk.delayed_interrupt(), custom::INT_DSKBLK);
         disk.advance_ipl(1);
         assert_eq!(disk.delayed_interrupt(), 0);
+        disk.rotate(LINE_CLOCKS, 63, true, false);
+        assert!(!disk.owns_slot(9) && !disk.owns_slot(11));
     }
 
     // FS-UAE 3.2.35 disk_doupdate_predict / DISK_handler, PAL DD.

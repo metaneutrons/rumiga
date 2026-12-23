@@ -4,7 +4,12 @@
 //! Timing for one CPU step. Only the instruction runner owns a clock.
 //! Host inspection, DMA and direct memory access never incur CPU stalls.
 
-use super::{AmigaMemory, CIA_B_BASE, CIA_END};
+use super::{
+    AmigaMemory, CHIP_WINDOW_END, CIA_B_BASE, CIA_BANK_START, CIA_END, CUSTOM_BASE, CUSTOM_END,
+    CpuClock, PCMCIA_COMMON_START,
+    fetch_020::{AfterTransfer, COLOUR, FAST_READ, refill_shift},
+    instruction_cache::FetchMode,
+};
 use crate::{
     cia::E_CLOCK, custom, emulator::CustomBus, events::LINE_CLOCKS, playfield::BitplaneLine,
 };
@@ -14,22 +19,69 @@ use m68k::{AddressBus, CpuType};
 // resets can also leave the two reads for the first step to perform.
 pub const RESET_FETCH_CLOCKS: u64 = 8;
 const TRANSFER: u32 = 4;
+const CHIP16: core::ops::Range<u32> = 0x00d0_0000..CUSTOM_END;
 
 impl AmigaMemory {
+    pub(crate) fn sync_cia_bus(&mut self, base_clock: u64) {
+        let period = self.config.cia_period();
+        let ticks = base_clock * u64::from(period / E_CLOCK);
+        self.cia.get_mut().sync_bus(ticks, period);
+    }
+
+    pub(crate) fn timed_sprite_dma(&self) -> bool {
+        self.timed_cpu_bus() || self.stock_020()
+    }
+
     pub(crate) fn timed_cpu_bus(&self) -> bool {
         self.config.cpu_type == CpuType::M68000 && !self.config.gayle_cia_decode
     }
 }
 
+#[derive(Clone, Copy)]
+enum Access020 {
+    // A stopped CPU resumes directly with exception entry.
+    Wake,
+    Pending {
+        pc: u32,
+        clock: CpuClock,
+    },
+    Active {
+        clock: CpuClock,
+        ticks: u32,
+        overlap: u32,
+        tail: AfterTransfer,
+    },
+}
+
+// The interpreter delivers the interrupt in the same step as the
+// interrupted instruction. Time the frame separately, after the
+// instruction's own refill. A format-0 frame has three writes and
+// one vector read. Master mode can add three throwaway writes.
+#[derive(Clone, Copy)]
+struct EntryTransfer {
+    chip: bool,
+    split: bool,
+}
+
+#[derive(Default)]
+struct InterruptEntry {
+    return_pc: Option<u32>,
+    transfers: [Option<EntryTransfer>; 7],
+}
+
 pub struct CpuBus<'a> {
-    devices: CustomBus<'a>,
+    pub(super) devices: CustomBus<'a>,
     line: &'a mut BitplaneLine,
     start: u64,
     advanced: u64,
+    advanced_phase: u32,
     access: u64,
     waits: u32,
     requests: u16,
     timed: bool,
+    access_020: Option<Access020>,
+    interrupt: Option<InterruptEntry>,
+    mode: FetchMode,
     ipl: Option<u8>,
     hold_ipl: bool,
     cia_clear: Option<(usize, u64)>,
@@ -49,6 +101,7 @@ impl<'a> CpuBus<'a> {
             line,
             start,
             advanced: start,
+            advanced_phase: 0,
             access: if refill_opcode {
                 start.saturating_sub(RESET_FETCH_CLOCKS)
             } else {
@@ -57,6 +110,9 @@ impl<'a> CpuBus<'a> {
             waits: 0,
             requests: 0,
             timed,
+            access_020: None,
+            interrupt: None,
+            mode: FetchMode::default(),
             ipl: None,
             hold_ipl: false,
             cia_clear: None,
@@ -65,13 +121,21 @@ impl<'a> CpuBus<'a> {
     }
 
     fn advance_to(&mut self, time: u64) {
-        if time > self.advanced {
+        self.advance_to_phase(time, 0);
+    }
+
+    fn advance_to_phase(&mut self, time: u64, phase: u32) {
+        if (time, phase) > (self.advanced, self.advanced_phase) {
             let start = u32::try_from(self.line_clock(self.advanced)).expect("one scanline");
             let end = u32::try_from(self.line_clock(time)).expect("one instruction");
-            self.requests |= self
-                .devices
-                .advance_devices(self.line, self.advanced, start..end);
+            self.requests |= self.devices.advance_devices(
+                self.line,
+                self.advanced,
+                start..end,
+                [self.advanced_phase, phase],
+            );
             self.advanced = time;
+            self.advanced_phase = phase;
         }
     }
 
@@ -109,20 +173,9 @@ impl<'a> CpuBus<'a> {
         let begin = self.access;
         self.access += u64::from(TRANSFER);
         if (CIA_B_BASE..CIA_END).contains(&addr) {
-            self.advance_to(begin);
-            let align = self.devices.memory.cia.get_mut().wait(begin);
-            let extra = u32::from(align + E_CLOCK) - TRANSFER;
+            let extra = self.cia_transfer(addr, begin, write) - TRANSFER;
             self.waits += extra;
             self.access += u64::from(extra);
-            let data_clock = begin + u64::from(align) + u64::from(TRANSFER);
-            self.advance_to(data_clock);
-            if write {
-                self.devices
-                    .memory
-                    .cia
-                    .get_mut()
-                    .reschedule(AmigaMemory::cia_register(addr), data_clock);
-            }
         } else if begin >= self.start && self.devices.memory.on_chip_bus(addr, write) {
             let wait = self.chip_wait(begin);
             self.waits += wait;
@@ -131,7 +184,7 @@ impl<'a> CpuBus<'a> {
                 self.advance_to(self.access - 2);
             }
             if addr >= super::SLOW_RAM_BASE {
-                self.sample_register(addr, write);
+                self.sample_register(addr, write, self.access - 2);
             }
         }
     }
@@ -156,7 +209,15 @@ impl<'a> CpuBus<'a> {
                     .chipset
                     .dmaen(custom::DMA_BITPLANE | custom::DMA_SPRITE)
             {
-                self.advance_to(time);
+                // Arbitrate before consuming the slot. A 020 request
+                // can land in its second half, after a disk FIFO word
+                // would otherwise already have left the queue.
+                let slot_start = if self.timed {
+                    time
+                } else {
+                    time - (line_clock & 1)
+                };
+                self.advance_to(slot_start);
             }
             let next_line = line_clock >= u64::from(LINE_CLOCKS) * 2;
             let requested = dma && self.devices.blitter.wants_bus();
@@ -184,15 +245,16 @@ impl<'a> CpuBus<'a> {
         wait
     }
 
-    fn sample_register(&mut self, addr: u32, write: bool) {
+    fn sample_register(&mut self, addr: u32, write: bool, data_clock: u64) {
         let decoded = self.devices.memory.decode_address(addr);
         if !(super::CUSTOM_BASE..super::CUSTOM_END).contains(&decoded) {
             return;
         }
         let offset = u16::try_from(decoded & 0x1fe).expect("custom offset");
+        let hpos = self.line_clock(data_clock) / 2;
         if write {
             if matches!(offset, custom::BPL1MOD | custom::BPL2MOD) {
-                let h = u16::try_from(self.data_hpos()).expect("one instruction");
+                let h = u16::try_from(hpos).expect("one instruction");
                 self.line.dma.before_modulo_write(
                     h,
                     offset,
@@ -202,21 +264,31 @@ impl<'a> CpuBus<'a> {
             return;
         }
         let index = usize::from(offset / 2);
-        // FS-UAE wait_cpu_cycle_read samples halfway through the transfer.
-        let data_clock = self.access - 2;
         match offset {
+            custom::DSKBYTR if self.devices.memory.stock_020() => {
+                self.devices
+                    .clock_disk(u16::try_from(hpos).expect("one instruction") % LINE_CLOCKS);
+            }
+            custom::DMACONR if self.devices.memory.stock_020() => {
+                // FS-UAE custom.cpp DMACONR samples the live blitter
+                // at the read strobe. The flags persist until the next
+                // sample or control write and never enable DMA channels.
+                self.advance_to(data_clock);
+                let status = self.devices.blitter.status(self.devices.chipset.dmacon);
+                self.devices.chipset.dmacon = status;
+                self.devices.memory.custom_regs[index] = status;
+            }
             custom::INTREQR => {
                 self.advance_to(data_clock);
                 self.devices.memory.custom_regs[index] |= self.requests;
-                let slot =
-                    u16::try_from(self.data_hpos() % u64::from(LINE_CLOCKS)).expect("line slot");
+                let slot = u16::try_from(hpos % u64::from(LINE_CLOCKS)).expect("line slot");
                 if self.devices.floppy.completes_read_at(slot) {
                     self.devices.memory.custom_regs[index] |= custom::INT_DSKBLK;
                 }
             }
             custom::VPOSR | custom::VHPOSR => {
                 self.devices.memory.custom_regs[index] =
-                    self.devices.chipset.beam_sample(offset, self.data_hpos());
+                    self.devices.chipset.beam_sample(offset, hpos);
             }
             _ => {}
         }
@@ -234,7 +306,7 @@ impl<'a> CpuBus<'a> {
     fn register_written(&mut self, addr: u32, pending: usize) {
         // CIAB drives the select and step pins at the E-clock data
         // transfer. The instruction may retire on the other side of HSYNC.
-        if self.timed
+        if (self.timed || matches!(self.access_020, Some(Access020::Active { .. })))
             && (CIA_B_BASE..CIA_END).contains(&addr)
             && self.devices.memory.cia_b_prb_dirty
         {
@@ -248,6 +320,58 @@ impl<'a> CpuBus<'a> {
             };
             let prb = self.devices.memory.cia.get_mut().cia_b.prb;
             self.devices.floppy.select_at(prb, vpos);
+            if !self.timed {
+                // Untimed stores are normally handled at retirement.
+                // This store already reached the pins at the CIA strobe.
+                self.devices.memory.cia_b_prb_dirty = false;
+                self.devices.update_disk_status();
+            }
+        }
+        if let Some(Access020::Active { clock, ticks, .. }) = self.access_020
+            && self.devices.chipset.aga
+            && (CUSTOM_BASE..CUSTOM_END).contains(&self.devices.memory.decode_address(addr))
+            && self.devices.memory.reg_write_log.len() > pending
+            && let Some(&(offset, value)) = self.devices.memory.reg_write_log.last()
+        {
+            let strobe = self.start * 2 + u64::from(clock.phase + ticks - COLOUR / 2);
+            match offset {
+                custom::INTENA | custom::INTREQ => {
+                    let old_enable = self.devices.chipset.intena;
+                    let old_request = self.devices.chipset.intreq;
+                    self.devices.memory.reg_write_log.pop();
+                    self.devices.dispatch_register_write(offset, value);
+                    self.devices
+                        .chipset
+                        .delay_ipl_write(strobe, old_enable, old_request);
+                }
+                custom::AUD0PER | custom::AUD1PER | custom::AUD2PER | custom::AUD3PER => {
+                    // AUDxPER takes effect at the strobe. The last half
+                    // of a 020 transfer can cross the next Paula reload.
+                    self.devices.memory.reg_write_log.pop();
+                    self.devices.dispatch_register_write(offset, value);
+                }
+                custom::BLTSIZE | custom::BLTSIZV | custom::BLTSIZH => {
+                    // The size transfer precedes exception entry even
+                    // when both occur in one interpreter step. Start
+                    // counting DMA slots after the transfer completes.
+                    let end = clock.phase + ticks;
+                    self.advance_to_phase(self.start + u64::from(end / 2), end & 1);
+                    self.devices.memory.reg_write_log.pop();
+                    self.devices.dispatch_register_write(offset, value);
+                }
+                custom::DSKLEN | custom::DSKSYNC => {
+                    // DISK_update advances the old state up to the write.
+                    // An unchanged DSKSYNC does not clock the drive.
+                    if offset == custom::DSKLEN || self.devices.floppy.dsksync != value {
+                        let h = u16::try_from(self.line_clock(strobe / 2) / 2)
+                            .expect("one instruction");
+                        self.devices.clock_disk(h % LINE_CLOCKS);
+                    }
+                    self.devices.memory.reg_write_log.pop();
+                    self.devices.dispatch_register_write(offset, value);
+                }
+                _ => {}
+            }
         }
         if self.timed
             && self.devices.memory.reg_write_log.len() > pending
@@ -312,24 +436,370 @@ impl<'a> CpuBus<'a> {
                 self.devices.write_at_slot(self.line, h, offset, value);
             }
         }
-        if self.timed
-            && addr >= super::SLOW_RAM_BASE
+        if addr >= super::SLOW_RAM_BASE
             && self.devices.memory.decode_address(addr) & !1
                 == super::CUSTOM_BASE + u32::from(custom::BPLCON0)
         {
             let value = self.devices.memory.custom_regs[usize::from(custom::BPLCON0 / 2)];
-            self.devices.chipset.external_sync(value, self.data_hpos());
+            let h = if self.timed {
+                self.data_hpos()
+            } else if let Some(Access020::Active { clock, ticks, .. }) = self.access_020 {
+                let strobe = self.start + u64::from((clock.phase + ticks - COLOUR / 2) / 2);
+                self.line_clock(strobe) / 2
+            } else {
+                return;
+            };
+            self.devices.chipset.external_sync(value, h);
         }
+    }
+
+    pub(crate) fn begin_step(&mut self, cpu: &m68k::CpuCore, clock: CpuClock) {
+        if !self.devices.memory.stock_020() {
+            return;
+        }
+        self.advanced_phase = clock.phase;
+        if cpu.is_stopped() {
+            self.access_020 = Some(Access020::Wake);
+            return;
+        }
+        self.mode = cpu.into();
+        self.access_020 = Some(Access020::Pending { pc: cpu.pc, clock });
+    }
+
+    // CPUEMU_21 op_4e73: restore the mode before prefetch, even
+    // when an interrupt follows the RTE in the same interpreter step.
+    // Sample IPL again after the frame and before the target refill.
+    fn rte_word(&mut self, addr: u32, value: u16) {
+        let Some(Access020::Active {
+            clock,
+            ticks,
+            overlap,
+            tail: AfterTransfer::RteFrame { format_addr },
+        }) = self.access_020
+        else {
+            return;
+        };
+        if addr.wrapping_add(6) == format_addr {
+            self.mode = self.mode.with_sr(value);
+        } else if addr == format_addr {
+            let internal = 6_u32 + 4;
+            let sample =
+                self.start * 2 + u64::from(clock.phase + ticks + internal.saturating_sub(overlap));
+            self.advance_to_phase(sample / 2, (sample & 1) as u32);
+            self.devices.chipset.advance_ipl(sample);
+            self.ipl = Some(self.devices.cpu_level(
+                self.requests,
+                self.line_clock(sample / 2),
+                self.line.spill.as_deref(),
+            ));
+            self.access_020 = Some(Access020::Active {
+                clock,
+                ticks,
+                overlap,
+                tail: AfterTransfer::Branch { internal },
+            });
+        }
+    }
+
+    fn transfer_plan_020(
+        &mut self,
+        access: Access020,
+        addr: u32,
+        write: bool,
+    ) -> Option<(CpuClock, u32, AfterTransfer)> {
+        match access {
+            Access020::Wake => None,
+            Access020::Pending { pc, clock } => {
+                let (head, tail) = self.data_access(pc, clock, write, self.mode)?;
+                if matches!(tail, AfterTransfer::RteProbe) {
+                    // m68k 58948fa decode.rs probes SP+6 before pulling
+                    // the frame. FS-UAE op_4e73_21 only charges the final
+                    // format read and overlaps it with 6+4 internal ticks.
+                    self.access_020 = Some(Access020::Active {
+                        clock,
+                        ticks: 0,
+                        overlap: 0,
+                        tail: AfterTransfer::RteFrame { format_addr: addr },
+                    });
+                    return None;
+                }
+                Some((clock, head, tail))
+            }
+            Access020::Active {
+                clock,
+                ticks,
+                tail,
+                overlap,
+            } => {
+                let (head, next) = tail.next(self, clock, ticks, overlap);
+                Some((clock, head, next))
+            }
+        }
+    }
+
+    fn transfer_020(&mut self, addr: u32, write: bool, split: bool) {
+        let Some(access) = self.access_020 else {
+            return;
+        };
+        let memory = &mut *self.devices.memory;
+        if let Some(entry) = &mut self.interrupt {
+            if let Some(slot) = entry.transfers.iter_mut().find(|t| t.is_none()) {
+                *slot = Some(EntryTransfer {
+                    chip: memory.on_chip_bus(addr, write),
+                    split,
+                });
+            }
+            return;
+        }
+        let cia = (CIA_BANK_START..CIA_END).contains(&addr);
+        // FS-UAE fill_ce_banks. Empty $C0..$DF banks still arbitrate
+        // on the chip bus. Empty fast RAM and the banks from $E0 (including
+        // the Zorro II configuration space) are FAST32.
+        let fast = (CHIP_WINDOW_END..PCMCIA_COMMON_START).contains(&addr)
+            || (CUSTOM_END..super::ROM_END).contains(&addr);
+        if !(memory.on_chip_bus(addr, write) || fast || cia) {
+            return;
+        }
+        let Some((clock, head, tail)) = self.transfer_plan_020(access, addr, write) else {
+            return;
+        };
+        let overlap = if fast {
+            FAST_READ * if split { 2 } else { 1 }
+        } else if !cia {
+            let first = self.chip_slot_020(clock, head);
+            if split {
+                first + self.chip_slot_020(clock, head + first)
+            } else {
+                first
+            }
+        } else if addr >= CIA_B_BASE && matches!(AmigaMemory::cia_chip_select(addr), 1 | 2) {
+            let request = self.start * 2 + u64::from(clock.phase + head);
+            self.cia_transfer(addr, request, write)
+        } else {
+            // Gayle rejects aliases outside the two CIA pages.
+            0
+        };
+        let ticks = head + overlap;
+        self.sample_020(addr, write, clock, ticks);
+        self.access_020 = Some(Access020::Active {
+            clock,
+            ticks,
+            overlap,
+            tail,
+        });
+    }
+
+    fn sample_020(&mut self, addr: u32, write: bool, clock: CpuClock, ticks: u32) {
+        if (CUSTOM_BASE..CUSTOM_END).contains(&addr) {
+            // The final half colour clock follows the data strobe.
+            let strobe = self.start + u64::from((clock.phase + ticks - COLOUR / 2) / 2);
+            self.sample_register(addr, write, strobe);
+        }
+    }
+
+    // FS-UAE mem_access_delay_long_{read,write}_ce020 brackets both
+    // CHIP16 strobes with a single STORE/ADD_CE020_CYCLES pair. The
+    // second word extends the operand without starting the ALU tail.
+    fn chip16_low_word(&mut self, addr: u32, write: bool) -> bool {
+        let Some(Access020::Active {
+            clock,
+            ticks,
+            overlap,
+            tail,
+        }) = self.access_020
+        else {
+            return false;
+        };
+        if self.interrupt.is_some() || !CHIP16.contains(&addr) {
+            return false;
+        }
+        let extra = self.chip_slot_020(clock, ticks);
+        self.sample_020(addr, write, clock, ticks + extra);
+        self.access_020 = Some(Access020::Active {
+            clock,
+            ticks: ticks + extra,
+            overlap: overlap + extra,
+            tail,
+        });
+        true
+    }
+
+    fn store_word(&mut self, addr: u32, value: u16) {
+        let pending = self.devices.memory.reg_write_log.len();
+        self.devices.memory.write_word(addr, value);
+        self.register_written(addr, pending);
+    }
+
+    // FS-UAE 3.2.35 cia.cpp cia_wait_pre/post. Keep the half base
+    // clock until after alignment. Advance to the request first, since
+    // a field edge during the ROM fetches can reset the CIA reference.
+    fn cia_transfer(&mut self, addr: u32, request: u64, write: bool) -> u32 {
+        let period = self.devices.memory.config.cia_period();
+        let ticks_per_base = u64::from(period / E_CLOCK);
+        self.advance_to_phase(
+            request / ticks_per_base,
+            u32::from(!request.is_multiple_of(ticks_per_base)),
+        );
+        let align = self.devices.memory.cia.get_mut().wait(request, period);
+        let strobe = request + u64::from(align) + ticks_per_base * u64::from(TRANSFER);
+        self.advance_to_phase(
+            strobe / ticks_per_base,
+            u32::from(!strobe.is_multiple_of(ticks_per_base)),
+        );
+        if write {
+            self.devices.memory.cia.get_mut().reschedule(
+                AmigaMemory::cia_register(addr),
+                strobe,
+                period,
+            );
+        }
+        u32::from(align + period)
+    }
+
+    // FS-UAE 3.2.35 custom.cpp sync_ce020 and wait_cpu_cycle_write_ce020.
+    // Request the first aligned slot, arbitrate with DMA, then write one
+    // colour clock after the grant. The tail lasts half a colour clock.
+    pub(super) fn chip_slot_020(&mut self, clock: CpuClock, head: u32) -> u32 {
+        let raster = u32::from(!self.start.is_multiple_of(2)) * 2 + clock.phase;
+        let request = clock.origin + raster + head;
+        let align = request.next_multiple_of(COLOUR) - request;
+        let begin = self.start + u64::from((clock.phase + head + align) / 2);
+        let wait = self.chip_wait(begin);
+        let strobe = begin + u64::from(wait + COLOUR / 2);
+        self.advance_to_phase(strobe, (clock.phase + head + align) & 1);
+        align + wait * 2 + COLOUR + COLOUR / 2
+    }
+
+    // A subroutine can leave ROM through the stack write. Each
+    // instruction-cache miss in Chip RAM needs its own DMA grant.
+    fn branch_transfer(
+        &mut self,
+        pc: u32,
+        mode: FetchMode,
+        clock: &mut CpuClock,
+        ticks: u32,
+        overlap: u32,
+        internal: u32,
+    ) -> Option<u32> {
+        // op_4e75_21 spends three internal clocks after reading the
+        // return PC. Only the unused credit can cover a cached refill.
+        let mut next = *clock;
+        next.overlap = overlap;
+        next.data_overlap = true;
+        let ticks = ticks + next.internal(internal);
+        self.refill_target(pc, mode, clock, next, ticks)
+    }
+
+    pub(super) fn refill_target(
+        &mut self,
+        pc: u32,
+        mode: FetchMode,
+        clock: &mut CpuClock,
+        mut next: CpuClock,
+        ticks: u32,
+    ) -> Option<u32> {
+        let memory = &mut *self.devices.memory;
+        if let Some(extra) = memory.refill(pc, &mut next, mode) {
+            return Some(clock.retire(ticks + extra, next.overlap, next.data_overlap));
+        }
+        if memory.overlay || pc & 1 != 0 {
+            return None;
+        }
+        let target = pc & !3;
+        let bytes = memory.chip_ram.get(target as usize..)?;
+        let shift = refill_shift(pc, bytes)?;
+        let extra = next.refill(target, shift, |addr, delta| {
+            if self.devices.memory.instruction_cache.miss(addr, mode) {
+                self.chip_slot_020(*clock, ticks + delta)
+            } else {
+                0
+            }
+        });
+        Some(clock.retire(ticks + extra, next.overlap, next.data_overlap))
+    }
+
+    fn instruction_elapsed(
+        &mut self,
+        cpu: &mut m68k::CpuCore,
+        clock: &mut CpuClock,
+        nominal: u32,
+        interrupted: Option<u32>,
+    ) -> u32 {
+        if let Some(Access020::Active {
+            ticks,
+            overlap,
+            tail,
+            ..
+        }) = self.access_020
+        {
+            if let AfterTransfer::Branch { internal } = tail
+                && let Some(elapsed) = self.branch_transfer(
+                    interrupted.unwrap_or(cpu.pc),
+                    if interrupted.is_some() {
+                        self.mode
+                    } else {
+                        FetchMode::from(&*cpu)
+                    },
+                    clock,
+                    ticks,
+                    overlap,
+                    internal,
+                )
+            {
+                return elapsed;
+            }
+            if let Some(elapsed) = tail.finish(self, clock, ticks, overlap) {
+                return elapsed;
+            }
+        }
+        self.elapsed(cpu, clock, nominal, self.mode, interrupted)
+    }
+
+    pub(crate) fn cpu_elapsed(
+        &mut self,
+        cpu: &mut m68k::CpuCore,
+        clock: &mut CpuClock,
+        nominal: u32,
+    ) -> u32 {
+        let Some(entry) = self.interrupt.take() else {
+            return self.instruction_elapsed(cpu, clock, nominal, None);
+        };
+        // m68k 58948fa service_interrupt adds 44 nominal clocks. The
+        // cycle-exact 020 uses the actual frame, vector and handler bus
+        // accesses instead (FS-UAE Exception_normal, fill_prefetch_020).
+        let initial = *clock;
+        let elapsed = if matches!(self.access_020, Some(Access020::Wake)) {
+            0
+        } else {
+            self.instruction_elapsed(cpu, clock, nominal.saturating_sub(44), entry.return_pc)
+        };
+        let mut ticks = elapsed * 2 + clock.phase - initial.phase;
+        let mut overlap = 0;
+        for transfer in entry.transfers.into_iter().flatten() {
+            overlap = 0;
+            for _ in 0..=u8::from(transfer.split) {
+                let cost = if transfer.chip {
+                    self.chip_slot_020(initial, ticks)
+                } else {
+                    FAST_READ
+                };
+                ticks += cost;
+                overlap += cost;
+            }
+        }
+        *clock = initial;
+        self.branch_transfer(cpu.pc, FetchMode::from(&*cpu), clock, ticks, overlap, 0)
+            .unwrap_or_else(|| clock.retire(ticks, 0, false))
     }
 
     // The CPU reports nominal instruction clocks including ordinary bus
     // transfers. Add only the extra clocks consumed by the device.
-    pub(crate) fn finish(mut self, nominal: u32) -> (u32, u16) {
+    pub(crate) fn finish(mut self, nominal: u32, phase: u32) -> (u32, u16) {
         // Delayed internal sync can reach beyond a nominal instruction.
         // Never bill the same timer interval again on the next step.
         let advanced = u32::try_from(self.advanced - self.start).expect("one instruction");
         let elapsed = (nominal + self.waits).max(advanced);
-        self.advance_to(self.start + u64::from(elapsed));
+        self.advance_to_phase(self.start + u64::from(elapsed), phase);
         // The register log is applied after device requests at retirement.
         // Do not let an earlier INTREQ clear erase a held CIA line that
         // Paula has already sampled again since the data strobe.
@@ -346,6 +816,13 @@ impl<'a> CpuBus<'a> {
 }
 
 impl AddressBus for CpuBus<'_> {
+    fn interrupt_acknowledge(&mut self, _level: u8) -> u32 {
+        if self.access_020.is_some() {
+            self.interrupt = Some(InterruptEntry::default());
+        }
+        u32::MAX
+    }
+
     fn sampled_ipl(&self) -> Option<u8> {
         self.ipl
     }
@@ -395,20 +872,60 @@ impl AddressBus for CpuBus<'_> {
 
     fn read_byte(&mut self, addr: u32) -> u8 {
         self.transfer(addr, false);
+        self.transfer_020(addr, false, false);
         self.devices.memory.read_byte(addr)
     }
 
     fn read_word(&mut self, addr: u32) -> u16 {
         self.transfer(addr, false);
-        self.devices.memory.read_word(addr)
+        let frame = matches!(
+            self.access_020,
+            Some(Access020::Active {
+                tail: AfterTransfer::RteFrame { .. },
+                ..
+            })
+        );
+        self.transfer_020(addr, false, addr & 3 == 3);
+        let value = self.devices.memory.read_word(addr);
+        if frame {
+            self.rte_word(addr, value);
+        }
+        value
     }
 
     fn read_long(&mut self, addr: u32) -> u32 {
-        (u32::from(self.read_word(addr)) << 16) | u32::from(self.read_word(addr.wrapping_add(2)))
+        // FS-UAE fill_ce_banks marks $D0..$DF as CHIP16. Sample each
+        // word at its own strobe, including aligned VPOSR/VHPOSR pairs.
+        if self.access_020.is_some() && !CHIP16.contains(&addr) {
+            self.transfer_020(addr, false, addr & 3 != 0);
+            return self.devices.memory.read_long(addr);
+        }
+        let high = self.read_word(addr);
+        let next = addr.wrapping_add(2);
+        let low = if self.chip16_low_word(next, false) {
+            self.devices.memory.read_word(next)
+        } else {
+            self.read_word(next)
+        };
+        u32::from(high) << 16 | u32::from(low)
+    }
+
+    fn read_immediate_word(&mut self, addr: u32) -> u16 {
+        self.transfer(addr, false);
+        self.devices.memory.read_immediate_word(addr)
+    }
+
+    fn read_immediate_long(&mut self, addr: u32) -> u32 {
+        if self.timed {
+            self.read_long(addr)
+        } else {
+            self.devices.memory.read_immediate_long(addr)
+        }
     }
 
     fn write_byte(&mut self, addr: u32, value: u8) {
         self.transfer(addr, true);
+        self.transfer_020(addr, true, false);
         let pending = self.devices.memory.reg_write_log.len();
         self.devices.memory.write_byte(addr, value);
         self.register_written(addr, pending);
@@ -416,14 +933,34 @@ impl AddressBus for CpuBus<'_> {
 
     fn write_word(&mut self, addr: u32, value: u16) {
         self.transfer(addr, true);
-        let pending = self.devices.memory.reg_write_log.len();
-        self.devices.memory.write_word(addr, value);
-        self.register_written(addr, pending);
+        self.transfer_020(addr, true, false);
+        self.store_word(addr, value);
     }
 
     fn write_long(&mut self, addr: u32, value: u32) {
+        if let Some(entry) = &mut self.interrupt {
+            entry.return_pc.get_or_insert(value);
+        }
+        // FS-UAE mem_access_delay_long_write_ce020 splits Chip RAM
+        // writes only when they start on the last byte of a longword.
+        if self.access_020.is_some() && addr < PCMCIA_COMMON_START - 3 {
+            let split = if addr < CHIP_WINDOW_END {
+                addr & 3 == 3
+            } else {
+                addr & 3 != 0
+            };
+            self.transfer_020(addr, true, split);
+            self.devices.memory.write_long(addr, value);
+            return;
+        }
         let [a, b, c, d] = value.to_be_bytes();
         self.write_word(addr, u16::from_be_bytes([a, b]));
-        self.write_word(addr.wrapping_add(2), u16::from_be_bytes([c, d]));
+        let next = addr.wrapping_add(2);
+        let low = u16::from_be_bytes([c, d]);
+        if self.chip16_low_word(next, true) {
+            self.store_word(next, low);
+        } else {
+            self.write_word(next, low);
+        }
     }
 }
