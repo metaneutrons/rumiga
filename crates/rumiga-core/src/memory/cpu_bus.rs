@@ -587,11 +587,14 @@ impl<'a> CpuBus<'a> {
         }
     }
 
-    fn transfer_020(&mut self, addr: u32, write: bool, split: bool) {
-        let Some(access) = self.access_020 else {
-            return;
-        };
-        let memory = &mut *self.devices.memory;
+    fn record_entry_transfer_020(
+        &mut self,
+        access: Access020,
+        addr: u32,
+        write: bool,
+        split: bool,
+    ) -> bool {
+        let memory = &*self.devices.memory;
         // CPUEMU_21 op_4e40 goes directly to Exception_normal.
         // TRAP uses the same format-0 frame, vector and handler refill
         // as a waking interrupt, without an interrupted instruction.
@@ -610,8 +613,19 @@ impl<'a> CpuBus<'a> {
                     split,
                 });
             }
+            return true;
+        }
+        false
+    }
+
+    fn transfer_020(&mut self, addr: u32, write: bool, split: bool) {
+        let Some(access) = self.access_020 else {
+            return;
+        };
+        if self.record_entry_transfer_020(access, addr, write, split) {
             return;
         }
+        let memory = &*self.devices.memory;
         let cia = (CIA_BANK_START..CIA_END).contains(&addr);
         // FS-UAE fill_ce_banks. Empty $C0..$DF banks still arbitrate
         // on the chip bus. Empty fast RAM and the banks from $E0 (including

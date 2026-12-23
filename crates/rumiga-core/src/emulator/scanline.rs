@@ -61,20 +61,15 @@ impl CustomBus<'_> {
         sync
     }
 
-    // FS-UAE 3.2.35 hsync_handler_post schedules CIAA_tod_inc within
-    // the first CPU clock of the sync-end line. A transfer may cross
-    // that edge before the instruction retires and vpos advances.
-    pub(crate) fn advance_devices(
+    fn advance_line_dma(
         &mut self,
         line: &mut playfield::BitplaneLine,
-        clock: u64,
-        clocks: core::ops::Range<u32>,
-        phases: [u32; 2],
+        clocks: &core::ops::Range<u32>,
     ) -> u16 {
         let mut sync = self.disk_sync_until(line, clocks.end.min(CYCLES_PER_LINE), 0);
         // A CPU instruction can cross HSYNC and consume a disk slot
         // before the scanline runner catches up. Grant the FIFO once.
-        let mut requests = if clocks.start < CYCLES_PER_LINE && clocks.end >= CYCLES_PER_LINE {
+        let requests = if clocks.start < CYCLES_PER_LINE && clocks.end >= CYCLES_PER_LINE {
             let mut previous = self.advance_dma(line, clocks.start, CYCLES_PER_LINE, true);
             // FS-UAE DISK_hsync precedes the field callback. DMA can
             // shift the final bit of DSKSYNC on the last line.
@@ -99,7 +94,7 @@ impl CustomBus<'_> {
         if clocks.end > CYCLES_PER_LINE {
             sync |= self.disk_sync_until(line, clocks.end, crate::events::LINE_CLOCKS);
         }
-        // dmal_func drains the disk FIFO on the grant edge. A 020
+        // dmal_func drains the disk FIFO on the grant edge. A 68020
         // instruction can retire on that edge, before the next DMA step.
         // disk_slot excludes words already drained in this scanline.
         if self.chipset.aga && self.floppy.has_grants() && clocks.end.is_multiple_of(2) {
@@ -108,7 +103,20 @@ impl CustomBus<'_> {
                 self.floppy.drain_word(self.memory.chip_ram_mut());
             }
         }
-        requests |= sync | self.floppy.take_interrupts();
+        requests | sync | self.floppy.take_interrupts()
+    }
+
+    // FS-UAE 3.2.35 hsync_handler_post schedules CIAA_tod_inc within
+    // the first CPU clock of the sync-end line. A transfer may cross
+    // that edge before the instruction retires and vpos advances.
+    pub(crate) fn advance_devices(
+        &mut self,
+        line: &mut playfield::BitplaneLine,
+        clock: u64,
+        clocks: core::ops::Range<u32>,
+        phases: [u32; 2],
+    ) -> u16 {
+        let mut requests = self.advance_line_dma(line, &clocks);
         let edge = self.chipset.vertb_clock();
         if clocks.start < edge && edge <= clocks.end {
             requests |= custom::INT_VERTB;
