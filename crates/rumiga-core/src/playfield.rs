@@ -19,6 +19,10 @@
 /// range to roughly hpos 92..469, which gives Workbench room for side borders.
 pub const DISPLAY_LEFT_HPOS: u16 = 92;
 
+/// FS-UAE 3.2.35 drawing.cpp maps both bitplane and sprite data
+/// to the display window one lores pixel after the hardware position.
+pub(crate) const DIW_DDF_OFFSET: u16 = 1;
+
 /// High-resolution pixels per normal PAL line.
 ///
 /// Lores playfields are expanded 2x horizontally into this buffer. The 754 px
@@ -37,12 +41,6 @@ pub const MAX_PLANES: usize = 8;
 /// Number of pixels per bitplane word.
 const PIXELS_PER_WORD: u16 = 16;
 
-/// Standard OCS low-resolution display window start.
-const STANDARD_DIW_START_HPOS: u16 = 0x81;
-
-/// Standard OCS bitplane data fetch start.
-const STANDARD_DDF_START_HPOS: u16 = 0x38;
-
 /// Display width as u16 for scanline iteration.
 ///
 /// Derived from [`DISPLAY_WIDTH`]; compile-time assertion guarantees no truncation.
@@ -52,6 +50,12 @@ const LINE_WIDTH: u16 = {
     DISPLAY_WIDTH as u16
 };
 
+// The visible raster extends past the horizontal counter wrap. Keep the
+// palette selection until the next scanline supplies its early strobes.
+const WRAP_X: u16 = (crate::events::LINE_CLOCKS * 2 - DISPLAY_LEFT_HPOS) * 2;
+const EDGE_PIXELS: usize = (LINE_WIDTH - WRAP_X) as usize;
+const DIRECT_COLOR: u16 = u16::MAX;
+
 #[derive(Clone, Copy)]
 pub(crate) struct PaletteWrite {
     pub hpos: u16,
@@ -60,7 +64,16 @@ pub(crate) struct PaletteWrite {
     pub bplcon3: u16,
 }
 
+impl PaletteWrite {
+    fn palette_index(self) -> usize {
+        usize::from(self.bplcon3 >> 13) * 32 + self.index
+    }
+}
+
 mod dma;
+mod shifter;
+#[cfg(test)]
+mod shifter_tests;
 pub(crate) use dma::{BitplaneDma, BitplaneLine};
 
 /// Playfield state holding all registers and data needed for bitplane rendering.
@@ -100,6 +113,10 @@ pub struct PlayfieldState {
     pub color: [u16; 32],
     /// AGA Color palette (256 entries, 24-bit RGB).
     pub color_aga: [u32; 256],
+    /// Horizontal DIW comparator is waiting for its stop across HSYNC.
+    pub horizontal_open: bool,
+    /// Pending right-edge palette indices, or `u16::MAX` for direct color.
+    pub right_edge: [u16; EDGE_PIXELS],
 }
 
 impl PlayfieldState {
@@ -124,6 +141,8 @@ impl PlayfieldState {
             bpldat: [0; MAX_PLANES],
             color: [0; 32],
             color_aga: [0; 256],
+            right_edge: [0; EDGE_PIXELS],
+            horizontal_open: false,
         }
     }
 
@@ -131,7 +150,10 @@ impl PlayfieldState {
     /// Supports up to 8 planes under AGA.
     #[must_use]
     pub const fn num_planes(&self) -> usize {
-        let bplcon0 = self.bplcon0;
+        Self::plane_count(self.bplcon0)
+    }
+
+    const fn plane_count(bplcon0: u16) -> usize {
         if (bplcon0 & 0x0010) != 0 && (bplcon0 & 0x7000) != 0 {
             0
         } else if (bplcon0 & 0x0010) != 0 {
@@ -178,6 +200,15 @@ impl PlayfieldState {
     ///
     /// If the pointer is out of bounds, `bpldat[plane]` is set to 0.
     pub fn fetch_bitplane_word(&mut self, plane: usize, chip_ram: &[u8]) {
+        self.fetch_word(plane, chip_ram, |_| None);
+    }
+
+    fn fetch_word(
+        &mut self,
+        plane: usize,
+        chip_ram: &[u8],
+        previous: impl FnOnce(u32) -> Option<u16>,
+    ) {
         if chip_ram.is_empty() {
             self.bpldat[plane] = 0;
             return;
@@ -185,7 +216,8 @@ impl PlayfieldState {
 
         let addr = (self.bplpt[plane] as usize) % chip_ram.len();
         self.bpldat[plane] = if addr + 1 < chip_ram.len() {
-            u16::from_be_bytes([chip_ram[addr], chip_ram[addr + 1]])
+            previous(addr as u32)
+                .unwrap_or_else(|| u16::from_be_bytes([chip_ram[addr], chip_ram[addr + 1]]))
         } else {
             0
         };
@@ -202,14 +234,17 @@ impl PlayfieldState {
         if (start..stop).contains(&line) {
             fetched.fetch_untimed(self, chip_ram);
         }
-        self.render_with_palette(&fetched, line_buffer, &[]);
+        self.render_with_palette(&fetched, line_buffer, &[], &[], false);
     }
 
     pub(crate) fn apply_palette_write(&mut self, write: PaletteWrite) {
         let c = write.value & 0x0fff;
-        self.color[write.index] = c;
-        let bank = usize::from((write.bplcon3 >> 13) & 7);
-        let rgb = &mut self.color_aga[bank * 32 + write.index];
+        let index = write.palette_index();
+        // The 12-bit fallback represents the first 32 entries only.
+        if index < self.color.len() {
+            self.color[write.index] = c;
+        }
+        let rgb = &mut self.color_aga[index];
         let nibbles =
             u32::from((c >> 8) & 15) << 16 | u32::from((c >> 4) & 15) << 8 | u32::from(c & 15);
         *rgb = if write.bplcon3 & 0x0200 != 0 {
@@ -219,12 +254,100 @@ impl PlayfieldState {
         };
     }
 
-    fn background(&self) -> u32 {
-        if self.color_aga[0] != 0 {
-            return self.color_aga[0];
+    fn rgb(&self, index: u8) -> u32 {
+        palette_rgb(&self.color_aga, &self.color, index)
+    }
+
+    pub(crate) fn valid_right_edge(&self) -> bool {
+        self.right_edge
+            .iter()
+            .all(|&source| source == DIRECT_COLOR || usize::from(source) < self.color_aga.len())
+    }
+
+    // FS-UAE 3.2.35 custom.cpp record_color_change. Strobes before
+    // HBLANK_OFFSET also reach the preceding row at (maxhpos + h) * 2.
+    pub(crate) fn finish_right_edge<'a>(
+        &mut self,
+        previous: &mut [u16; DISPLAY_WIDTH as usize],
+        mut writes: &'a [PaletteWrite],
+    ) -> &'a [PaletteWrite] {
+        while let Some((write, rest)) = writes.split_first() {
+            if write.hpos >= 9 {
+                break;
+            }
+            self.apply_palette_write(*write);
+            let index = write.palette_index();
+            let rgb = rgb888_to_rgb565(self.rgb(index as u8));
+            let edge = &mut previous[usize::from(WRAP_X)..];
+            for (dest, &source) in edge
+                .iter_mut()
+                .zip(&self.right_edge)
+                .skip(usize::from(write.hpos) * 4)
+            {
+                if usize::from(source) == index {
+                    *dest = rgb;
+                }
+            }
+            writes = rest;
         }
-        let c = u32::from(self.color[0]);
-        ((c & 0xf00) << 8 | (c & 0xf0) << 4 | (c & 0xf)) * 17
+        writes
+    }
+
+    // drawing.cpp gen_pfield_tables and render_sprites. In single
+    // playfield mode PF2P controls the entire non-transparent playfield.
+    fn pf2_visible(&self, bits: u16, dual: bool) -> bool {
+        !dual || (bits & 0xaa != 0 && (bits & 0x55 == 0 || self.bplcon2 & 0x40 != 0))
+    }
+
+    fn sprite_visible(&self, bits: u16, pair: u8, dual: bool) -> bool {
+        let priority = if self.pf2_visible(bits, dual) {
+            self.bplcon2 >> 3
+        } else {
+            self.bplcon2
+        };
+        bits == 0 || u16::from(pair) < (priority & 7)
+    }
+
+    // FS-UAE 3.2.35 drawing.cpp gen_pfield_tables and genlinetoscr.cpp
+    // CMODE_DUALPF. Resolve transparency before applying the PF2 offset.
+    fn playfield_index(&self, bits: u16, aga: bool, dual: bool) -> u16 {
+        let xor = if aga { self.bplcon4 >> 8 } else { 0 };
+        if !dual {
+            return bits ^ xor;
+        }
+        let pack = |v: u16| (v & 1) | ((v >> 1) & 2) | ((v >> 2) & 4) | ((v >> 3) & 8);
+        let pf1 = pack(bits);
+        let pf2 = pack(bits >> 1);
+        let index = if self.pf2_visible(bits, dual) {
+            let offset = if aga {
+                [0, 2, 4, 8, 16, 32, 64, 128][usize::from((self.bplcon3 >> 10) & 7)]
+            } else {
+                8
+            };
+            offset + pf2
+        } else {
+            pf1
+        };
+        index ^ xor
+    }
+
+    // FS-UAE 3.2.35 custom.cpp decide_diw and finish_decisions.
+    // The last half clock reaches 455. An unmatched DIWSTOP leaves the
+    // comparator waiting for a stop when the next line starts.
+    pub(crate) fn horizontal_window(&mut self, aga: bool) -> (u16, u16) {
+        const LAST: u16 = crate::events::LINE_CLOCKS * 2 + 1;
+        let (start, stop, _, _) = self.display_window();
+        let left = if self.horizontal_open { 0 } else { start };
+        // HARD_DDF_LIMITS_DISABLED forces a stop at end of line in SHRES.
+        self.horizontal_open = left <= LAST && stop > LAST && self.resolution(aga) != 2;
+        if left > LAST {
+            (0, 0)
+        } else if self.horizontal_open {
+            // drawing.h max_diwlastword.
+            (left, 0x1d4)
+        } else {
+            (left, stop)
+        }
     }
 
     pub(crate) fn render_with_palette(
@@ -232,15 +355,21 @@ impl PlayfieldState {
         fetched: &BitplaneLine,
         line_buffer: &mut [u16],
         mut writes: &[PaletteWrite],
+        sprites: &[crate::sprites::SpritePixel],
+        aga: bool,
     ) {
-        let (hstart, hstop, _, _) = self.display_window();
-        let bg_color = self.background();
-        let mut bg = rgb888_to_rgb565(bg_color);
+        let (hstart, hstop) = self.horizontal_window(aga);
+        let bg_color = self.rgb(0);
 
+        // custom.cpp calcsprite, isbrdblank and issprbrd. A sprite can
+        // start at BPL1DAT, one lores position ahead of bitplane data.
+        let extended = aga && self.bplcon0 & 1 != 0;
+        let blank = extended && self.bplcon3 & 0x20 != 0;
+        let border_sprites = extended && !blank && self.bplcon3 & 2 != 0;
+        let data_start = fetched.first_load.unwrap_or(0) * 2;
         let num_planes = fetched.planes;
-        let hires = self.bplcon0 & 0x8000 != 0;
+        let mut shifter = shifter::Shifter::default();
         let ham = (self.bplcon0 & 0x0800) != 0;
-        let source_pixel_offset = self.horizontal_source_pixel_offset(hires, hstart);
 
         let mut hold_r = ((bg_color >> 16) & 0xFF) as u8;
         let mut hold_g = ((bg_color >> 8) & 0xFF) as u8;
@@ -255,37 +384,22 @@ impl PlayfieldState {
                 }
                 self.apply_palette_write(*write);
                 writes = rest;
-                bg = rgb888_to_rgb565(self.background());
             }
-            if num_planes == 0 || raster_hpos < hstart || raster_hpos >= hstop {
-                if let Some(dest) = line_buffer.get_mut(usize::from(px)) {
-                    *dest = bg;
-                }
-                continue;
-            }
-
-            // Fetch new words every 16 source pixels. Lores source pixels are
-            // doubled in the high-resolution output buffer.
-            let window_px = raster_hpos - hstart;
-            let source_px = if hires {
-                (window_px * 2) + (px & 1) + source_pixel_offset
+            let inside = num_planes != 0 && (hstart..hstop).contains(&raster_hpos);
+            let color_index = if inside && raster_hpos < fetched.output_end {
+                shifter.index(fetched, px)
             } else {
-                window_px + source_pixel_offset
+                0
             };
+            let dual = fetched.dual_at(raster_hpos / 2, self.bplcon0);
+            let sprite = sprites.get(usize::from(px)).filter(|s| {
+                s.index != 0
+                    && (border_sprites || (inside && raster_hpos >= data_start))
+                    && self.sprite_visible(color_index, s.pair, dual)
+            });
 
-            let source_word = usize::from(source_px / PIXELS_PER_WORD);
-            if source_word >= fetched.len {
-                if let Some(dest) = line_buffer.get_mut(usize::from(px)) {
-                    *dest = bg;
-                }
-                continue;
-            }
-            // Combine bits from each plane (bit 15 = leftmost pixel).
-            let bit_index = 15 - (source_px % PIXELS_PER_WORD);
-            let color_index =
-                Self::color_index_at_bit(&fetched.words[source_word][..num_planes], bit_index);
-
-            let rgb = if ham {
+            // Keep decoding HAM underneath sprites to preserve the hold color.
+            let held = if ham && inside {
                 if num_planes == 8 {
                     // HAM8 Mode
                     let control = (color_index >> 6) & 3;
@@ -307,17 +421,7 @@ impl PlayfieldState {
                     let data = color_index & 0x0F;
                     match control {
                         0 => {
-                            let c = if self.color_aga[data as usize] == 0
-                                && self.color[data as usize] != 0
-                            {
-                                let c12 = self.color[data as usize];
-                                let r = ((c12 >> 8) & 0xF) as u32;
-                                let g = ((c12 >> 4) & 0xF) as u32;
-                                let b = (c12 & 0xF) as u32;
-                                (r | (r << 4)) << 16 | (g | (g << 4)) << 8 | (b | (b << 4))
-                            } else {
-                                self.color_aga[data as usize]
-                            };
+                            let c = self.rgb(data as u8);
                             hold_r = ((c >> 16) & 0xFF) as u8;
                             hold_g = ((c >> 8) & 0xFF) as u8;
                             hold_b = (c & 0xFF) as u8;
@@ -327,25 +431,30 @@ impl PlayfieldState {
                         _ => hold_g = (data << 4 | data) as u8,
                     }
                 }
-                ((hold_r as u16 >> 3) << 11) | ((hold_g as u16 >> 2) << 5) | (hold_b as u16 >> 3)
+                Some(
+                    ((hold_r as u16 >> 3) << 11)
+                        | ((hold_g as u16 >> 2) << 5)
+                        | (hold_b as u16 >> 3),
+                )
             } else {
-                let color_val = if self.color_aga[color_index as usize] == 0
-                    && self.color[color_index as usize & 0x1F] != 0
-                {
-                    let c12 = self.color[color_index as usize & 0x1F];
-                    let r = ((c12 >> 8) & 0xF) as u32;
-                    let g = ((c12 >> 4) & 0xF) as u32;
-                    let b = (c12 & 0xF) as u32;
-                    (r | (r << 4)) << 16 | (g | (g << 4)) << 8 | (b | (b << 4))
-                } else {
-                    self.color_aga[color_index as usize]
-                };
-                hold_r = ((color_val >> 16) & 0xFF) as u8;
-                hold_g = ((color_val >> 8) & 0xFF) as u8;
-                hold_b = (color_val & 0xFF) as u8;
-                rgb888_to_rgb565(color_val)
+                None
             };
-
+            let (source, rgb) = match (sprite, held) {
+                (Some(s), _) => (u16::from(s.index), rgb888_to_rgb565(self.rgb(s.index))),
+                (_, Some(rgb)) => (DIRECT_COLOR, rgb),
+                _ if !inside && blank => (DIRECT_COLOR, 0),
+                _ => {
+                    let index = if inside {
+                        self.playfield_index(color_index, aga, dual)
+                    } else {
+                        0
+                    };
+                    (index, rgb888_to_rgb565(self.rgb(index as u8)))
+                }
+            };
+            if px >= WRAP_X {
+                self.right_edge[usize::from(px - WRAP_X)] = source;
+            }
             if let Some(dest) = line_buffer.get_mut(usize::from(px)) {
                 *dest = rgb;
             }
@@ -354,30 +463,6 @@ impl PlayfieldState {
         for write in writes {
             self.apply_palette_write(*write);
         }
-    }
-
-    const fn horizontal_source_pixel_offset(&self, hires: bool, hstart: u16) -> u16 {
-        if self.ddfstrt == 0 && self.ddfstop == 0 {
-            return 0;
-        }
-
-        let fetch_start = self.ddfstrt & 0x00FC;
-        let standard_phase = STANDARD_DIW_START_HPOS - STANDARD_DDF_START_HPOS;
-        let phase = hstart.saturating_sub(fetch_start);
-        let hidden_lores_pixels = phase.saturating_sub(standard_phase) / 2;
-        if hires {
-            (hidden_lores_pixels * 2) + PIXELS_PER_WORD
-        } else {
-            hidden_lores_pixels
-        }
-    }
-
-    fn color_index_at_bit(words: &[u16], bit_index: u16) -> u16 {
-        let mut index = 0;
-        for (plane, word) in words.iter().enumerate() {
-            index |= ((word >> bit_index) & 1) << plane;
-        }
-        index
     }
 
     fn data_fetch_words(&self, hires: bool) -> usize {
@@ -419,6 +504,16 @@ impl Default for PlayfieldState {
     fn default() -> Self {
         Self::new()
     }
+}
+
+// A black entry in another AGA bank must not alias an OCS colour.
+pub(crate) fn palette_rgb(aga: &[u32; 256], colors: &[u16; 32], index: u8) -> u32 {
+    let i = usize::from(index);
+    if aga[i] != 0 || i >= colors.len() {
+        return aga[i];
+    }
+    let c = u32::from(colors[i]);
+    ((c & 0xf00) << 8 | (c & 0xf0) << 4 | (c & 0xf)) * 17
 }
 
 /// Convert an Amiga 12-bit color (`$0RGB`, 4 bits per channel) to RGB565.
@@ -690,8 +785,9 @@ mod tests {
         pf.color[1] = 0x0FFF;
 
         let mut chip_ram = [0u8; 64];
-        chip_ram[0] = 0x03;
-        chip_ram[1] = 0xFF;
+        // BPL1DAT loads at (0x40 + 8) * 2 + 1 = 145. DIW opens at 149,
+        // exposing source bit 11 after four hidden lores pixels.
+        chip_ram[0] = 0x08;
         pf.bplpt[0] = 0;
 
         let mut line_buffer = [0u16; DISPLAY_WIDTH as usize];
@@ -703,6 +799,7 @@ mod tests {
         assert_eq!(line_buffer[start - 1], black);
         assert_eq!(line_buffer[start], white);
         assert_eq!(line_buffer[start + 1], white);
+        assert_eq!(line_buffer[start + 2], black);
     }
 
     #[test]

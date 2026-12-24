@@ -9,6 +9,7 @@ use super::{
 };
 use crate::events::EventType;
 use crate::memory::{CpuBus, RESET_FETCH_CLOCKS};
+use crate::sprites::{SpritePixel, SpriteRaster};
 use crate::{chipset::HPOS_MAX, custom, playfield, sprites::SpriteEngine};
 use m68k::{NoOpHleHandler, StepResult};
 
@@ -242,6 +243,11 @@ impl Emulator {
             self.memory.cia.get_mut().cia_b.tick_tod();
             self.split_bus().1.clock_disk(crate::events::LINE_CLOCKS);
         }
+        // The CPU and blitter share the committed RAM. Keep the old
+        // words for display fetches until the raster catches up.
+        if cycles_used <= CYCLES_PER_LINE {
+            self.blitter.finish_spill();
+        }
         while cycles_used < CYCLES_PER_LINE {
             self.process_gayle_ide_interrupts();
 
@@ -266,6 +272,11 @@ impl Emulator {
         }
         // The beam advances one line even if the last instruction spilled
         // into the next. Charge the spill before issuing another instruction.
+        // Only a new CPU step can have added writes. Index them once
+        // even when a priority blit holds the CPU across many lines.
+        if self.cpu_lead < CYCLES_PER_LINE {
+            self.blitter.index_spill();
+        }
         self.cpu_lead = cycles_used - CYCLES_PER_LINE;
         self.total_cycles += u64::from(CYCLES_PER_LINE);
     }
@@ -414,26 +425,37 @@ impl Emulator {
             if line.planes > 0 {
                 self.capture_line(vpos, framebuffer_line, line);
             }
-            let mut line_buffer = [0u16; DISPLAY_WIDTH];
-            self.playfield
-                .render_with_palette(line, &mut line_buffer, &self.copper_writes);
+            let mut sprites = [SpritePixel::default(); DISPLAY_WIDTH];
             if self.chipset.dmaen(custom::DMA_SPRITE) {
-                self.render_sprites(vpos, &mut line_buffer);
+                self.sprite_indices(vpos, &mut sprites);
             }
             let offset = usize::from(framebuffer_line) * DISPLAY_WIDTH;
-            self.framebuffer[offset..offset + DISPLAY_WIDTH].copy_from_slice(&line_buffer);
+            let (earlier, current) = self.framebuffer.split_at_mut(offset);
+            let mut writes = self.copper_writes.as_slice();
+            if let Some((_, previous)) = earlier.split_last_chunk_mut::<DISPLAY_WIDTH>() {
+                writes = self.playfield.finish_right_edge(previous, writes);
+            }
+            let (line_buffer, remaining) = current.split_at_mut(DISPLAY_WIDTH);
+            self.playfield.render_with_palette(
+                line,
+                line_buffer,
+                writes,
+                &sprites,
+                self.chipset.aga,
+            );
             if self.chipset.last_field_line() {
                 // A fixed-size buffer can outlive a long field. Pad the
                 // unused rows with the final border instead of stale pixels.
                 let end = usize::from(active_height) * DISPLAY_WIDTH;
-                for row in self.framebuffer[offset + DISPLAY_WIDTH..end]
+                for row in remaining[..end - offset - DISPLAY_WIDTH]
                     .as_chunks_mut::<DISPLAY_WIDTH>()
                     .0
                 {
-                    row.copy_from_slice(&line_buffer);
+                    row.copy_from_slice(line_buffer);
                 }
             }
         } else {
+            self.playfield.horizontal_window(self.chipset.aga);
             for write in &self.copper_writes {
                 self.playfield.apply_palette_write(*write);
             }
@@ -468,9 +490,10 @@ impl Emulator {
         self.last_video_scanline = Some(snapshot);
     }
 
-    fn render_sprites(&mut self, vpos: u16, line_buffer: &mut [u16]) {
+    fn sprite_indices(&mut self, vpos: u16, indices: &mut [SpritePixel]) {
         let chip_ram = self.memory.chip_ram();
         let timed = self.memory.timed_sprite_dma();
+        let raster = SpriteRaster::display(&self.playfield, self.chipset.aga);
         for i in 0..self.sprites.sprites.len() {
             let sprite = &self.sprites.sprites[i];
             let was_active = sprite.active;
@@ -488,15 +511,20 @@ impl Emulator {
             if !timed {
                 self.sprites.fetch_data(i, chip_ram, self.playfield.fmode);
             }
-            self.sprites.render_into_line(
-                line_buffer,
-                &self.playfield.color_aga,
-                &self.playfield.color,
+            self.sprites.visit_pixels(
                 i,
-                playfield::DISPLAY_LEFT_HPOS,
-                2,
-                self.playfield.bplcon4,
+                raster,
+                if self.chipset.aga {
+                    self.playfield.bplcon4
+                } else {
+                    0x11
+                },
                 self.playfield.fmode,
+                |x, pixel, attached| {
+                    if let Some(dest) = indices.get_mut(x) {
+                        dest.merge(pixel, attached);
+                    }
+                },
             );
             // Deactivate at vstop
             if !timed && was_active && vpos + 1 == SpriteEngine::vstop(&self.sprites.sprites[i]) {
@@ -568,10 +596,54 @@ impl Emulator {
 mod a1200;
 
 #[cfg(test)]
+mod palette;
+
+#[cfg(test)]
 mod interrupt_tests {
     use super::*;
     use crate::memory::MemoryConfig;
     use m68k::AddressBus;
+
+    // FS-UAE 3.2.35, A1200 PAL, custom.cpp dma_cycle. A CPU
+    // transfer can wait for BLITPRI through several display fetches.
+    #[test]
+    fn stalled_cpu_preserves_bitplane_data_at_the_fetch_slot() {
+        let mut e = Emulator::new(MemoryConfig::a1200());
+        e.chipset.vpos = 43;
+        e.chipset.dmacon =
+            custom::DMA_MASTER | custom::DMA_BITPLANE | custom::DMA_BLITTER | custom::DMA_BLITPRI;
+        e.playfield.diwstrt = 0x2c71;
+        e.playfield.diwstop = 0x2cd1;
+        e.playfield.ddfstrt = 0x38;
+        e.playfield.ddfstop = 0xa0;
+        e.playfield.bplcon0 = 0x1201;
+        e.playfield.fmode = 3;
+        e.playfield.bplpt[0] = 0x100;
+        e.memory.chip_ram_mut()[0x100..0x108].copy_from_slice(&[0, 1, 0, 2, 0, 3, 0, 4]);
+        e.blitter.bltcon0 = 0x01ff;
+        e.blitter.bltdpt = 0x102;
+        e.blitter.start_legacy_size_blit(0x41);
+        let mut previous = playfield::BitplaneLine::new();
+        // Word 1 changes before the first wide fetch (slot 63).
+        // Word 2 changes after it, while the CPU is still stalled.
+        let mut bus = e.split_bus().1;
+        let start = CYCLES_PER_LINE;
+        bus.advance_dma(&mut previous, start, start + 140, true);
+        bus.blitter.bltdpt = 0x104;
+        bus.blitter.start_legacy_size_blit(0x41);
+        bus.advance_dma(&mut previous, start + 140, start * 2, true);
+        assert_eq!(&e.memory.chip_ram()[0x102..0x106], &[0xff; 4]);
+        e.total_cycles = u64::from(start);
+        e.cpu_lead = start;
+        e.chipset.advance_scanline();
+        let mut captured = playfield::BitplaneLine::new();
+        e.run_cpu_budget(&mut |_, _| unreachable!(), &mut captured);
+        assert_eq!(
+            core::array::from_fn(|i| captured.words[i][0]),
+            [1, 0xffff, 3, 4]
+        );
+        assert_eq!(&e.memory.chip_ram()[0x102..0x106], &[0xff; 4]);
+    }
 
     // FS-UAE 3.2.35 DISK_handler, PAL DD. The first 31 cells
     // of this line leave one bit of $4489 for slot 7 of the next.
@@ -703,6 +775,9 @@ mod interrupt_tests {
         for _ in 0..2 {
             e.run_scanline();
             assert_eq!(e.chipset.intreq & custom::INT_BLIT, 0);
+            let state = e.suspend().into_state();
+            assert_ne!(state.blitter.spill_writes, []);
+            e = Emulator::restore(state).unwrap();
         }
         assert_eq!(e.chipset.vpos, 0);
         assert!(e.events.is_pending(EventType::Blitter));
@@ -711,6 +786,7 @@ mod interrupt_tests {
         }
         assert_ne!(e.chipset.intreq & custom::INT_BLIT, 0);
         assert!(!e.events.is_pending(EventType::Blitter));
+        assert_eq!(e.suspend().state().blitter.spill_writes, []);
     }
 
     // FS-UAE 3.2.35 DISK_hsync runs on every line, including an entire

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! OCS and AGA bitplane address generation and scanline data latches.
 
-use super::{MAX_PLANES, PlayfieldState};
+use super::{MAX_PLANES, PlayfieldState, shifter::Load};
 
 /// Bitplane fetch order. The same schedule drives arbitration and memory reads.
 /// FS-UAE 3.2.35 custom.cpp `one_fetch_cycle_0` and `create_cycle_diagram_table`.
@@ -14,13 +14,18 @@ pub struct BitplaneDma {
     period: u16,
     width: u16,
     enabled: bool,
+    aga: bool,
     transition: u16,
+    disable_at: Option<u16>,
     old_modulo: Option<(u16, u16)>,
 }
 
 impl BitplaneDma {
     pub(crate) fn plane(self, hpos: u16) -> Option<usize> {
-        if !(self.start..self.end).contains(&hpos) || (hpos >= self.transition) != self.enabled {
+        if self.disable_at.is_some_and(|stop| hpos >= stop)
+            || !(self.start..self.end).contains(&hpos)
+            || (hpos >= self.transition) != self.enabled
+        {
             return None;
         }
         let phase = usize::from((hpos - self.start) % self.period);
@@ -39,6 +44,19 @@ impl BitplaneDma {
 
     pub(crate) fn active(self) -> bool {
         self.planes != 0
+    }
+
+    // FS-UAE 3.2.35 bpldmainitdelay. On AGA the transfer that
+    // disables the planes reaches Agnus three slots after Denise.
+    // The eight-plane sequence takes one extra slot.
+    pub(crate) fn set_plane_enable(&mut self, h: u16, old: u16, new: u16) {
+        if self.aga && self.active() {
+            if PlayfieldState::plane_count(new) != 0 {
+                self.disable_at = None;
+            } else if PlayfieldState::plane_count(old) != 0 {
+                self.disable_at = Some(h + 3 + u16::from(self.planes == 8));
+            }
+        }
     }
 
     // The DDF comparators precede the corresponding fetch by four slots.
@@ -88,7 +106,12 @@ impl BitplaneDma {
         clocks: core::ops::Range<u32>,
     ) {
         if self.active() {
-            self.update_mode(pf, chips.aga);
+            if self
+                .disable_at
+                .is_none_or(|stop| clocks.start >= u32::from(stop) * 2)
+            {
+                self.update_mode(pf, chips.aga);
+            }
         } else if let Some(h) = pf.fetch_compare()
             && clocks.contains(&(u32::from(h) * 2))
         {
@@ -106,6 +129,10 @@ impl BitplaneDma {
 // Eight-bit DDF positions at two clocks per superhires word, plus the final unit.
 const MAX_WORDS: usize = 256 / 2 + 4;
 
+// One Denise mode per colour clock, including the visible right edge.
+const DISPLAY_SLOTS: usize =
+    (super::DISPLAY_LEFT_HPOS as usize * 2 + super::DISPLAY_WIDTH as usize).div_ceil(4);
+
 /// Transient scanline data. A machine can only be suspended between lines.
 pub struct BitplaneLine {
     pub(crate) dma: BitplaneDma,
@@ -115,8 +142,12 @@ pub struct BitplaneLine {
     pub(crate) pointers: [u32; MAX_PLANES],
     pub(crate) words: [[u16; MAX_PLANES]; MAX_WORDS],
     pub(crate) planes: usize,
+    pub(super) output_end: u16,
+    pub(super) first_load: Option<u16>,
+    pub(super) loads: [Option<Load>; MAX_WORDS],
     pub(super) len: usize,
     seen: u8,
+    dual: Option<[bool; DISPLAY_SLOTS]>,
 }
 
 impl BitplaneLine {
@@ -129,9 +160,32 @@ impl BitplaneLine {
             pointers: [0; MAX_PLANES],
             words: [[0; MAX_PLANES]; MAX_WORDS],
             planes: 0,
+            output_end: u16::MAX,
+            first_load: None,
+            loads: [None; MAX_WORDS],
             len: 0,
             seen: 0,
+            dual: None,
         }
+    }
+
+    // FS-UAE 3.2.35 BPLCON0_Denise and pfield_expand_dp_bplconx.
+    // The mixer changes before the fetch pipeline has drained. Most
+    // lines need only the final value, so expand the timeline on demand.
+    pub(crate) fn record_bplcon0(&mut self, h: u16, old: u16, new: u16) {
+        self.dma.set_plane_enable(h, old, new);
+        let before = old & 0x0400 != 0;
+        let after = new & 0x0400 != 0;
+        if before != after {
+            let modes = self.dual.get_or_insert([before; DISPLAY_SLOTS]);
+            modes[usize::from(h).min(DISPLAY_SLOTS)..].fill(after);
+        }
+    }
+
+    pub(super) fn dual_at(&self, h: u16, bplcon0: u16) -> bool {
+        self.dual
+            .as_ref()
+            .map_or(bplcon0 & 0x0400 != 0, |modes| modes[usize::from(h)])
     }
 
     pub(crate) fn fetch(
@@ -141,12 +195,28 @@ impl BitplaneLine {
         pf: &mut PlayfieldState,
         ram: &[u8],
         modulo: u16,
+        previous: impl Fn(u32) -> Option<u16>,
     ) {
         let period = self.dma.period;
         let width = self.dma.width;
         let word = ((hpos - self.dma.start) / period) * width;
         for i in word..word + width {
-            self.latch(pf, ram, plane, usize::from(i));
+            self.latch(pf, ram, plane, usize::from(i), &previous);
+        }
+        if plane == 0 {
+            self.first_load.get_or_insert(hpos + 1);
+            // beginning_of_plane_block updates Denise before applying
+            // scroll. The final DMA word still advances its pointer.
+            if self.dma.disable_at.is_some() {
+                self.output_end = (hpos + 1) * 2 + super::DIW_DDF_OFFSET;
+            }
+            let aga = self.dma.aga;
+            let scroll = if aga { pf.bplcon1 } else { pf.bplcon1 & 0xff };
+            let mut load = Load::block(hpos + 1, pf.resolution(aga), width, scroll);
+            for i in word..word + width {
+                self.loads[usize::from(i)] = Some(load);
+                load = load.next_word();
+            }
         }
         if hpos + period >= self.dma.end {
             // Each plane adds its own signed, word-aligned modulo on its last read.
@@ -159,7 +229,14 @@ impl BitplaneLine {
         }
     }
 
-    fn latch(&mut self, pf: &mut PlayfieldState, ram: &[u8], plane: usize, word: usize) {
+    fn latch(
+        &mut self,
+        pf: &mut PlayfieldState,
+        ram: &[u8],
+        plane: usize,
+        word: usize,
+        previous: impl FnOnce(u32) -> Option<u16>,
+    ) {
         if self.seen == 0 {
             self.pointers = pf.bplpt;
         }
@@ -167,7 +244,7 @@ impl BitplaneLine {
             self.pointers[plane] = pf.bplpt[plane];
             self.seen |= 1 << plane;
         }
-        pf.fetch_bitplane_word(plane, ram);
+        pf.fetch_word(plane, ram, previous);
         self.words[word][plane] = pf.bpldat[plane];
         self.len = self.len.max(word + 1);
         self.planes = self.planes.max(plane + 1);
@@ -175,9 +252,18 @@ impl BitplaneLine {
 
     // Standalone rendering and modes outside the OCS bus model.
     pub(crate) fn fetch_untimed(&mut self, pf: &mut PlayfieldState, ram: &[u8]) {
-        for word in 0..pf.data_fetch_words(pf.bplcon0 & 0x8000 != 0) {
+        let res = u16::from(pf.bplcon0 & 0x8000 != 0);
+        let mut load = if pf.ddfstrt == 0 && pf.ddfstop == 0 {
+            Load::at_window(pf.display_window().0, res)
+        } else {
+            let first = (pf.ddfstrt & 0xfc) + (8 >> res);
+            Load::block(first, res, 1, pf.bplcon1 & 0xff)
+        };
+        for word in 0..pf.data_fetch_words(res != 0) {
+            self.loads[word] = Some(load);
+            load = load.next_word();
             for plane in 0..pf.num_planes() {
-                self.latch(pf, ram, plane, word);
+                self.latch(pf, ram, plane, word, |_| None);
             }
         }
     }
@@ -204,15 +290,16 @@ impl PlayfieldState {
     }
 
     // FS-UAE 3.2.35 custom.cpp fetchstarts. SHRES takes precedence over HIRES.
+    pub(crate) fn resolution(&self, aga: bool) -> u16 {
+        if aga && self.bplcon0 & 0x40 != 0 {
+            2
+        } else {
+            self.bplcon0 >> 15
+        }
+    }
+
     fn fetch_period(&self, aga: bool) -> u16 {
-        self.fetch_width(aga)
-            * if aga && self.bplcon0 & 0x40 != 0 {
-                2
-            } else if self.bplcon0 & 0x8000 != 0 {
-                4
-            } else {
-                8
-            }
+        self.fetch_width(aga) * (8 >> self.resolution(aga))
     }
 
     pub(crate) fn timed_fetch_mode(&self, aga: bool) -> bool {
@@ -250,6 +337,7 @@ impl PlayfieldState {
             period: self.fetch_period(chips.aga),
             width: self.fetch_width(chips.aga),
             enabled: true,
+            aga: chips.aga,
             ..BitplaneDma::default()
         };
         dma.select_stop(start, self.ddfstop);
@@ -287,7 +375,7 @@ mod tests {
                     (56..last + 8).contains(&h) && (h - 56) % period < 8
                 );
                 if let Some(i) = plane {
-                    line.fetch(h, i, pf, machine.memory.chip_ram(), 4);
+                    line.fetch(h, i, pf, machine.memory.chip_ram(), 4, |_| None);
                 }
             }
             let words = if period == 32 { 20 } else { 16 };
@@ -314,7 +402,7 @@ mod tests {
             let plane = line.dma.plane(h);
             assert_eq!(plane.is_some(), (48..224).contains(&h) && h % 2 == 1);
             if let Some(i) = plane {
-                line.fetch(h, i, pf, machine.memory.chip_ram(), 4);
+                line.fetch(h, i, pf, machine.memory.chip_ram(), 4, |_| None);
             }
         }
         assert_eq!(pf.bplpt[0], 180);

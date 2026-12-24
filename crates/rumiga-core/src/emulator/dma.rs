@@ -55,12 +55,20 @@ impl CustomBus<'_> {
         self.chipset.cpu_level(pending, delayed, line_clock)
     }
 
+    #[cfg(test)]
     pub(crate) fn advance_blitter(&mut self, clocks: u32) -> u16 {
+        self.advance_blitter_at(0, clocks)
+    }
+
+    pub(crate) fn advance_blitter_at(&mut self, clock: u64, clocks: u32) -> u16 {
+        let spill =
+            (clock >= u64::from(crate::events::LINE_CLOCKS) * 2).then_some(self.line_start + clock);
         let requests = self.blitter.advance(
             self.memory.chip_ram_mut(),
             self.chipset.dmaen(custom::DMA_BLITTER),
             self.chipset.aga,
             clocks,
+            spill,
         );
         self.memory.custom_regs[usize::from(custom::DMACONR / 2)] =
             self.blitter.status(self.chipset.dmacon);
@@ -188,7 +196,10 @@ impl CustomBus<'_> {
                 display.set_enabled(slot, chips.dmaen(custom::DMA_BITPLANE));
                 copper.enabled = chips.dmaen(custom::DMA_COPPER);
             }
-            custom::BPLCON0 => pf.bplcon0 = value,
+            custom::BPLCON0 => {
+                display.set_plane_enable(slot + 1, pf.bplcon0, value);
+                pf.bplcon0 = value;
+            }
             custom::FMODE => pf.fmode = value,
             custom::DDFSTRT => pf.ddfstrt = value,
             custom::DDFSTOP => {
@@ -210,6 +221,25 @@ impl CustomBus<'_> {
             }
             _ => {}
         }
+    }
+
+    fn fetch_plane(&mut self, line: &mut BitplaneLine, h: u16, plane: usize, clock: u32) {
+        let modulo = if plane.is_multiple_of(2) {
+            custom::BPL1MOD
+        } else {
+            custom::BPL2MOD
+        };
+        line.fetch(
+            h,
+            plane,
+            self.playfield,
+            self.memory.chip_ram(),
+            self.memory.read_custom_reg(modulo),
+            |address| {
+                self.blitter
+                    .word_before_write(address, self.line_start + u64::from(clock))
+            },
+        );
     }
 
     // The leading clocks of a spilled instruction have already advanced
@@ -285,18 +315,7 @@ impl CustomBus<'_> {
                 }
                 if let Some(plane) = line.dma.plane(h) {
                     if first_half {
-                        let modulo = if plane.is_multiple_of(2) {
-                            custom::BPL1MOD
-                        } else {
-                            custom::BPL2MOD
-                        };
-                        line.fetch(
-                            h,
-                            plane,
-                            self.playfield,
-                            self.memory.chip_ram(),
-                            self.memory.read_custom_reg(modulo),
-                        );
+                        self.fetch_plane(line, h, plane, clock);
                     }
                 } else if copper && copper_due && crate::copper::CopperState::clock_slot(h) {
                     self.copper_slot(h, line);
@@ -305,7 +324,7 @@ impl CustomBus<'_> {
             if stalled {
                 requests |= self.blitter.advance_irq(elapsed);
             } else if advance_devices && self.blitter.active() {
-                requests |= self.advance_blitter(elapsed);
+                requests |= self.advance_blitter_at(u64::from(clock), elapsed);
             }
             if advance_devices {
                 self.floppy.advance_ipl(elapsed);
@@ -340,8 +359,8 @@ impl CustomBus<'_> {
             return;
         };
         // FS-UAE BPLxPTH/BPLxPTL: a pointer write immediately preceding
-        // a fetch from the same plane is lost on the OCS chip bus.
-        if (custom::BPL1PTH..=custom::BPL6PTL).contains(&offset)
+        // a fetch from the same plane is lost on the chip bus.
+        if custom::bitplane_pointers(self.chipset.aga).contains(&offset)
             && line.dma.plane(h + 1) == Some(usize::from((offset - custom::BPL1PTH) / 4))
         {
             return;
@@ -359,21 +378,17 @@ impl CustomBus<'_> {
                 self.copper.irq_delay = crate::cia::PAULA_DELAY;
             }
         }
+        if !self.memory.accepts_custom_write(offset) {
+            return;
+        }
         self.memory.custom_regs[usize::from(offset / 2)] = value;
         if offset == custom::BPLCON0 {
             self.chipset.external_sync(value, u64::from(h));
+            // BPLCON_DENISE_DELAY adds one slot for a Copper MOVE.
+            self.write_at_slot(line, h + 1, offset, value);
+            return;
         }
-        if (custom::COLOR00..=custom::COLOR31).contains(&offset) {
-            self.chipset.write_register(offset, value);
-            self.copper_writes.push(PaletteWrite {
-                hpos: h,
-                index: usize::from((offset - custom::COLOR00) / 2),
-                value,
-                bplcon3: self.playfield.bplcon3,
-            });
-        } else {
-            self.write_at_slot(line, h, offset, value);
-        }
+        self.write_at_slot(line, h, offset, value);
     }
 
     pub(crate) fn write_at_slot(
@@ -383,6 +398,22 @@ impl CustomBus<'_> {
         offset: u16,
         value: u16,
     ) {
+        if offset == custom::BPLCON0 {
+            line.record_bplcon0(h, self.playfield.bplcon0, value);
+        }
+        // FS-UAE 3.2.35 record_color_change2 records the bus position
+        // for both CPU and Copper. The latch changes now, but pixels
+        // before the strobe must still use the previous palette.
+        if (custom::COLOR00..=custom::COLOR31).contains(&offset) {
+            self.chipset.write_register(offset, value);
+            self.copper_writes.push(PaletteWrite {
+                hpos: h,
+                index: usize::from((offset - custom::COLOR00) / 2),
+                value,
+                bplcon3: self.playfield.bplcon3,
+            });
+            return;
+        }
         self.dispatch_register_write(offset, value);
         match offset {
             custom::DMACON => line
