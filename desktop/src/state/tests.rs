@@ -80,8 +80,8 @@ fn v1_populated_images_survive_restore_and_continued_execution() {
     // The field edge falls six base clocks into an E-clock. V1 keeps
     // the native CIA phase so the A1200 can also represent odd ticks.
     for (config, expected_phase, expected_crc) in [
-        (MemoryConfig::a500(), 6, 2_626_002_470_u32),
-        (MemoryConfig::a1200(), 12, 3_018_360_976_u32),
+        (MemoryConfig::a500(), 6, 514_200_600_u32),
+        (MemoryConfig::a1200(), 12, 2_077_267_963_u32),
     ] {
         let mut machine = Emulator::new(config);
         machine.enable_a2065(MacAddress::A2065_COMPATIBLE_DEFAULT);
@@ -94,6 +94,9 @@ fn v1_populated_images_survive_restore_and_continued_execution() {
         machine.insert_hdf(vec![3; 1024]);
         machine.insert_floppy(0, vec![7; 901_120]);
         machine.run_frame();
+        // With no ROM, the address error vector is odd. Upstream
+        // 5b9d1f0 halts on this double fault instead of stacking again.
+        assert!(machine.cpu.is_halted());
         // Even a halted guest sees the first VERTB latched in INTREQ.
         assert_ne!(machine.chipset.intreq & rumiga_core::custom::INT_VERTB, 0);
         machine.key_event(14, true);
@@ -301,6 +304,8 @@ fn translation_and_pipeline_state_survive_a_host_round_trip() {
         let cpu = &mut emu.cpu;
         cpu.atc_030.insert(1, 0x34, 12, 0x12000, false);
         cpu.atc.insert(7, true, 0x5000, false, false);
+        cpu.instruction_atc.insert(7, true, 0x9000, true, false);
+        cpu.instruction_atc.insert(23, true, 0xa000, false, false);
         cpu.mmu_read_override = Some((4, 17));
         cpu.mmu_write_suppress = Some(8);
         cpu.pending_fault_wdata = 42;
@@ -315,6 +320,11 @@ fn translation_and_pipeline_state_survive_a_host_round_trip() {
         let cpu = &restored.state().cpu;
         assert_eq!(cpu.atc_030, paused.state().cpu.atc_030);
         assert_eq!(cpu.atc.lookup(7, true, false), Some(0x5000));
+        assert_eq!(cpu.instruction_atc.lookup(7, true, false), Some(0x9000));
+        assert_eq!(cpu.instruction_atc.lookup(7, true, true), None);
+        assert_eq!(cpu.instruction_atc.lookup(23, true, false), Some(0xa000));
+        assert_eq!(cpu.atc.victim, 1);
+        assert_eq!(cpu.instruction_atc.victim, 2);
         assert_eq!(cpu.mmu_read_override, Some((4, 17)));
         assert_eq!(cpu.mmu_write_suppress, Some(8));
         assert_eq!(cpu.pending_fault_wdata, 42);

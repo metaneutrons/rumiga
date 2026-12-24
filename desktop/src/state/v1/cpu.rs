@@ -180,6 +180,46 @@ struct Translation {
     stamp: u64,
 }
 
+type Bank = [(u32, u32, u8); ATC_ENTRIES];
+
+fn pack_entry(entry: AtcEntry) -> (u32, u32, u8) {
+    (entry.page_frame, entry.phys_page, entry.access)
+}
+
+fn unpack_entry((page_frame, phys_page, access): (u32, u32, u8)) -> AtcEntry {
+    AtcEntry {
+        page_frame,
+        phys_page,
+        access,
+    }
+}
+
+// Keep the original data bank in place. A cold instruction bank with
+// both replacement counters at reset needs no extension to v1.
+#[derive(Serialize, Deserialize)]
+struct SplitAtc {
+    #[serde(with = "super::super::fixed")]
+    instructions: Bank,
+    data_victim: u8,
+    instruction_victim: u8,
+}
+
+impl SplitAtc {
+    fn capture(cpu: &CpuCore) -> Option<Self> {
+        let instructions = cpu.instruction_atc.entries.map(pack_entry);
+        let data_victim = cpu.atc.victim;
+        let instruction_victim = cpu.instruction_atc.victim;
+        if data_victim == 0 && instruction_victim == 0 && instructions == [(0, 0, 0); ATC_ENTRIES] {
+            return None;
+        }
+        Some(Self {
+            instructions,
+            data_victim,
+            instruction_victim,
+        })
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct CpuCoreV1 {
     #[serde(with = "CpuTypeV1")]
@@ -193,11 +233,13 @@ struct CpuCoreV1 {
     #[serde(with = "Pipeline")]
     pipeline_040: Pipeline040,
     #[serde(with = "super::super::fixed")]
-    atc: [(u32, u32, u8); ATC_ENTRIES],
+    atc: Bank,
     atc_030: [Translation; ATC_030_ENTRIES],
     mru: u8,
     clock: u64,
     shift: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    split_atc: Option<SplitAtc>,
 }
 
 // Rumiga has no 060 profile. Its distinct execution pipelines would
@@ -218,10 +260,8 @@ pub(super) fn serialize<S: serde::Serializer>(cpu: &CpuCore, out: S) -> Result<S
         write_held: cpu.timing_ext.write_held,
         overlap_tail: cpu.timing_ext.overlap_tail,
         pipeline_040: cpu.timing_ext.pipeline_040.clone(),
-        atc: cpu
-            .atc
-            .entries
-            .map(|e| (e.page_frame, e.phys_page, e.access)),
+        atc: cpu.atc.entries.map(pack_entry),
+        split_atc: SplitAtc::capture(cpu),
         atc_030: cpu.atc_030.entries.map(|e| Translation {
             valid: e.valid,
             fc: e.fc,
@@ -252,11 +292,12 @@ pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(input: D) -> Result<
     cpu.timing_ext.write_held = v.write_held;
     cpu.timing_ext.overlap_tail = v.overlap_tail;
     cpu.timing_ext.pipeline_040 = v.pipeline_040;
-    cpu.atc.entries = v.atc.map(|(page_frame, phys_page, access)| AtcEntry {
-        page_frame,
-        phys_page,
-        access,
-    });
+    cpu.atc.entries = v.atc.map(unpack_entry);
+    if let Some(bank) = v.split_atc {
+        cpu.instruction_atc.entries = bank.instructions.map(unpack_entry);
+        cpu.atc.victim = bank.data_victim;
+        cpu.instruction_atc.victim = bank.instruction_victim;
+    }
     cpu.atc_030.entries = v.atc_030.map(|e| Atc030Entry {
         valid: e.valid,
         fc: e.fc,
