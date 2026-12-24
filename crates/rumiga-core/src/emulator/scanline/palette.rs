@@ -4,13 +4,13 @@
 use super::*;
 use crate::memory::{CpuClock, MemoryConfig};
 
-fn write_words(memory: &mut [u8], words: impl IntoIterator<Item = u16>) {
+pub(super) fn write_words(memory: &mut [u8], words: impl IntoIterator<Item = u16>) {
     for (bytes, word) in memory.as_chunks_mut::<2>().0.iter_mut().zip(words) {
         bytes.copy_from_slice(&word.to_be_bytes());
     }
 }
 
-fn program(config: MemoryConfig, stores: &[(u16, u16)]) -> Emulator {
+pub(super) fn program(config: MemoryConfig, stores: &[(u16, u16)]) -> Emulator {
     let mut rom = alloc::vec![0; config.rom_size as usize];
     let pc = 0x0100_0000 - config.rom_size + 0x100;
     rom[4..8].copy_from_slice(&pc.to_be_bytes());

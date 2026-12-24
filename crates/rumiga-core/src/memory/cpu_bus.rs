@@ -276,6 +276,25 @@ impl<'a> CpuBus<'a> {
         true
     }
 
+    fn palette_read(&self, addr: u32) -> Option<u16> {
+        let pf = &*self.devices.playfield;
+        if !custom::palette_read_mode(self.devices.chipset.aga, pf.bplcon2) {
+            return None;
+        }
+        let offset = self.custom_offset(addr)?;
+        (custom::COLOR00..=custom::COLOR31)
+            .contains(&offset)
+            .then(|| {
+                self.devices
+                    .read_palette(usize::from((offset - custom::COLOR00) / 2))
+            })
+    }
+
+    fn load_word(&mut self, addr: u32) -> u16 {
+        self.palette_read(addr)
+            .unwrap_or_else(|| self.devices.memory.read_word(addr))
+    }
+
     fn sample_register(&mut self, addr: u32, write: bool, data_clock: u64) {
         let Some(offset) = self.custom_offset(addr) else {
             return;
@@ -404,6 +423,7 @@ impl<'a> CpuBus<'a> {
                 | custom::BPLCON1
                 | custom::BPLCON2
                 | custom::BPLCON3
+                | custom::BPLCON4
                 | custom::COLOR00..=custom::COLOR31 => {
                     let h =
                         u16::try_from(self.line_clock(strobe / 2) / 2).expect("one instruction");
@@ -523,6 +543,7 @@ impl<'a> CpuBus<'a> {
                     custom::DDFSTRT
                         | custom::DDFSTOP
                         | custom::BPLCON1
+                        | custom::BPLCON2
                         | custom::BPLCON3
                         | custom::COLOR00..=custom::COLOR31
                 )
@@ -548,9 +569,10 @@ impl<'a> CpuBus<'a> {
             self.devices.chipset.external_sync(value, h);
             // Timestamp the Denise change independently of the Agnus
             // register update at retirement.
-            self.line.record_bplcon0(
+            self.line.record_display(
                 u16::try_from(h).expect("one instruction"),
-                self.devices.playfield.bplcon0,
+                self.devices.playfield,
+                custom::BPLCON0,
                 value,
             );
         }
@@ -1005,6 +1027,9 @@ impl AddressBus for CpuBus<'_> {
             return u8::MAX;
         }
         self.transfer_020(addr, false, false);
+        if let Some(color) = self.palette_read(addr) {
+            return color.to_be_bytes()[(addr & 1) as usize];
+        }
         self.devices.memory.read_byte(addr)
     }
 
@@ -1021,7 +1046,7 @@ impl AddressBus for CpuBus<'_> {
             })
         );
         self.transfer_020(addr, false, addr & 3 == 3);
-        let value = self.devices.memory.read_word(addr);
+        let value = self.load_word(addr);
         if frame {
             self.rte_word(addr, value);
         }
@@ -1038,7 +1063,7 @@ impl AddressBus for CpuBus<'_> {
         let high = self.read_word(addr);
         let next = addr.wrapping_add(2);
         let low = if self.chip16_low_word(next, false) {
-            self.devices.memory.read_word(next)
+            self.load_word(next)
         } else {
             self.read_word(next)
         };

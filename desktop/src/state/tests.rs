@@ -603,3 +603,42 @@ fn v1_preserves_pending_palette_indices_with_either_window_latch() {
         );
     }
 }
+
+// An AGA sprite wraps into the visible tail. The next line's Copper
+// changes the sprite bank while this row is still being displayed.
+#[test]
+fn v1_restores_the_pending_sprite_source_before_a_bank_change() {
+    use rumiga_core::custom;
+    let mut machine = Emulator::new(MemoryConfig::a1200());
+    let mut rom = vec![0; 512 * 1024];
+    rom[4..8].copy_from_slice(&0x00f8_0100_u32.to_be_bytes());
+    rom[0x100..0x104].copy_from_slice(&[0x4e, 0x72, 0x27, 0]);
+    machine.load_rom(&rom);
+    machine.chipset.vpos = machine.video_standard().first_visible_line();
+    machine.memory.custom_regs[usize::from(custom::BPLCON0 / 2)] = 1;
+    machine.playfield.bplcon3 = 2;
+    machine.playfield.color_aga[17] = 0x00ff_0000;
+    machine.playfield.color_aga[33] = 0x0000_ff00;
+    let sprite = &mut machine.sprites.sprites[0];
+    sprite.active = true;
+    sprite.pos = 4;
+    sprite.pt = 0x100;
+    machine.memory.chip_ram_mut()[0x100..0x102].fill(0xff);
+    machine.dispatch_register_write(custom::DMACON, 0x8220);
+    machine.run_scanline();
+    assert_eq!(machine.framebuffer()[750], 0xf800);
+    let paused = machine.suspend();
+    let mut restored = decode_state(&encode_state(paused.state()).unwrap())
+        .unwrap()
+        .resume();
+    let mut original = paused.resume();
+    for m in [&mut original, &mut restored] {
+        m.memory.chip_ram_mut()[..8].copy_from_slice(&[1, 0x0c, 0, 0x21, 0xff, 0xff, 0xff, 0xfe]);
+        m.dispatch_register_write(custom::DMACON, 0x8080);
+        m.dispatch_register_write(custom::COPJMP1, 0);
+        m.run_scanline();
+        assert_eq!(m.framebuffer()[750], 0x07e0);
+    }
+    assert_eq!(original.framebuffer(), restored.framebuffer());
+    assert_eq!(original.state_digest(), restored.state_digest());
+}

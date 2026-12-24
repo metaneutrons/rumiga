@@ -418,8 +418,10 @@ impl CustomBus<'_> {
         offset: u16,
         value: u16,
     ) {
-        if offset == custom::BPLCON0 {
-            line.record_bplcon0(h, self.playfield.bplcon0, value);
+        if matches!(offset, custom::BPLCON0 | custom::BPLCON2)
+            || self.chipset.aga && matches!(offset, custom::BPLCON3 | custom::BPLCON4)
+        {
+            line.record_display(h, self.playfield, offset, value);
         }
         // FS-UAE 3.2.35 record_color_change2 records the bus position
         // for both CPU and Copper. The latch changes now, but pixels

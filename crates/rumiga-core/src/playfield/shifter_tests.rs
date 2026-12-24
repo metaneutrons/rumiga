@@ -113,7 +113,7 @@ fn aga_wide_fetch_uses_scroll_high_bits_and_pf2_bank() {
     pf.bplcon1 = 0x8000;
     pf.bplcon3 = 4 << 10;
     pf.fmode = 3;
-    pf.color_aga[17] = 0x00ff00;
+    pf.color_aga[17] = 0x0000_ff00;
     pf.bplpt[1] = 128;
     m.memory.chip_ram_mut()[128] = 0x80;
     m.memory.chip_ram_mut()[130] = 0x80;
@@ -137,9 +137,9 @@ fn eight_plane_dma_reads_both_aga_pointer_pairs() {
     let pf = &mut machine.playfield;
     pf.ddfstop = 0xb8;
     pf.fmode = 3;
-    pf.color_aga[64] = 0xff0000;
-    pf.color_aga[128] = 0x0000ff;
-    pf.color_aga[192] = 0x00ff00;
+    pf.color_aga[64] = 0x00ff_0000;
+    pf.color_aga[128] = 0x0000_00ff;
+    pf.color_aga[192] = 0x0000_ff00;
     let row = render(&mut machine, |_, _| {});
     assert_eq!(
         &row[74..80],
@@ -177,16 +177,16 @@ fn scroll_matches_the_beam_phase_after_the_fetch() {
 fn sprite_priority_uses_raw_planes_before_palette_mapping() {
     let mut pf = PlayfieldState::new();
     pf.bplcon2 = (2 << 3) | 1;
-    assert!(pf.sprite_visible(0, 3, false));
-    assert!(pf.sprite_visible(1, 1, false));
-    assert!(!pf.sprite_visible(1, 2, false));
+    assert!(pf.mixer().sprite_visible(0, 3, false));
+    assert!(pf.mixer().sprite_visible(1, 1, false));
+    assert!(!pf.mixer().sprite_visible(1, 2, false));
 
-    assert!(!pf.sprite_visible(1, 1, true));
-    assert!(pf.sprite_visible(2, 1, true));
-    assert!(!pf.sprite_visible(3, 1, true));
+    assert!(!pf.mixer().sprite_visible(1, 1, true));
+    assert!(pf.mixer().sprite_visible(2, 1, true));
+    assert!(!pf.mixer().sprite_visible(3, 1, true));
     pf.bplcon2 |= 0x40;
-    assert!(pf.sprite_visible(3, 1, true));
-    assert!(!pf.sprite_visible(1, 1, true));
+    assert!(pf.mixer().sprite_visible(3, 1, true));
+    assert!(!pf.mixer().sprite_visible(1, 1, true));
 }
 
 // FS-UAE 3.2.35 PAL custom.cpp decide_diw and finish_decisions.
@@ -221,4 +221,102 @@ fn superhires_resets_the_window_even_when_diw_stop_is_unreachable() {
     pf.diwstop = 0x2cd1;
     assert_eq!(pf.horizontal_window(true), (113, 465));
     assert_eq!(pf.horizontal_window(true), (113, 465));
+}
+
+// HRM chapter 3, Extra Half Brite. AGA fine positions and palette
+// banks below follow Lisa 391227-01 section 2.1. Wide fetch selection
+// follows WinUAE 07491870 custom.cpp fetch32_bpl.
+#[test]
+fn audit_halfbrite() {
+    let mut m = machine(MemoryConfig::a500(), 0x6200);
+    m.playfield.bplpt = [0, 64, 64, 64, 64, 0, 0, 0];
+    m.memory.chip_ram_mut()[..48].fill(0xff);
+    let row = render(&mut m, |_, _| {});
+    // OCS Denise, 12-bit white $fff -> $777 when BPL6 is set.
+    assert_eq!(row[200], amiga_to_rgb565(0x777));
+}
+
+#[test]
+fn audit_lores_hires_scroll() {
+    let x = |scroll| {
+        let mut m = machine(MemoryConfig::a1200(), 0x1200);
+        m.playfield.bplcon1 = scroll;
+        m.memory.chip_ram_mut()[0] = 0x80;
+        render(&mut m, |_, _| {})
+            .iter()
+            .position(|&p| p != 0)
+            .unwrap()
+    };
+    assert_eq!(x(1), x(0) + 2);
+    assert_eq!(x(0x200), x(0) + 1);
+}
+
+#[test]
+fn audit_fetch32() {
+    let fetch = |mode| {
+        let mut m = machine(MemoryConfig::a1200(), 0x1200);
+        m.playfield.fmode = mode;
+        m.memory.chip_ram_mut()[..4].copy_from_slice(&[0, 1, 0, 2]);
+        let pf = &mut m.playfield;
+        let mut line = BitplaneLine::new();
+        line.dma = pf.dma_slots(&m.chipset);
+        let h = (0..227).find(|&h| line.dma.plane(h) == Some(0)).unwrap();
+        line.fetch(h, 0, pf, m.memory.chip_ram(), 0, |_| None);
+        [line.words[0][0], line.words[1][0]]
+    };
+    assert_eq!(fetch(1), [1, 2]);
+    assert_eq!(fetch(2), [1, 1]);
+}
+
+#[test]
+fn audit_diw_hires_start() {
+    let x = |hi| {
+        let mut m = machine(MemoryConfig::a1200(), 0x1200);
+        m.playfield.write_window(crate::custom::DIWHIGH, hi);
+        m.memory.chip_ram_mut()[..48].fill(0xff);
+        render(&mut m, |_, _| {})
+            .iter()
+            .position(|&p| p != 0)
+            .unwrap()
+    };
+    assert_eq!(x(0x2100), 74);
+    assert_eq!(x(0x2110), 75);
+}
+
+#[test]
+fn audit_static_mixer() {
+    let mut pf = PlayfieldState::new();
+    for priority in 0..=4 {
+        pf.bplcon2 = priority << 3;
+        for pair in 0..=3 {
+            assert_eq!(
+                pf.mixer().sprite_visible(1, pair, false),
+                u16::from(pair) < priority
+            );
+            assert!(pf.mixer().sprite_visible(0, pair, false));
+        }
+    }
+    pf.bplcon2 = 0x40;
+    pf.bplcon3 = 4 << 10;
+    pf.bplcon4 = 0x0811;
+    pf.color_aga[(16 + 1) ^ 8] = 0x00ff_0000;
+    pf.color_aga[1 ^ 8] = 0x0000_ff00;
+    let rgb = |bits| pf.source_rgb(pf.mixer().playfield_source(bits, true, true), pf.bplcon4);
+    assert_eq!(rgb(3), Some(0xf800));
+    assert_eq!(rgb(1), Some(0x07e0));
+}
+
+#[test]
+fn audit_high_low_color() {
+    let mut pf = PlayfieldState::new();
+    for (bplcon3, value, rgb) in [(0xe000, 0x123, 0x112233), (0xe200, 0x456, 0x142536)] {
+        pf.apply_palette_write(PaletteWrite {
+            hpos: 0,
+            index: 31,
+            value,
+            bplcon3,
+        });
+        assert_eq!(pf.color_aga[255], rgb);
+        assert_eq!(pf.color_aga[31], 0);
+    }
 }

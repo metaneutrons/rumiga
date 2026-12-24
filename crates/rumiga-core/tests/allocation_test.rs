@@ -59,16 +59,19 @@ const PROGRAM_BASE: u32 = 0x0000_1000;
 
 /// Exercise both the timed palette and the register log drained at retirement.
 ///
-/// COLOR00 leaves the log at the data strobe. BPLCON2 stays in it until
-/// retirement, exercising the buffer that once allocated 978,521 times
+/// COLOR00 and BPLCON2 leave the log at the data strobe. Toggle PF2PRI
+/// to exercise the mixer timeline. BPLCON0 stays in the retirement log
+/// for Agnus, exercising the buffer that once allocated 978,521 times
 /// during a one-minute boot.
-const GUEST_PROGRAM: [u16; 9] = [
+const GUEST_PROGRAM: [u16; 17] = [
     0x33FC, // move.w #imm,(xxx).L
     0x0FFF, // immediate
     0x00DF, // address high
     0xF180, // address low: COLOR00
+    0x33FC, 0x0040, 0x00DF, 0xF104, // move.w #$40,BPLCON2
     0x33FC, 0x0000, 0x00DF, 0xF104, // move.w #0,BPLCON2
-    0x60EE, // bra.s back to PROGRAM_BASE
+    0x33FC, 0x0000, 0x00DF, 0xF100, // move.w #0,BPLCON0
+    0x60DE, // bra.s back to PROGRAM_BASE
 ];
 
 /// Build a machine with copper DMA running against a small copper list.

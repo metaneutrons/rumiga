@@ -17,16 +17,18 @@ impl Load {
     // compute_toscr_delay and do_delays. After BPL1DAT, wait until the
     // horizontal counter matches each parity's scroll within the block.
     pub(super) fn block(h: u16, res: u16, width: u16, scroll: u16) -> Self {
-        let mask = width * PIXELS_PER_WORD - 1;
-        let clock = (2 * h) << res;
+        // Lisa 2.1, BPLCON1. Even a lores playfield can start on
+        // a hires half-pixel. Compare in 35 ns units before sampling.
         let pixel_shift = 2 - res;
+        let mask = ((width * PIXELS_PER_WORD) << pixel_shift) - 1;
+        let clock = h * 8;
         let start = [scroll, scroll >> 4].map(|bits| {
             let coarse = (bits & 15) | ((bits >> 6) & 0x30);
-            let fine = ((bits >> 8) & 3) >> pixel_shift;
-            let delay = (coarse << res) | fine;
+            let fine = (bits >> 8) & 3;
+            let delay = (coarse << 2) | fine;
             let wait = delay.wrapping_sub(clock) & mask;
             // drawing.cpp pfield_init_linetoscr adds DIW_DDF_OFFSET (one lores pixel).
-            ((clock + wait) << pixel_shift) + DIW_DDF_OFFSET * 4
+            clock + wait + DIW_DDF_OFFSET * 4
         });
         Self { start, pixel_shift }
     }

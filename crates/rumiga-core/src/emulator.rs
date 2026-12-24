@@ -858,6 +858,10 @@ fn update_pot_pins(pins: &mut u16, potgo: u16, mouse_right: bool) {
 }
 
 impl CustomBus<'_> {
+    pub(crate) fn read_palette(&self, reg: usize) -> u16 {
+        self.playfield.read_palette(reg, self.copper_writes)
+    }
+
     pub(crate) fn update_disk_status(&mut self) {
         let mut st: u8 = 0x3C; // default: all status bits high (active-low deasserted)
         // DISK_status_ciaa combines the active-low lines of all selected
@@ -914,8 +918,8 @@ impl CustomBus<'_> {
                 self.memory.custom_regs[usize::from(offset / 2)] = value;
                 self.playfield.bplcon2 = value;
             }
-            custom::BPLCON3 => self.playfield.bplcon3 = value,
-            custom::BPLCON4 => self.playfield.bplcon4 = value,
+            custom::BPLCON3 if self.chipset.aga => self.playfield.bplcon3 = value,
+            custom::BPLCON4 if self.chipset.aga => self.playfield.bplcon4 = value,
             custom::FMODE => self.playfield.fmode = value,
             custom::DIWSTRT | custom::DIWSTOP | custom::DIWHIGH => {
                 self.playfield.write_window(offset, value);
@@ -1231,6 +1235,17 @@ impl Emulator {
         digest.write_u16(self.chipset.hpos);
         digest.write_u16(self.chipset.video_standard().digest_tag());
         digest.write_u64(self.frames_run);
+        // Keep the historical digest for the reset latch values. Once either
+        // video latch is active, include the complete pending edge so states
+        // with equal rendered pixels but different future palette behavior
+        // remain distinguishable.
+        if self.playfield.horizontal_open
+            || self.playfield.right_edge.iter().any(|&source| source != 0)
+        {
+            digest.write_u16(1);
+            digest.write_u16(u16::from(self.playfield.horizontal_open));
+            digest.write_u16_slice(&self.playfield.right_edge);
+        }
         // Pending input is machine state. Without it two runs that differ only in a
         // queued keystroke would be reported as identical, which would make the
         // replay determinism claim vacuous.
@@ -2063,6 +2078,25 @@ mod tests {
 
         // Before M1-009 these two would have digested identically.
         assert_ne!(baseline.state_digest(), mutated.state_digest());
+    }
+
+    #[test]
+    fn the_state_digest_covers_pending_right_edge_palette_indices() {
+        let mut baseline = Emulator::new(MemoryConfig::a500());
+        let mut pending = Emulator::new(MemoryConfig::a500());
+        baseline.playfield.right_edge[12] = 1;
+        pending.playfield.right_edge[12] = 2;
+
+        assert_ne!(baseline.state_digest(), pending.state_digest());
+    }
+
+    #[test]
+    fn the_state_digest_covers_an_open_horizontal_window() {
+        let baseline = Emulator::new(MemoryConfig::a500());
+        let mut open = Emulator::new(MemoryConfig::a500());
+        open.playfield.horizontal_open = true;
+
+        assert_ne!(baseline.state_digest(), open.state_digest());
     }
 
     #[test]

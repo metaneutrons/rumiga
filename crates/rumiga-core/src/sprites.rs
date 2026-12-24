@@ -25,9 +25,18 @@ pub const SPRITE_WIDTH: u32 = 16;
 pub(crate) struct SpritePixel {
     pub pair: u8,
     pub index: u8,
+    pub odd_bank: bool,
 }
 
 impl SpritePixel {
+    pub(crate) const fn bank(odd: bool, bplcon4: u16) -> u16 {
+        if odd {
+            (bplcon4 & 15) << 4
+        } else {
+            bplcon4 & 0xf0
+        }
+    }
+
     // FS-UAE 3.2.35 drawing.cpp render_sprites. Channels arrive in
     // ascending channel order (sprite zero wins). A transparent channel
     // emits no pixel. Attached partners contribute two bits each.
@@ -51,10 +60,10 @@ pub(crate) struct SpriteRaster {
 
 impl SpriteRaster {
     // FS-UAE 3.2.35 custom.cpp expand_sprres and SPRxCTLPOS.
-    pub fn display(pf: &crate::playfield::PlayfieldState, aga: bool) -> Self {
+    pub fn display(bplcon0: u16, bplcon3: u16, aga: bool) -> Self {
         let resolution = if aga {
-            match (pf.bplcon3 >> 6) & 3 {
-                0 => u16::from(pf.resolution(aga) == 2),
+            match (bplcon3 >> 6) & 3 {
+                0 => u16::from(bplcon0 & 0x40 != 0),
                 n => n - 1,
             }
         } else {
@@ -446,9 +455,10 @@ impl SpriteEngine {
             resolution: 0,
             aga: false,
         };
-        self.visit_pixels(sprite_idx, raster, bplcon4, fmode, |x, pixel, _| {
+        self.visit_pixels(sprite_idx, raster, fmode, |x, pixel, _| {
             if let Some(dest) = line_buffer.get_mut(x) {
-                let rgb = crate::playfield::palette_rgb(color_aga, colors, pixel.index);
+                let bank = SpritePixel::bank(pixel.odd_bank, bplcon4) as u8;
+                let rgb = crate::playfield::palette_rgb(color_aga, colors, bank | pixel.index);
                 *dest = rgb888_to_rgb565(rgb);
             }
         });
@@ -460,7 +470,6 @@ impl SpriteEngine {
         &self,
         sprite_idx: usize,
         raster: SpriteRaster,
-        bplcon4: u16,
         fmode: u16,
         mut pixel: impl FnMut(usize, SpritePixel, bool),
     ) {
@@ -476,12 +485,7 @@ impl SpriteEngine {
         let odd = !sprite_idx.is_multiple_of(2);
         let attached = self.sprites[sprite_idx | 1].ctl & 0x80 != 0;
         let pair = (sprite_idx / 2) as u8;
-        let bank = if odd || attached {
-            bplcon4 & 15
-        } else {
-            (bplcon4 >> 4) & 15
-        };
-        let base = (bank as u8) * 16 + if attached { 0 } else { pair * 4 };
+        let base = if attached { 0 } else { pair * 4 };
 
         let width = 16 * Self::words_per_slot(fmode);
         // FS-UAE 3.2.35 record_sprite_1 masks bit 1 when reducing
@@ -503,6 +507,7 @@ impl SpriteEngine {
             }
             let value = SpritePixel {
                 pair,
+                odd_bank: odd || attached,
                 index: base + ((idx as u8) << if attached && odd { 2 } else { 0 }),
             };
             for x in start..start + repeat {

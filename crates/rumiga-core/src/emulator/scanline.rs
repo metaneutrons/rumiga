@@ -427,13 +427,13 @@ impl Emulator {
             }
             let mut sprites = [SpritePixel::default(); DISPLAY_WIDTH];
             if self.chipset.dmaen(custom::DMA_SPRITE) {
-                self.sprite_indices(vpos, &mut sprites);
+                self.sprite_indices(vpos, line, &mut sprites);
             }
             let offset = usize::from(framebuffer_line) * DISPLAY_WIDTH;
             let (earlier, current) = self.framebuffer.split_at_mut(offset);
             let mut writes = self.copper_writes.as_slice();
             if let Some((_, previous)) = earlier.split_last_chunk_mut::<DISPLAY_WIDTH>() {
-                writes = self.playfield.finish_right_edge(previous, writes);
+                writes = self.playfield.finish_right_edge(previous, writes, line);
             }
             let (line_buffer, remaining) = current.split_at_mut(DISPLAY_WIDTH);
             self.playfield.render_with_palette(
@@ -490,10 +490,15 @@ impl Emulator {
         self.last_video_scanline = Some(snapshot);
     }
 
-    fn sprite_indices(&mut self, vpos: u16, indices: &mut [SpritePixel]) {
+    fn sprite_indices(
+        &mut self,
+        vpos: u16,
+        line: &playfield::BitplaneLine,
+        indices: &mut [SpritePixel],
+    ) {
         let chip_ram = self.memory.chip_ram();
         let timed = self.memory.timed_sprite_dma();
-        let raster = SpriteRaster::display(&self.playfield, self.chipset.aga);
+        let initial = self.playfield.mixer();
         for i in 0..self.sprites.sprites.len() {
             let sprite = &self.sprites.sprites[i];
             let was_active = sprite.active;
@@ -511,21 +516,22 @@ impl Emulator {
             if !timed {
                 self.sprites.fetch_data(i, chip_ram, self.playfield.fmode);
             }
-            self.sprites.visit_pixels(
-                i,
-                raster,
-                if self.chipset.aga {
-                    self.playfield.bplcon4
-                } else {
-                    0x11
-                },
-                self.playfield.fmode,
-                |x, pixel, attached| {
+            // Sample sprite resolution at the horizontal start. Resolve
+            // bank and priority later, at each output pixel.
+            let start = SpriteEngine::hstart(&self.sprites.sprites[i]);
+            let h = if start < playfield::DISPLAY_LEFT_HPOS {
+                start + crate::events::LINE_CLOCKS * 2
+            } else {
+                start
+            };
+            let mode = line.mixer_at(h, initial);
+            let raster = SpriteRaster::display(mode.bplcon0, mode.bplcon3, self.chipset.aga);
+            self.sprites
+                .visit_pixels(i, raster, self.playfield.fmode, |x, pixel, attached| {
                     if let Some(dest) = indices.get_mut(x) {
                         dest.merge(pixel, attached);
                     }
-                },
-            );
+                });
             // Deactivate at vstop
             if !timed && was_active && vpos + 1 == SpriteEngine::vstop(&self.sprites.sprites[i]) {
                 self.sprites.sprites[i].active = false;
@@ -597,6 +603,9 @@ mod a1200;
 
 #[cfg(test)]
 mod palette;
+
+#[cfg(test)]
+mod raster_tests;
 
 #[cfg(test)]
 mod interrupt_tests {
