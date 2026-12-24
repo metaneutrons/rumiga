@@ -11,6 +11,8 @@
 #[cfg(test)]
 use alloc::vec::Vec;
 
+use crate::blitter::ChipRamRead;
+
 /// Execution state of the Copper coprocessor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CopperExecState {
@@ -166,6 +168,16 @@ impl CopperState {
     /// access chip RAM). Returns a [`CopperAction`] when the Copper wants to
     /// write a custom register.
     pub fn cycle(&mut self, chip_ram: &[u8], vpos: u16, hpos: u16) -> Option<CopperAction> {
+        let mut read = |address| Self::read_word(chip_ram, address);
+        self.cycle_with(vpos, hpos, &mut read)
+    }
+
+    fn cycle_with(
+        &mut self,
+        vpos: u16,
+        hpos: u16,
+        read_word: &mut impl FnMut(u32) -> u16,
+    ) -> Option<CopperAction> {
         if !self.enabled {
             return None;
         }
@@ -194,13 +206,13 @@ impl CopperState {
                 None
             }
             CopperExecState::FetchFirst => {
-                self.ir1 = self.read_word(chip_ram);
+                self.ir1 = read_word(self.pc);
                 self.pc = self.pc.wrapping_add(2);
                 self.state = CopperExecState::FetchSecond;
                 None
             }
             CopperExecState::FetchSecond => {
-                self.ir2 = self.read_word(chip_ram);
+                self.ir2 = read_word(self.pc);
                 self.pc = self.pc.wrapping_add(2);
                 self.state = CopperExecState::Execute;
                 None
@@ -213,6 +225,7 @@ impl CopperState {
         }
     }
 
+    #[cfg(test)]
     /// FS-UAE custom.cpp: a MOVE takes effect on its second fetch.
     /// WAIT and SKIP use a separate comparison slot.
     pub(crate) fn dma_slot(
@@ -221,6 +234,30 @@ impl CopperState {
         vpos: u16,
         hpos: u16,
         busy: bool,
+    ) -> Option<CopperAction> {
+        let mut read = |address| Self::read_word(ram, address);
+        self.dma_slot_with(vpos, hpos, busy, &mut read)
+    }
+
+    /// Execute a Copper DMA slot against the chip RAM word visible at `clock`.
+    pub(crate) fn dma_slot_at(
+        &mut self,
+        ram: &ChipRamRead<'_>,
+        vpos: u16,
+        hpos: u16,
+        busy: bool,
+        clock: u64,
+    ) -> Option<CopperAction> {
+        let mut read = |address| ram.read_word(address, clock);
+        self.dma_slot_with(vpos, hpos, busy, &mut read)
+    }
+
+    fn dma_slot_with(
+        &mut self,
+        vpos: u16,
+        hpos: u16,
+        busy: bool,
+        read_word: &mut impl FnMut(u32) -> u16,
     ) -> Option<CopperAction> {
         // FS-UAE copper_cant_read2 / update_copper: on a 227-slot line
         // slot 224 is claimed without a fetch. The Copper retries at 225.
@@ -233,7 +270,7 @@ impl CopperState {
             return self.execute(vpos, hpos + 2, busy);
         }
         let second = self.state == CopperExecState::FetchSecond;
-        self.cycle(ram, vpos, hpos);
+        self.cycle_with(vpos, hpos, read_word);
         if !second || self.state != CopperExecState::Execute {
             return None;
         }
@@ -271,14 +308,14 @@ impl CopperState {
             )
     }
 
-    /// Read a big-endian word from chip RAM at the current PC.
+    /// Read a big-endian word from chip RAM at `address`.
     /// The copper can only access chip RAM; addresses wrap within chip RAM size.
-    const fn read_word(&self, chip_ram: &[u8]) -> u16 {
+    const fn read_word(chip_ram: &[u8], address: u32) -> u16 {
         if chip_ram.is_empty() {
             return 0;
         }
 
-        let addr = (self.pc as usize) % chip_ram.len();
+        let addr = (address as usize) % chip_ram.len();
         if addr + 1 < chip_ram.len() {
             u16::from_be_bytes([chip_ram[addr], chip_ram[addr + 1]])
         } else {
@@ -338,6 +375,10 @@ impl CopperState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        blitter::{BlitterState, ChipRamRead},
+        custom,
+    };
 
     /// Build chip RAM with a copper list at address 0.
     fn make_chip_ram(instructions: &[(u16, u16)]) -> Vec<u8> {
@@ -532,5 +573,34 @@ mod tests {
 
         assert_eq!(copper.pc, 0x0000_1000);
         assert_eq!(copper.state, CopperExecState::FetchFirst);
+    }
+
+    #[test]
+    fn projected_copper_reads_the_word_before_a_spilled_blitter_write() {
+        let mut ram = alloc::vec![0; 0x200];
+        ram[0x20..0x24].copy_from_slice(&[0x01, 0x80, 0x0a, 0xbc]);
+        ram[0x100..0x102].copy_from_slice(&[0xff, 0xff]);
+
+        let mut blitter = BlitterState::new();
+        blitter.bltcon0 = 0x09f0;
+        blitter.bltapt = 0x100;
+        blitter.bltdpt = 0x20;
+        blitter.start_legacy_size_blit(0x41);
+        blitter.advance(&mut ram, true, false, 10, Some(500));
+        assert_eq!(&ram[0x20..0x22], &[0xff, 0xff]);
+
+        let reads = ChipRamRead::projected(&ram, &blitter);
+        let mut copper = CopperState::new();
+        copper.enabled = true;
+        copper.state = CopperExecState::FetchFirst;
+        copper.pc = 0x20;
+        assert_eq!(copper.dma_slot_at(&reads, 44, 0, false, 454), None);
+        assert_eq!(
+            copper.dma_slot_at(&reads, 44, 2, false, 458),
+            Some(CopperAction::WriteRegister {
+                offset: custom::COLOR00,
+                value: 0x0abc,
+            })
+        );
     }
 }

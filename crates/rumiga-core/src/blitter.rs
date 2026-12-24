@@ -243,6 +243,16 @@ impl BlitterState {
         (a == address).then_some(old)
     }
 
+    // Projected slots run before index_spill. Writes are appended in bus-time
+    // order, so find the first later write to this address in that log.
+    fn projected_word_before_write(&self, address: u32, clock: u64) -> Option<u16> {
+        let i = self.spill_writes.partition_point(|&(_, t, _)| t < clock);
+        self.spill_writes[i..]
+            .iter()
+            .find(|&&(a, _, _)| a == address)
+            .map(|&(_, _, old)| old)
+    }
+
     fn write_destination(&mut self, ram: &mut [u8], addr: u32, value: u16, spill: Option<u64>) {
         let index = addr as usize % ram.len();
         if let Some(word) = ram[index..].first_chunk_mut::<2>() {
@@ -709,6 +719,61 @@ impl BlitterState {
     }
 }
 
+/// Time-aware read access to chip RAM while the raster catches up with a
+/// blitter that already changed the shared byte slice.
+pub(crate) struct ChipRamRead<'a> {
+    ram: &'a [u8],
+    blitter: &'a BlitterState,
+    projected: bool,
+}
+
+impl<'a> ChipRamRead<'a> {
+    pub(crate) const fn new(ram: &'a [u8], blitter: &'a BlitterState) -> Self {
+        Self {
+            ram,
+            blitter,
+            projected: false,
+        }
+    }
+
+    /// Read view used while the bus arbiter predicts slots before sorting writes.
+    pub(crate) const fn projected(ram: &'a [u8], blitter: &'a BlitterState) -> Self {
+        Self {
+            ram,
+            blitter,
+            projected: true,
+        }
+    }
+
+    /// Return the historical word only when a later blitter write replaced it.
+    pub(crate) fn word_before_write(&self, address: u32, clock: u64) -> Option<u16> {
+        if self.blitter.spill_writes.is_empty() {
+            return None;
+        }
+        if self.projected {
+            self.blitter.projected_word_before_write(address, clock)
+        } else {
+            self.blitter.word_before_write(address, clock)
+        }
+    }
+
+    /// Read the word the DMA device observed at this bus time.
+    pub(crate) fn read_word(&self, address: u32, clock: u64) -> u16 {
+        if self.ram.is_empty() {
+            return 0;
+        }
+        let offset = address as usize % self.ram.len();
+        let Some(word) = self.ram[offset..].first_chunk::<2>() else {
+            return 0;
+        };
+        let physical = u32::try_from(offset).expect("wrapped address fits the DMA pointer");
+        if let Some(previous) = self.word_before_write(physical, clock) {
+            return previous;
+        }
+        u16::from_be_bytes(*word)
+    }
+}
+
 /// Process edges from least significant bit to most significant bit.
 /// Inclusive fill keeps both boundary pixels, even as the carry turns off.
 fn fill_word(source: u16, inclusive: bool, carry: &mut bool) -> u16 {
@@ -825,7 +890,18 @@ mod tests {
         blit.write_destination(&mut ram, 6, 1, Some(500));
         blit.write_destination(&mut ram, 2, 2, Some(600));
         blit.write_destination(&mut ram, 14, 3, Some(1000));
+        // Projection sees writes in time order (6, 2, 6), catch-up in
+        // address order (2, 6, 6). Both must see the same bus values.
+        let check = |view: ChipRamRead<'_>| {
+            assert_eq!(view.read_word(2, 480), 0);
+            assert_eq!(view.read_word(2, 610), 2);
+            assert_eq!(view.read_word(14, 480), 0);
+            assert_eq!(view.read_word(14, 700), 1);
+            assert_eq!(view.read_word(14, 1010), 3);
+        };
+        check(ChipRamRead::projected(&ram, &blit));
         blit.index_spill();
+        check(ChipRamRead::new(&ram, &blit));
         assert_eq!(blit.word_before_write(6, 480), Some(0));
         assert_eq!(blit.word_before_write(6, 700), Some(1));
         assert_eq!(blit.word_before_write(6, 1010), None);

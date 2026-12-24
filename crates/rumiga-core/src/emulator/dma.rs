@@ -3,6 +3,7 @@
 
 use super::CustomBus;
 use crate::{
+    blitter::ChipRamRead,
     chipset::HPOS_MAX,
     copper::{CopperAction, CopperExecState},
     custom,
@@ -18,6 +19,8 @@ pub struct SpillRaster {
     pf: super::PlayfieldState,
     copper: super::CopperState,
     sprites: SpriteEngine,
+    /// Base-clock offset from the line at which the CPU instruction began.
+    clock: u64,
 }
 
 struct SlotPrediction {
@@ -118,6 +121,7 @@ impl CustomBus<'_> {
             pf: self.playfield.clone(),
             copper: self.copper.clone(),
             sprites: self.sprites.clone(),
+            clock: 0,
         }
     }
 
@@ -127,6 +131,8 @@ impl CustomBus<'_> {
     }
 
     fn project_line(&self, raster: &mut SpillRaster, h: u16) -> SlotPrediction {
+        raster.clock += u64::from(crate::events::LINE_CLOCKS) * 2;
+        let reads = ChipRamRead::projected(self.memory.chip_ram(), self.blitter);
         // The real scanline runner latches DIW before advancing VPOS.
         raster.pf.diw_active = raster.pf.vertical_window(&raster.chips);
         let restart = raster.chips.advance_scanline();
@@ -142,9 +148,13 @@ impl CustomBus<'_> {
             // Carry sprite control pairs forward only when retaining a
             // complete line. A new VSTOP can reserve slots many lines later.
             if h == crate::events::LINE_CLOCKS && self.memory.timed_sprite_dma() {
-                raster
-                    .sprites
-                    .clock_slot(&raster.chips, &raster.pf, slot, self.memory.chip_ram());
+                raster.sprites.clock_slot_at(
+                    &raster.chips,
+                    &raster.pf,
+                    slot,
+                    &reads,
+                    self.line_start + raster.clock + u64::from(slot) * 2,
+                );
             }
             if !super::CopperState::clock_slot(slot) {
                 continue;
@@ -161,7 +171,14 @@ impl CustomBus<'_> {
             if display.plane(slot).is_some() {
                 continue;
             }
-            self.project_copper_slot(raster, &mut display, slot, h);
+            self.project_copper_slot(
+                raster,
+                &mut display,
+                slot,
+                h,
+                &reads,
+                self.line_start + raster.clock + u64::from(slot) * 2,
+            );
         }
         display.prepare(&raster.pf, &raster.chips, clock..u32::from(h) * 2 + 1);
         SlotPrediction {
@@ -178,15 +195,18 @@ impl CustomBus<'_> {
         display: &mut BitplaneDma,
         slot: u16,
         h: u16,
+        reads: &ChipRamRead<'_>,
+        clock: u64,
     ) {
         let SpillRaster {
             chips,
             pf,
             copper,
             sprites,
+            ..
         } = raster;
         let Some(CopperAction::WriteRegister { offset, value }) =
-            copper.dma_slot(self.memory.chip_ram(), chips.vpos, slot, self.blitter.busy)
+            copper.dma_slot_at(reads, chips.vpos, slot, self.blitter.busy, clock)
         else {
             return;
         };
@@ -229,17 +249,13 @@ impl CustomBus<'_> {
         } else {
             custom::BPL2MOD
         };
-        line.fetch(
-            h,
-            plane,
-            self.playfield,
-            self.memory.chip_ram(),
-            self.memory.read_custom_reg(modulo),
-            |address| {
-                self.blitter
-                    .word_before_write(address, self.line_start + u64::from(clock))
-            },
-        );
+        let chip_ram = self.memory.chip_ram();
+        let reads = ChipRamRead::new(chip_ram, self.blitter);
+        let read_clock = self.line_start + u64::from(clock);
+        let modulo = self.memory.read_custom_reg(modulo);
+        line.fetch(h, plane, self.playfield, chip_ram, modulo, |address| {
+            reads.word_before_write(address, read_clock)
+        });
     }
 
     // The leading clocks of a spilled instruction have already advanced
@@ -306,11 +322,13 @@ impl CustomBus<'_> {
                     first_half
                 };
                 if sprites && dma_edge {
-                    self.sprites.clock_slot(
+                    let reads = ChipRamRead::new(self.memory.chip_ram(), self.blitter);
+                    self.sprites.clock_slot_at(
                         self.chipset,
                         self.playfield,
                         h,
-                        self.memory.chip_ram(),
+                        &reads,
+                        self.line_start + u64::from(clock),
                     );
                 }
                 if let Some(plane) = line.dma.plane(h) {
@@ -318,7 +336,7 @@ impl CustomBus<'_> {
                         self.fetch_plane(line, h, plane, clock);
                     }
                 } else if copper && copper_due && crate::copper::CopperState::clock_slot(h) {
-                    self.copper_slot(h, line);
+                    self.copper_slot(h, line, clock);
                 }
             }
             if stalled {
@@ -349,12 +367,14 @@ impl CustomBus<'_> {
         requests
     }
 
-    fn copper_slot(&mut self, h: u16, line: &mut BitplaneLine) {
-        let Some(CopperAction::WriteRegister { offset, value }) = self.copper.dma_slot(
-            self.memory.chip_ram(),
+    fn copper_slot(&mut self, h: u16, line: &mut BitplaneLine, clock: u32) {
+        let reads = ChipRamRead::new(self.memory.chip_ram(), self.blitter);
+        let Some(CopperAction::WriteRegister { offset, value }) = self.copper.dma_slot_at(
+            &reads,
             self.chipset.vpos,
             h,
             self.blitter.busy,
+            self.line_start + u64::from(clock),
         ) else {
             return;
         };

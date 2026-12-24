@@ -11,7 +11,7 @@
     clippy::too_many_arguments
 )]
 
-use crate::playfield::rgb888_to_rgb565;
+use crate::{blitter::ChipRamRead, playfield::rgb888_to_rgb565};
 
 /// Number of hardware sprites.
 pub const NUM_SPRITES: usize = 8;
@@ -210,18 +210,31 @@ impl SpriteEngine {
         chips.aga && start >= 0x18 && h >= start && pf.dma_line(chips)
     }
 
-    pub(crate) fn clock_slot(
+    /// Fetch sprite DMA data from the chip RAM word visible at `clock`.
+    pub(crate) fn clock_slot_at(
         &mut self,
         chips: &crate::chipset::CustomChipState,
         pf: &crate::playfield::PlayfieldState,
         h: u16,
-        ram: &[u8],
+        ram: &ChipRamRead<'_>,
+        clock: u64,
+    ) {
+        let mut read_word = |address| ram.read_word(address as u32, clock);
+        self.clock_slot_with_reader(chips, pf, h, &mut read_word);
+    }
+
+    fn clock_slot_with_reader(
+        &mut self,
+        chips: &crate::chipset::CustomChipState,
+        pf: &crate::playfield::PlayfieldState,
+        h: u16,
+        read_word: &mut impl FnMut(usize) -> u16,
     ) {
         if let Some(fetch) = self.fetch_slot(chips, h) {
             if Self::dma_blocked(chips, pf, h) {
                 self.sprites[fetch.index].active = !fetch.control;
             } else {
-                self.fetch_timed_slot(chips, fetch, ram, pf.fmode);
+                self.fetch_timed_slot_with_reader(chips, fetch, read_word, pf.fmode);
             }
         }
     }
@@ -273,6 +286,7 @@ impl SpriteEngine {
         )
     }
 
+    #[cfg(test)]
     fn fetch_timed_slot(
         &mut self,
         chips: &crate::chipset::CustomChipState,
@@ -280,7 +294,18 @@ impl SpriteEngine {
         ram: &[u8],
         fmode: u16,
     ) {
-        self.fetch_dma_slot(fetch, ram, fmode);
+        let mut read_word = |address| Self::read_word(ram, address);
+        self.fetch_timed_slot_with_reader(chips, fetch, &mut read_word, fmode);
+    }
+
+    fn fetch_timed_slot_with_reader(
+        &mut self,
+        chips: &crate::chipset::CustomChipState,
+        fetch: SpriteFetch,
+        read_word: &mut impl FnMut(usize) -> u16,
+        fmode: u16,
+    ) {
+        self.fetch_dma_slot_with_reader(fetch, read_word, fmode);
         // FS-UAE do_sprites_1 calls sprstartstop after loading CTL.
         // VSTOP wins a tie. The VBLANK reload leaves DMA inactive.
         if fetch.control
@@ -304,13 +329,23 @@ impl SpriteEngine {
     // AGA transfers up to four words in a slot. POS and CTL latch only
     // the first word of each transfer, but the pointer skips the rest.
     fn fetch_dma_slot(&mut self, fetch: SpriteFetch, ram: &[u8], fmode: u16) {
+        let mut read_word = |address| Self::read_word(ram, address);
+        self.fetch_dma_slot_with_reader(fetch, &mut read_word, fmode);
+    }
+
+    fn fetch_dma_slot_with_reader(
+        &mut self,
+        fetch: SpriteFetch,
+        read_word: &mut impl FnMut(usize) -> u16,
+        fmode: u16,
+    ) {
         let sprite = &mut self.sprites[fetch.index];
         let addr = sprite.pt as usize;
         let words = Self::words_per_slot(fmode);
         sprite.pt = sprite.pt.wrapping_add((2 * words) as u32);
         sprite.active = !fetch.control;
         if fetch.control {
-            let value = Self::read_word(ram, addr);
+            let value = read_word(addr);
             if fetch.second {
                 sprite.ctl = value;
                 sprite.armed = true;
@@ -325,7 +360,7 @@ impl SpriteEngine {
             };
             *data = [0; 4];
             for (i, word) in data[..words].iter_mut().enumerate() {
-                *word = Self::read_word(ram, addr + 2 * i);
+                *word = read_word(addr + 2 * i);
             }
         }
     }
