@@ -6,6 +6,9 @@
 use rumiga_core::{emulator::Emulator, memory::MemoryConfig, replay::InputRecording};
 use std::io::{self, BufWriter, Write};
 
+#[path = "uae_trace/pixels.rs"]
+mod pixels;
+
 struct Sample([u32; 29]);
 
 fn sample(
@@ -104,8 +107,15 @@ fn trace_frame(
 
 fn main() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
-    let config = if args.peek().is_some_and(|arg| arg == "--a1200") {
-        args.next();
+    let reference = if args.next_if(|arg| arg == "--pixels").is_some() {
+        let path = args
+            .next()
+            .ok_or_else(|| io::Error::other("expected pixel reference"))?;
+        Some(pixels::Reference::new(std::fs::File::open(path)?))
+    } else {
+        None
+    };
+    let config = if args.next_if(|arg| arg == "--a1200").is_some() {
         MemoryConfig::a1200()
     } else {
         MemoryConfig::a500()
@@ -130,10 +140,28 @@ fn main() -> io::Result<()> {
         }
         machine.attach_input_replay(replay);
     }
+    run_replay(&mut machine, fields, reference)
+}
+
+fn run_replay(
+    machine: &mut Emulator,
+    fields: u32,
+    mut reference: Option<pixels::Reference<std::fs::File>>,
+) -> io::Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
     let mut dispatches = 0;
     for frame in 1..=fields {
-        trace_frame(&mut machine, frame, &mut dispatches, &mut out)?;
+        if let Some(pixels) = &mut reference {
+            machine.run_frame();
+            pixels.compare(
+                frame,
+                machine.video_standard().first_visible_line(),
+                machine.framebuffer(),
+                &mut out,
+            )?;
+        } else {
+            trace_frame(machine, frame, &mut dispatches, &mut out)?;
+        }
         if let Some(image) = std::env::var_os(format!("RUMIGA_DF0_AT_{frame}")) {
             if image.is_empty() {
                 drop(machine.eject_floppy(0));
@@ -141,6 +169,9 @@ fn main() -> io::Result<()> {
                 machine.insert_floppy(0, std::fs::read(image)?);
             }
         }
+    }
+    if let Some(pixels) = reference {
+        pixels.finish()?;
     }
     out.flush()
 }

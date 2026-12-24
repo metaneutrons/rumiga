@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Compare PAL dispatches and frame boundaries from two isolated runs."""
+"""Compare PAL execution or RGB565 output from two isolated runs."""
 import argparse
 from collections import deque
+import csv
 import subprocess
 from itertools import zip_longest
 
-from record import (A1200, GAMES, ROOT, ROW, digest, field_count,
-                    profile, trace_env)
+from record import (A1200, GAMES, PIXEL_HEIGHT, PIXEL_WIDTH, ROOT, ROW,
+                    digest, field_count, profile, reference_name, trace_env)
 
 REFERENCE_SHA256 = "f23001269799a9bf2d424e8e13c2d7d0b4fdc844c2fee2c930c19f2911e308fe"
 WORKBENCH_SHA256 = "7055bfa4599c571daeb4c268891f5396f32bf386c697bc2a1827b1d8aa2403f1"
@@ -157,7 +158,12 @@ def compare(reference, candidate, *, fields, check_fields=False, checkpoint=None
 def reference_profile(args):
     if args.replay:
         game = f" --game {args.game}" if args.game else ""
-        return f"{game} {args.replay.flag}", args.replay.trace_sha256
+        flag = f"{game} {args.replay.flag}"
+        if args.pixels:
+            if args.fetch_control:
+                return f"{flag} --pixels --fetch-control", args.replay.fetch_control_sha256
+            return f"{flag} --pixels", args.replay.pixel_sha256
+        return flag, args.replay.trace_sha256
     if args.game:
         return f" --game {args.game}", GAMES[args.game].trace_sha256
     if args.workbench:
@@ -167,7 +173,7 @@ def reference_profile(args):
 
 def check_reference(parser, args, output):
     flag, expected = reference_profile(args)
-    reference = output / "fsuae-full.bin"
+    reference = output / reference_name(args.pixels)
     if not reference.is_file():
         parser.error(f"run scripts/fsuae/record.py{flag} first")
     if args.disk and digest(args.disk) != (output / "adf.sha256").read_text().strip():
@@ -184,22 +190,63 @@ def check_reference(parser, args, output):
     return reference
 
 
+def report_pixels(label, deltas):
+    total = len(deltas) * PIXEL_WIDTH * PIXEL_HEIGHT
+    changes = sum(deltas)
+    share = "<0.01%" if 0 < changes * 10_000 < total else f"{changes / total:.2%}"
+    print(f"{label}. Identical fields: {deltas.count(0):,}/{len(deltas):,}. "
+          f"Differing pixels: {changes:,}/{total:,} ({share}).")
+
+
+def pixel_summary(path, fields, check, first_action=None):
+    deltas = []
+    first = None
+    with path.open(newline="") as stream:
+        for index, row in enumerate(csv.DictReader(stream), 1):
+            delta = int(row["differing_pixels"])
+            if int(row["field"]) != index or not 0 <= delta <= PIXEL_WIDTH * PIXEL_HEIGHT:
+                raise ValueError(f"Invalid pixel result at field {index}")
+            if delta and first is None:
+                first = row
+            deltas.append(delta)
+    if not deltas or len(deltas) != fields:
+        raise ValueError(f"Incomplete pixel comparison ({len(deltas)}/{fields} fields)")
+    if first:
+        print(f"First RGB565 difference at field {first['field']}, "
+              f"x={first['first_x']}, y={first['first_y']}, VPOS={first['vpos']}. "
+              f"FS-UAE {first['fsuae_rgb565']} / Rumiga {first['rumiga_rgb565']}.")
+    report_pixels("Cold boot through end of replay", deltas)
+    if first_action is not None:
+        report_pixels(f"Level input through end (fields {first_action}–{fields})",
+                      deltas[first_action - 1:])
+    print(f"Details: {path}")
+    if check and first:
+        raise SystemExit(f"RGB565 differs in {fields - deltas.count(0):,} fields")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="require exact execution and field timing")
+    parser.add_argument("--check", action="store_true",
+                        help="require exact execution or exact pixels in pixel mode")
     args, output = profile(parser)
     try:
         env = trace_env(args.replay, args.disk)
     except ValueError as error:
         parser.error(str(error))
     reference = check_reference(parser, args, output)
-    candidate = output / "rumiga-full.bin"
+    candidate = output / ("pixel-differences.csv" if args.pixels else "rumiga-full.bin")
     with candidate.open("wb") as stream:
         subprocess.run(["cargo", "run", "--release", "--locked", "-p", "rumiga-desktop",
                         "--no-default-features", "--example", "uae_trace", "--",
+                        *(["--pixels", reference] if args.pixels else []),
                         *(["--a1200"] if args.machine == A1200 else []), args.machine.rom,
                         *([args.disk] if args.disk else [])],
                        cwd=ROOT, stdout=stream, check=True, env=env)
+    if args.pixels:
+        if args.fetch_control:
+            print("FS-UAE fetch control (per-cycle bitplane updates)")
+        pixel_summary(candidate, field_count(args.replay), args.check, args.replay.first_level_action)
+        return
     checkpoint = GAMES[args.game].checkpoint if args.game else None
     if args.replay and args.replay.checkpoint:
         checkpoint = args.replay.checkpoint

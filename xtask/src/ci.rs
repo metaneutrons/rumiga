@@ -501,8 +501,10 @@ fn run_host_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
             "rumiga-desktop",
             "--no-default-features",
             "--lib",
+            "--example",
+            "uae_trace",
         ],
-        "Desktop machine state and file adapter",
+        "Desktop machine state, file adapter and FS-UAE comparison",
     )?;
     run_cargo(
         root,

@@ -9,7 +9,7 @@ import struct
 import subprocess
 import tempfile
 
-from build import HERE, OUT, VERSION
+from build import HERE, OUT, VERSION, build_root
 
 ROOT = HERE.parents[1]
 ROM = Path(os.environ.get("RUMIGA_A500_KICK13_ROM", ROOT / "assets/kick.a500.34.005.rom")).resolve()
@@ -17,6 +17,8 @@ ADF = Path(os.environ.get("RUMIGA_WORKBENCH13_ADF", ROOT / "assets/workbench13.a
 ADF_SIZE = 80 * 2 * 11 * 512
 ROW = struct.Struct("<29I")
 FRAMES = 1200
+PIXEL_WIDTH, PIXEL_HEIGHT = 752, 572
+PIXEL_FIELD_BYTES = 4 + PIXEL_WIDTH * PIXEL_HEIGHT * 2
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,9 @@ class Replay:
     trace_sha256: str
     checkpoint: tuple[int, ...] | None = None
     flag: str = "--interactive"
+    pixel_sha256: str | None = None
+    fetch_control_sha256: str | None = None
+    first_level_action: int | None = None
     swaps: tuple[tuple[int, int], ...] = ()  # field and DF0 disk number, zero ejects
 
 
@@ -36,13 +41,19 @@ TURRICAN_REPLAY = Replay(HERE / "turrican2.input", 2500,
                          (0x20DD4, 0x20DDC, 0x22218, 0x2221E, 0x22222))
 TURRICAN_LEVEL = Replay(HERE / "turrican2-level.input", 4250,
                         "11ec9297b9882c15e7f9e900e4a9b07e2c68a80f72d00b1f9ed3af09898639b3",
-                        (0x331E, 0x3326, 0x3328, 0x332C, 0x3330), flag="--level")
+                        (0x331E, 0x3326, 0x3328, 0x332C, 0x3330),
+                        flag="--level", first_level_action=4151,
+                        pixel_sha256="c6efdee18619b93381f074cb0917b2618834ba222d3aa8dc6aeecbd5bf1351b9",
+                        fetch_control_sha256="11233dd4decf1c6278e7f9d337109937eb358baee5bbf9ee5bd8066783b832e2")
 STARDUST_EXTENDED = Replay(None, 2400,
                            "7b1c33c8cc56cd1fba8e1ad92273552ce7675b3438e8673db873e9021c409319",
                            flag="--extended")
 STARDUST_LEVEL = Replay(HERE / "stardust-level.input", 8100,
                         "ab0b955297415e598504c5abb471c8a51174d4af16d35f1fa66f76d57838d668",
-                        (0x435F6, 0x435FE, 0x43600, 0x43608, 0x43C32), flag="--level",
+                        (0x435F6, 0x435FE, 0x43600, 0x43608, 0x43C32),
+                        flag="--level", first_level_action=7951,
+                        pixel_sha256="d6c929d909d4ee28568b9b5db61428676908bc371e1fd8be450ad5366d6813c7",
+                        fetch_control_sha256="722df3e0a84cdd3a274f4af70dba5f555a12a5b253377aabb0cfe8854bf69039",
                         swaps=((1300, 0), (1364, 6), (2130, 0),
                                (2192, 1), (5200, 0), (5260, 2)))
 STARDUST_DISKS = {
@@ -115,6 +126,7 @@ def trace_env(replay, disk=None, run=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith("RUMIGA_DF0_AT_")}
     env.update(swap_images(replay, disk, run))
     env.pop("RUMIGA_MOUSE_INPUT", None)
+    env.pop("RUMIGA_PIXELS", None)
     if replay and replay.path:
         env["RUMIGA_MOUSE_INPUT"] = str(replay.path)
     env["RUMIGA_FIELDS"] = str(field_count(replay))
@@ -137,7 +149,15 @@ def profile(parser):
     inputs.add_argument("--interactive", action="store_true",
                         help="double-click the Workbench disk icon or leave the Turrican II intro")
     parser.add_argument("--game", choices=GAMES, help="cold boot the pinned first disk in DF0")
+    parser.add_argument("--pixels", action="store_true",
+                        help="compare RGB565 output for every field of a --level replay")
+    parser.add_argument("--fetch-control", action="store_true",
+                        help="use the separate FS-UAE pixel control with per-cycle bitplane updates")
     args = parser.parse_args()
+    if args.fetch_control and not args.pixels:
+        parser.error("--fetch-control requires --pixels")
+    if args.pixels and not args.level:
+        parser.error("--pixels requires --game and --level")
     args.machine = A500
     args.disk = None
     args.replay = None
@@ -161,7 +181,10 @@ def profile(parser):
             return args, destination / "extended"
         if args.level:
             args.replay = STARDUST_LEVEL if args.game == "stardust" else TURRICAN_LEVEL
-            return args, destination / "level"
+            level = destination / "level"
+            if args.fetch_control:
+                return args, level / "pixels-fetch-control"
+            return args, level / "pixels" if args.pixels else level
         if args.interactive:
             if args.game != "turrican2":
                 parser.error("No input recording for this game")
@@ -208,10 +231,10 @@ joystick_port_1 = none
     return config
 
 
-def reference_binary():
+def reference_binary(*, fetch_control=False):
     # Only the local build from the pinned archive may run. Both the
     # program and its working directory are independent of media paths.
-    executable = OUT / f"fs-uae-{VERSION}" / "fs-uae"
+    executable = build_root(OUT, fetch_control) / f"fs-uae-{VERSION}" / "fs-uae"
     if executable.resolve() != executable or not executable.is_file():
         raise ValueError(f"Expected a local FS-UAE {VERSION} build at {executable}")
     return executable
@@ -243,15 +266,29 @@ def check_trace(trace, fields):
         raise ValueError("Incomplete FS-UAE trace")
 
 
-def record(output, machine, disk, replay=None):
+def reference_name(pixels):
+    return "fsuae-rgb565.bin" if pixels else "fsuae-full.bin"
+
+
+def check_pixels(trace, fields):
+    if trace.stat().st_size != fields * PIXEL_FIELD_BYTES:
+        raise ValueError("Incorrect FS-UAE pixel trace size")
+    with trace.open("rb") as stream:
+        for index in range(fields):
+            stream.seek(index * PIXEL_FIELD_BYTES)
+            if int.from_bytes(stream.read(4), "little") != index + 1:
+                raise ValueError(f"Nonconsecutive FS-UAE pixel field {index + 1}")
+
+
+def record(output, machine, disk, replay=None, *, pixels=False, fetch_control=False):
     fields = field_count(replay)
     if not machine.rom.is_file() or machine.rom.stat().st_size != machine.rom_size:
         raise ValueError(f"Expected a private {machine.rom_size}-byte {machine.model} ROM at {machine.rom}")
-    executable = reference_binary()
+    executable = reference_binary(fetch_control=fetch_control)
     probe = executable.parent / "src/rumiga.inc"
     if (machine == A1200 or replay == TURRICAN_LEVEL) and (
             not probe.is_file() or digest(probe) != digest(HERE / "probe.inc")):
-        raise ValueError("Rebuild FS-UAE with the current 68020 and joystick probe")
+        raise ValueError("Rebuild FS-UAE with the current probe")
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as directory:
         run = Path(directory)
@@ -264,19 +301,26 @@ def record(output, machine, disk, replay=None):
         trace = run / "reference.bin"
         env = trace_env(replay, disk, run)
         env.update(HOME=directory, RUMIGA_TRACE=str(trace))
+        if pixels:
+            env["RUMIGA_PIXELS"] = "1"
         subprocess.run([executable, config], cwd=run, env=env, check=True, timeout=120)
         check_settings(run, output, drive, machine)
-        check_trace(trace, fields)
-        reference = output / "fsuae-full.bin"
+        if pixels:
+            check_pixels(trace, fields)
+        else:
+            check_trace(trace, fields)
+        reference = output / reference_name(pixels)
         if disk:
             (output / "adf.sha256").write_text(identity + "\n")
         if replay and replay.path:
             (output / "input.sha256").write_text(digest(replay.path) + "\n")
         trace.replace(reference)
         (output / "rom.sha256").write_text(digest(machine.rom) + "\n")
-        print(f"FS-UAE {VERSION} trace SHA-256 {digest(reference)}")
+        label = "fetch control" if fetch_control else "reference"
+        print(f"FS-UAE {VERSION} {label} trace SHA-256 {digest(reference)}")
 
 
 if __name__ == "__main__":
     options, destination = profile(argparse.ArgumentParser(description=__doc__))
-    record(destination, options.machine, options.disk, options.replay)
+    record(destination, options.machine, options.disk, options.replay,
+           pixels=options.pixels, fetch_control=options.fetch_control)
