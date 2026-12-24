@@ -183,19 +183,16 @@ impl CopperState {
         }
 
         match self.state {
-            CopperExecState::Idle => None,
+            CopperExecState::Idle => {}
             CopperExecState::Restart => {
                 self.reset();
-                None
             }
             CopperExecState::JumpRead => {
                 self.pc = self.pc.wrapping_add(2);
                 self.state = CopperExecState::JumpLoad;
-                None
             }
             CopperExecState::WaitJump => {
                 self.state = CopperExecState::WaitLoad;
-                None
             }
             CopperExecState::JumpLoad | CopperExecState::WaitLoad => {
                 if self.ir1 & 0x1fe == crate::custom::COPJMP1 {
@@ -203,26 +200,23 @@ impl CopperState {
                 } else {
                     self.strobe_cop2();
                 }
-                None
             }
             CopperExecState::FetchFirst => {
                 self.ir1 = read_word(self.pc);
                 self.pc = self.pc.wrapping_add(2);
                 self.state = CopperExecState::FetchSecond;
-                None
             }
             CopperExecState::FetchSecond => {
                 self.ir2 = read_word(self.pc);
                 self.pc = self.pc.wrapping_add(2);
                 self.state = CopperExecState::Execute;
-                None
             }
             CopperExecState::CompareDelay => {
                 self.state = CopperExecState::Execute;
-                None
             }
-            CopperExecState::Execute => self.execute(vpos, hpos, false),
+            CopperExecState::Execute => return self.execute(vpos, hpos, false),
         }
+        None
     }
 
     #[cfg(test)]

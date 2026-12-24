@@ -608,6 +608,9 @@ mod palette;
 mod raster_tests;
 
 #[cfg(test)]
+mod sprite_tests;
+
+#[cfg(test)]
 mod interrupt_tests {
     use super::*;
     use crate::memory::MemoryConfig;

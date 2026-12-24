@@ -508,105 +508,69 @@ impl BlitterState {
     ///
     /// Implements the Amiga blitter Bresenham line algorithm using the
     /// hardware register conventions from the HRM.
-    #[allow(
-        clippy::cast_sign_loss,
-        clippy::cast_possible_truncation,
-        clippy::similar_names
-    )]
     fn line_pixel(&mut self, chip_ram: &mut [u8], spill: Option<u64>) {
-        let vblitsize = self.vblitsize;
-        let hblitsize = self.hblitsize;
-        if vblitsize == 0 || hblitsize < 2 {
+        if self.vblitsize == 0 || self.hblitsize < 2 {
             return;
         }
-        let minterm = (self.bltcon0 & 0xFF) as u8;
-
         let draw_pixel = self.draw_line_dot();
         self.line_dot = true;
-        let current_addr = self.bltcpt;
-        let negative = (self.bltcon1 & 0x40) != 0;
-
+        let negative = self.bltcon1 & 0x40 != 0;
         if self.bltcon0 & USE_A != 0 {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            {
-                let apt = self.bltapt as i16;
-                let new_apt = if negative {
-                    apt.wrapping_add(self.bltbmod)
-                } else {
-                    apt.wrapping_add(self.bltamod)
-                };
-                self.bltapt = u32::from(new_apt as u16);
-            }
+            // BLTAPT holds the signed 16-bit Bresenham error in line mode.
+            let delta = if negative { self.bltbmod } else { self.bltamod };
+            self.bltapt = self.bltapt.wrapping_add_signed(i32::from(delta)) & 0xffff;
+        }
+        // Line mode ignores the D enable bit and requires C for writes.
+        if draw_pixel && self.bltcon0 & USE_C != 0 {
+            self.write_line_dot(chip_ram, spill);
         }
 
-        // In line mode the D channel enable bit is ignored; C must be enabled.
-        if draw_pixel && (self.bltcon0 & USE_C) != 0 {
-            let ashift = (self.bltcon0 >> 12) & 0xF;
-            let a = (self.bltadat & self.bltafwm) >> ashift;
-            let bshift = (self.bltcon1 >> 12) & 0xF;
-            let blineb =
-                (self.bltbdat >> bshift) | (self.bltbdat << (16u16.wrapping_sub(bshift) & 15));
-            let b: u16 = if blineb & 1 != 0 { 0xFFFF } else { 0 };
-            let c = if self.bltcon0 & USE_C != 0 {
-                read_word(chip_ram, current_addr)
-            } else {
-                self.bltcdat
-            };
-            let result = apply_minterm(a, b, c, minterm);
-            let dest_addr = if self.row == 0 {
-                self.bltdpt
-            } else {
-                current_addr
-            };
-            self.zero &= result == 0;
-            self.write_destination(chip_ram, dest_addr, result, spill);
-        }
-
-        let sud = (self.bltcon1 & 0x10) != 0;
-        let sul = (self.bltcon1 & 0x08) != 0;
-        let aul = (self.bltcon1 & 0x04) != 0;
-
+        // SUD selects the conditional axis. SUL and AUL select the
+        // direction of the conditional and unconditional steps.
+        let sometimes_vertical = self.bltcon1 & 0x10 != 0;
         if !negative {
-            if sud {
-                if sul {
-                    self.line_decy();
-                } else {
-                    self.line_incy();
-                }
-                self.line_dot = false;
-            } else if sul {
-                self.line_decx();
-            } else {
-                self.line_incx();
-            }
+            self.step_line_axis(sometimes_vertical, self.bltcon1 & 0x08 != 0);
         }
+        self.step_line_axis(!sometimes_vertical, self.bltcon1 & 0x04 != 0);
 
-        if sud {
-            if aul {
-                self.line_decx();
-            } else {
-                self.line_incx();
-            }
-        } else {
-            if aul {
-                self.line_decy();
-            } else {
-                self.line_incy();
-            }
-            self.line_dot = false;
-        }
-
-        if (self.bltapt & 0x8000) != 0 {
+        if self.bltapt & 0x8000 != 0 {
             self.bltcon1 |= 0x40;
         } else {
             self.bltcon1 &= !0x40;
         }
-
-        let mut bs = (self.bltcon1 >> 12) & 0xF;
-        bs = bs.wrapping_sub(1) & 15;
-        self.bltcon1 = (self.bltcon1 & 0x0FFF) | (bs << 12);
-
+        let shift = (self.bltcon1 >> 12).wrapping_sub(1) & 15;
+        self.bltcon1 = (self.bltcon1 & 0x0fff) | (shift << 12);
         self.bltdpt = self.bltcpt;
+    }
+
+    fn write_line_dot(&mut self, chip_ram: &mut [u8], spill: Option<u64>) {
+        let a = (self.bltadat & self.bltafwm) >> (self.bltcon0 >> 12);
+        let texture_bit = (self.bltbdat >> (self.bltcon1 >> 12)) & 1;
+        let b = if texture_bit != 0 { u16::MAX } else { 0 };
+        let c = read_word(chip_ram, self.bltcpt);
+        let result = apply_minterm(a, b, c, self.bltcon0.to_le_bytes()[0]);
+        let dest = if self.row == 0 {
+            self.bltdpt
+        } else {
+            self.bltcpt
+        };
+        self.zero &= result == 0;
+        self.write_destination(chip_ram, dest, result, spill);
+    }
+
+    fn step_line_axis(&mut self, vertical: bool, decrement: bool) {
+        if vertical {
+            self.bltcpt = if decrement {
+                sub_modulo(self.bltcpt, self.bltcmod)
+            } else {
+                add_modulo(self.bltcpt, self.bltcmod)
+            };
+            self.line_dot = false;
+        } else if decrement {
+            self.line_decx();
+        } else {
+            self.line_incx();
+        }
     }
 
     fn line_incx(&mut self) {
@@ -625,14 +589,6 @@ impl BlitterState {
         }
         let new_shift = ashift.wrapping_sub(1) & 15;
         self.bltcon0 = (self.bltcon0 & 0x0FFF) | (new_shift << 12);
-    }
-
-    fn line_incy(&mut self) {
-        self.bltcpt = add_modulo(self.bltcpt, self.bltcmod);
-    }
-
-    fn line_decy(&mut self) {
-        self.bltcpt = sub_modulo(self.bltcpt, self.bltcmod);
     }
 
     fn area_word(&mut self, chip_ram: &mut [u8], spill: Option<u64>) {
@@ -1114,6 +1070,22 @@ mod tests {
     #[test]
     fn line_mode_draws_shallow_negative_slope() {
         assert_blitter_line_matches_bresenham((2, 12), (18, 4));
+    }
+
+    #[test]
+    fn line_mode_follows_bresenham_in_all_eight_octants() {
+        for end in [
+            (27, 11),
+            (27, 5),
+            (5, 11),
+            (5, 5),
+            (19, 15),
+            (13, 15),
+            (19, 1),
+            (13, 1),
+        ] {
+            assert_blitter_line_matches_bresenham((16, 8), end);
+        }
     }
 
     fn assert_blitter_line_matches_bresenham(start: (u16, u16), end: (u16, u16)) {

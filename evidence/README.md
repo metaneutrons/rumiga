@@ -1233,7 +1233,8 @@ with 64-bit fetches in the first level. See `drawing.cpp` (`gen_pfield_tables`),
 pixels, the AGA second playfield palette offset and the two upper index
 bits from the separate BPL7 and BPL8 pointers at `$DFF0F8–$DFF0FE`.
 
-The [scanline tests](../crates/rumiga-core/src/emulator/scanline/palette.rs)
+The [palette](../crates/rumiga-core/src/emulator/scanline/palette.rs),
+[sprite](../crates/rumiga-core/src/emulator/scanline/sprite_tests.rs)
 and shifter tests reproduce the following PAL observations against FS-UAE 3.2.35.
 
 - In Turrican II field 243, the first COLOR00 writes on VPOS 147 at slots
