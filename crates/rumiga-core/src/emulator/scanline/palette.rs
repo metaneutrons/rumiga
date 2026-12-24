@@ -499,6 +499,34 @@ fn chip_ram_clear_does_not_change_an_already_fetched_word() {
     assert_eq!(m.framebuffer()[138], 0x9bb1);
 }
 
+// FS-UAE 3.2.35 A500, field 3852, line 247. The high byte was written
+// before BPL1 slot 127 and the low byte afterwards. Move both transfers
+// next to that slot to test the boundary independently of the guest.
+#[test]
+fn bitplane_fetch_between_cpu_byte_stores_keeps_the_first_store_only() {
+    use m68k::AddressBus;
+
+    let mut m = Emulator::new(MemoryConfig::a500());
+    m.chipset.vpos = 44;
+    m.chipset.dmacon = custom::DMA_MASTER | custom::DMA_BITPLANE;
+    m.playfield.diwstrt = 0x2c81;
+    m.playfield.diwstop = 0x2cd1;
+    m.playfield.ddfstrt = 0x40;
+    m.playfield.ddfstop = 0xd0;
+    m.playfield.bplcon0 = 0x4000;
+    m.playfield.bplpt[0] = 0x100;
+    m.memory.chip_ram_mut()[0x10f] = 0x6e;
+    let mut line = playfield::BitplaneLine::new();
+    let mut devices = m.split_bus().1;
+    devices.advance_dma(&mut line, 0, 126 * 2, true);
+    assert_eq!(line.dma.plane(127), Some(0));
+    let mut bus = CpuBus::new(devices, &mut line, RESET_FETCH_CLOCKS + 126 * 2, false);
+    bus.write_byte(0x10e, 0x78);
+    bus.write_byte(0x10f, 0x26);
+    assert_eq!(line.words[7][0], 0x786e);
+    assert_eq!(&m.memory.chip_ram()[0x10e..0x110], &[0x78, 0x26]);
+}
+
 // FS-UAE 3.2.35 A1200 PAL, custom.cpp COLOR_WRITE. With RDRAM set,
 // Copper MOVEs still consume their slots but cannot change the palette.
 // Clearing RDRAM later must not replay the blocked writes.
