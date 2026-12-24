@@ -51,9 +51,11 @@ slow RAM as a separate configuration. Kickstart 1.3 is a private test input.
 
 ## Contribution provenance
 
-Follow [Contribution Licence v1](CONTRIBUTING.md#contribution-licence). The
-required check runs on every PR. Never ask the owner (`metaneutrons`) for a
-CLA comment or sign-off for their own work, including on forks. Verify external
-contributors individually and preserve their authorship and sign-offs. Never
-accept or sign for someone else.
+[Contribution Licence v1](CONTRIBUTING.md#contribution-licence) is checked
+on every PR. The owner (`metaneutrons`) needs no CLA comment or sign-off for
+their own work, including on forks. If GitHub cannot link an author to an
+account, resolve attribution before merging.
+
+Verify external contributors individually and preserve their authorship and
+sign-offs. Only contributors themselves can accept or sign for their own work.
 Disclose third-party sources and AI assistance in the PR.
