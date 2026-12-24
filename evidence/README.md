@@ -1100,6 +1100,30 @@ Establishing physical bus timing would require a hardware trace.
 
 #### Raster timing evidence
 
+Run the 14 synthetic PAL audit cases without private inputs with
+`cargo test --locked -p rumiga-core --lib audit_`. The
+[raster tests](../crates/rumiga-core/src/emulator/scanline/raster_tests.rs)
+exercise the A500 and A1200 bus paths. A Copper WAIT followed by a PF2PRI
+change must leave the earlier pixel red and turn the later one green.
+Sprite DMA in slots 21 and 23 must see words 3 and 4 even if a CPU stall
+has already advanced the blitter beyond those slots. The
+[shifter tests](../crates/rumiga-core/src/playfield/shifter_tests.rs)
+check half-bright output, fine positioning, palette selection and wide
+transfers. The full core suite also checks unaligned pointers, the Copper
+read path, sprite bank changes and right-edge color sources.
+
+The register definitions come from the [Amiga Hardware Reference Manual,
+third edition](https://www.ikod.se/wp-content/uploads/2020/08/Amiga_Hardware_Reference_Manual_3rd_Edition.pdf)
+(chapters 3, 6 and 7 and appendix A) and the [Lisa 391227-01 specification,
+section 2.1](https://www.devili.iki.fi/mirrors/haynie/chips/aa/lisaspec.pdf#page=6).
+Source inspection of WinUAE `07491870` informed the AGA
+[fetch word selection](https://github.com/tonioni/WinUAE/blob/07491870b61a20a4b6febf977dacbc2bec25437e/custom.cpp#L9134-L9151),
+[palette reads](https://github.com/tonioni/WinUAE/blob/07491870b61a20a4b6febf977dacbc2bec25437e/custom.cpp#L4208-L4230)
+and [distinct sprite bank and XOR phases](https://github.com/tonioni/WinUAE/blob/07491870b61a20a4b6febf977dacbc2bec25437e/drawing.cpp#L3997-L4094).
+In particular, the repeated word for aligned FMODE 2 is a WinUAE
+expectation. These tests do not establish physical chip timing. The game
+replays below use the FS-UAE 3.2.35 captures.
+
 In Turrican II field 722, VPOS 295, `CLR.W COLOR00` at `$005C54` reads
 the destination before clearing it. FS-UAE's `custom_wget_1` strobes
 the write-only OCS color register with the preceding bus word `$2F09`.
@@ -1216,10 +1240,12 @@ and shifter tests reproduce the following PAL observations against FS-UAE 3.2.35
   2 and 6 affect the preceding row at x=732 and x=748. The reference
   changes from `$F900` to `$F880` at x=732. In `custom.cpp`,
   `record_color_change` also records early writes at the end of the
-  previous line. Rumiga retains the final 30 palette indices across
-  scanline boundaries, including suspend and restore. The desktop v1
-  adapter omits the extra data when the horizontal window latch is clear
-  and every index is zero.
+  previous line. Rumiga retains the final 30 color sources across
+  scanline boundaries, including suspend and restore. This preserves
+  half-bright selection, the input to bitplane XOR and the sprite bank
+  selector for early BPLCON4 changes. The desktop v1 adapter stores
+  30 words and omits the extension when the horizontal window latch is
+  clear and every source is zero.
 - In Super Stardust field 353, VPOS 130, x=198, sprite 4 obscured PF1
   with white. With BPLCON2=`$0041`, PF2 is transparent at this pixel
   and PF1 wins over sprite pair 2. The output is now `$8B2C`.

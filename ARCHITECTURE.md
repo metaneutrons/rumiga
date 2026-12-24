@@ -77,18 +77,36 @@ in odd slots 21 through 51. The line before visible output and each
 vertical stop fetch position and control. Active lines fetch pixel data.
 The renderer consumes the latched words without advancing the pointer.
 
-The [OCS fetch schedule](crates/rumiga-core/src/playfield/dma.rs) drives
-both bus contention and chip RAM reads for up to six lores or four hires
-planes. Each fetch latches a word and advances its pointer. The last read
-of each plane adds its signed modulo. The renderer and scanline snapshots
-consume the buffered words, so later memory writes cannot change earlier
-pixels. The buffer exists only inside a scanline. No host state is needed.
+The [bitplane fetch schedule](crates/rumiga-core/src/playfield/dma.rs)
+drives contention and chip RAM reads for OCS and AGA. It covers up to
+six lores or four hires planes on OCS and up to eight planes on AGA,
+subject to fetch width and resolution. AGA FMODE selects the words
+presented by a transfer separately from the pointer increment. Each
+plane adds its signed modulo on its last fetch. Unsupported combinations
+retain the untimed fallback.
+
+A priority blit can hold the CPU across several scanlines. The core
+records the overwritten chip RAM words and write clocks until the raster
+catches up. Bitplanes, sprites and Copper need the word visible at their
+own bus slot, including when predicting the next line's reservations.
+
+The [display mixer](crates/rumiga-core/src/playfield/mixer.rs) samples
+BPLCON0/2/3/4 changes along the beam. A register write can affect DMA,
+palette access and pixel output at different times. COLOR writes latch
+their bank and nibble selection on the bus. AGA RDRAM reads include
+pending writes without moving the renderer forward. Shifter and window
+positions use 35 ns units before sampling at hires resolution. The last
+30 output pixels overlap the next line. Desktop v1 preserves their color
+sources, including half-bright and sprite-bank selection, in the existing
+30-word field. The line's transient control table stays in the core.
 
 [Timing tests](crates/rumiga-core/tests/cia_timing.rs) exercise CPU writes
 on either side of a fetch, Copper pointer collisions, DMA restart and
-changes to DDFSTOP and BPL1MOD. Mid-line resolution changes, individual
-blitter accesses and instructions spanning scanlines remain approximate.
-Modes beyond OCS still use untimed line reads.
+changes to DDFSTOP and BPL1MOD. [Raster tests](crates/rumiga-core/src/emulator/scanline/raster_tests.rs)
+cover late priority writes, palette readback and DMA during CPU stalls.
+Mid-line resolution changes, individual blitter accesses and instructions
+spanning scanlines remain approximate. The private PAL replays do not
+establish NTSC timing or physical SHRES sampling.
 
 The framebuffer starts after vertical blanking at PAL line 26 or NTSC
 line 21. The display window gates the picture inside this raster. Hidden
