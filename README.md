@@ -24,9 +24,17 @@ routine. After release both skip it in field 7,973.
 
 The comparison checks the PC, opcode, CPU registers, timing, interrupts,
 DMA control and Copper pointers. Separate checks found identical chip RAM
-at 15 points in Turrican II and 14 in Super Stardust. These results cover
-the recorded inputs through the first level's opening seconds. Later levels,
-pixel equality and audio output remain unverified.
+at 15 points in Turrican II and 14 in Super Stardust.
+
+The [RGB565 comparison](evidence/README.md#game-pixels-against-fs-uae)
+matches all 100 fields of the recorded Turrican II level input and all 150
+fields of Super Stardust from the first shot to the end of the replay.
+From reset, two fields per game still differ from the pinned FS-UAE
+capture. Turrican II differs by 392 pixels and Super Stardust by 60.
+A separate [fetch control](evidence/README.md#bitplane-fetch-control)
+advances FS-UAE's bitplane reads at every cycle-exact callback throughout
+both replays. This changes exactly those 452 pixels. Rumiga matches every
+RGB565 pixel in that control run. Audio and later gameplay remain untested.
 
 To repeat the runs, see the [private media and reference setup](evidence/README.md#private-pal-game-boots-with-fs-uae).
 The repository includes the input recordings and expected hashes. Supply
