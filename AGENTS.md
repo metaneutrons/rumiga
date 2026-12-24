@@ -51,6 +51,9 @@ slow RAM as a separate configuration. Kickstart 1.3 is a private test input.
 
 ## Contribution provenance
 
-Follow [Contribution Licence v1](CONTRIBUTING.md#contribution-licence). Preserve
-external authorship and sign-offs. Never accept or sign for someone else.
+Follow [Contribution Licence v1](CONTRIBUTING.md#contribution-licence). The
+required check runs on every PR. Never ask the owner (`metaneutrons`) for a
+CLA comment or sign-off for their own work, including on forks. Verify external
+contributors individually and preserve their authorship and sign-offs. Never
+accept or sign for someone else.
 Disclose third-party sources and AI assistance in the PR.

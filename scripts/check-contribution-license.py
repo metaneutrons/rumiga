@@ -164,17 +164,20 @@ def required_accounts(pr, commits, resolve_coauthors):
     return accounts - {""}
 
 
+def report(message):
+    print(message)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as file:
+            file.write(message + "\n")
+
+
 def report_declarations(repo, history, accepted):
     for account, shas in sorted(history.items()):
         if account in accepted:
             continue
         declaration = historical_declaration(repo, shas) if shas else DECLARATION
-        message = f"### CLA declaration for {account}\n\n```text\n{declaration}\n```\n"
-        print(message)
-        summary = os.environ.get("GITHUB_STEP_SUMMARY")
-        if summary:
-            with open(summary, "a", encoding="utf-8") as file:
-                file.write(message + "\n")
+        report(f"### CLA declaration for {account}\n\n```text\n{declaration}\n```\n")
 
 
 def api(*args):
@@ -295,6 +298,14 @@ def publish(repo, sha, state, description):
     )
 
 
+def success_description(pr, accounts):
+    if accounts:
+        return "External contribution checks passed. The owner is exempt for their own work."
+    if login(pr["user"]) == OWNER:
+        return "Owner exempt for own work. No CLA comment or sign-off required."
+    return "Approved project bot. No CLA comment or sign-off required."
+
+
 def run(repo, number):
     pr_path = f"repos/{repo}/pulls/{number}"
     comments_path = f"repos/{repo}/issues/{number}/comments?per_page=100"
@@ -305,15 +316,19 @@ def run(repo, number):
     head_sha = pr["head"]["sha"]
     publish(repo, head_sha, "pending", "Checking the contribution licence.")
     try:
-        comments = pages(comments_path)
         commits = pages(f"{pr_path}/commits?per_page=100")
+
         @cache
         def resolve_coauthors(commit):
             return coauthor_logins(repo, commit)
 
-        history = history_for(repo, required_accounts(pr, commits, resolve_coauthors))
+        accounts = required_accounts(pr, commits, resolve_coauthors)
+        comments = pages(comments_path) if accounts else []
+        history = history_for(repo, accounts) if accounts else {}
         accepted = accepted_with_history(comments, repo, number, history)
         report_declarations(repo, history, accepted)
+        # Missing or unlinked authors may also produce an empty account set.
+        # Always check every identity and the complete current head.
         problems = check(pr, commits, comments, resolve_coauthors, accepted=accepted)
         if not problems:
             open_pulls = pages(f"repos/{repo}/pulls?state=open&base=main&per_page=100")
@@ -322,14 +337,16 @@ def run(repo, number):
             current = api(pr_path)
             if not targets_main(current) or current["head"]["sha"] != head_sha:
                 problems.append("The pull request changed during the check.")
-            if accepted != accepted_with_history(pages(comments_path), repo, number, history):
+            if accounts and accepted != accepted_with_history(pages(comments_path), repo, number, history):
                 problems.append("The CLA declarations changed during the check.")
         if problems:
             for problem in problems:
                 print(f"::error::{problem}")
             publish(repo, head_sha, "failure", "Contribution licence check failed. See CONTRIBUTING.md.")
             return 1
-        publish(repo, head_sha, "success", "Contribution licence requirements satisfied.")
+        description = success_description(pr, accounts)
+        report(description)
+        publish(repo, head_sha, "success", description)
         return 0
     except Exception:
         publish(repo, head_sha, "error", "Could not verify the contribution licence.")

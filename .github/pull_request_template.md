@@ -13,6 +13,7 @@ Keep private media, screenshots, traces and local paths out of the PR.
 ## Provenance
 
 Identify any third-party sources and licences, AI assistance and review.
-Preserve external authorship and sign-offs. Follow the [contribution
-instructions](https://github.com/metaneutrons/rumiga/blob/main/CONTRIBUTING.md#contribution-licence)
-for individual acceptance comments.
+The owner (`metaneutrons`) needs no CLA comment or sign-off for their own
+work, including on forks. Preserve external authorship and sign-offs.
+External contributors must follow the [acceptance instructions](https://github.com/metaneutrons/rumiga/blob/main/CONTRIBUTING.md#contribution-licence)
+even when the owner opens the PR.

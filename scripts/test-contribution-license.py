@@ -164,6 +164,45 @@ class ContributionLicenceTests(unittest.TestCase):
             with self.subTest(internal=internal):
                 self.assertEqual(check(pr(OWNER, [c], internal=internal), [c], []), [])
 
+    def test_owner_only_run_verifies_head_without_requesting_a_declaration(self):
+        for internal in (True, False):
+            with self.subTest(internal=internal):
+                c = commit(OWNER)
+                pull = pr(OWNER, [c], internal=internal)
+                pull.update(number=1, state="open")
+                pull["base"]["ref"] = "main"
+                responses = {
+                    "repos/owner/repo/pulls/1/commits?per_page=100": [c],
+                    "repos/owner/repo/pulls?state=open&base=main&per_page=100": [pull],
+                }
+                run = CHECKER["run"]
+                status = Mock()
+                summary = Mock()
+                with patch.dict(run.__globals__, {
+                    "api": lambda _: pull,
+                    "pages": responses.__getitem__,
+                    "publish": status,
+                    "report": summary,
+                    "history_for": Mock(side_effect=AssertionError("owner history requested")),
+                }):
+                    self.assertEqual(run("owner/repo", 1), 0)
+                    self.assertEqual(status.call_args.args[1:3], (c["sha"], "success"))
+                    summary.assert_called_once_with(status.call_args.args[3])
+                    self.assertIn("Owner exempt", status.call_args.args[3])
+                    self.assertIn("No CLA comment or sign-off required", status.call_args.args[3])
+                    pull["commits"] = 2
+                    with patch("builtins.print"):
+                        self.assertEqual(run("owner/repo", 1), 1)
+                    self.assertEqual(status.call_args.args[2], "failure")
+
+    def test_unlinked_author_cannot_claim_the_owner_exemption(self):
+        c = commit(OWNER)
+        c["author"] = None
+        pull = pr(OWNER, [c], internal=True)
+        self.assertTrue(check(pull, [c], []))
+        c = commit(OWNER, trailers=f"Co-authored-by: {OWNER} <unknown@example.org>")
+        self.assertTrue(check(pr(OWNER, [c]), [c], []))
+
     def test_owner_followup_does_not_exempt_external_author(self) -> None:
         external = commit("alice", sha="external")
         owner = commit(OWNER, sha="owner")
@@ -253,6 +292,7 @@ class ContributionLicenceTests(unittest.TestCase):
             "pages": responses.__getitem__,
             "history_for": lambda _, accounts: {account: [] for account in accounts},
             "publish": lambda _, sha, state, description: published.append((sha, state)),
+            "report": Mock(),
         }):
             self.assertEqual(run("owner/repo", 1), 0)
         self.assertEqual(published, [(c["sha"], "pending"), (c["sha"], "success")])
