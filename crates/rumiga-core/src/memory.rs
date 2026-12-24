@@ -655,10 +655,17 @@ impl AmigaMemory {
         }
     }
 
+    // Sample RDRAM at the transfer, before changing the shadow or
+    // queuing a raster event.
+    pub(crate) fn accepts_custom_write(&self, offset: u16) -> bool {
+        !(custom::COLOR00..=custom::COLOR31).contains(&offset)
+            || !custom::palette_read_mode(self.config.aga, self.read_custom_reg(custom::BPLCON2))
+    }
+
     /// Write a custom chip register by word offset (0x000–0x1FE).
     pub fn write_custom_reg(&mut self, offset: u16, value: u16) {
         let idx = (offset / 2) as usize;
-        if idx < CUSTOM_REG_COUNT {
+        if idx < CUSTOM_REG_COUNT && self.accepts_custom_write(offset) {
             self.custom_regs[idx] = value;
             self.reg_write_log.push((offset, value));
         }
@@ -961,7 +968,7 @@ impl AmigaMemory {
         if (CUSTOM_BASE..CUSTOM_END).contains(&addr) {
             let offset = ((addr - CUSTOM_BASE) & 0x1FE) as u16;
             let idx = (offset / 2) as usize;
-            if idx < CUSTOM_REG_COUNT {
+            if idx < CUSTOM_REG_COUNT && self.accepts_custom_write(offset) {
                 if addr & 1 == 0 {
                     // High byte write — store, wait for low byte
                     self.custom_regs[idx] =
@@ -1100,8 +1107,7 @@ impl AddressBus for AmigaMemory {
             let idx = (offset / 2) as usize;
             if idx < CUSTOM_REG_COUNT {
                 let val = value;
-                self.custom_regs[idx] = val;
-                self.reg_write_log.push((offset, val));
+                self.write_custom_reg(offset, val);
 
                 // Immediately update readable shadow for set/clear registers
                 let bits = val & 0x7FFF;

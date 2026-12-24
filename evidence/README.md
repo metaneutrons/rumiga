@@ -34,7 +34,7 @@ Use Python 3.12+, Rust, a 64-bit little-endian build host, a graphical session
 and the native dependencies for building FS-UAE. Tested on Apple Silicon with
 Xcode and Homebrew (including SDL2, gettext, GLib, libmpeg2 and pkg-config).
 Download the [FS-UAE 3.2.35 source release](https://github.com/FrodeSolheim/fs-uae/releases/download/v3.2.35/fs-uae-3.2.35.tar.xz).
-The build verifies its SHA-256, instruments both CPU loops and the field boundary and builds locally
+The build verifies its SHA-256, instruments both CPU loops, the field boundary and video output, and builds locally
 with JIT disabled. Run the build once, using the path to your archive.
 
 ```sh
@@ -418,7 +418,8 @@ inside the device advance at the field edge. In field 4,250 a stalled
 `RTS` at `$006174` retires after VSYNC, by which time the blitter has
 changed a word at `$062856`. Both memories also matched at the next
 dispatch, `$006064`. The standard trace checks execution and timing.
-Pixel and audio output equality and later gameplay remain untested.
+See the [pixel comparison](#game-pixels-against-fs-uae) for video output.
+Audio and later gameplay remain untested.
 
 ### Super Stardust
 
@@ -1001,6 +1002,297 @@ A separate diagnostic run sampled the full 2 MiB of Chip RAM at
 50-field intervals from field 7,450 through 8,100. All 14 Rumiga
 samples matched the FS-UAE memory dumps byte for byte. The standard
 replay compares CPU and chipset traces without dumping memory.
+
+### Game pixels against FS-UAE
+
+Use the private ROMs, ADFs and pinned FS-UAE build described above. Rebuild
+with the current [probe](../scripts/fsuae/probe.inc) if the local build
+predates pixel capture. The two references need about 10 GiB combined.
+They live under `target/uae/game-boots/<game>/level/pixels/`, separate
+from the execution traces.
+
+```sh
+for game in turrican2 stardust; do
+    python3 -B scripts/fsuae/record.py --game "$game" --level --pixels &&
+    python3 -B scripts/fsuae/compare.py --game "$game" --level --pixels
+done
+```
+
+Add `--check` to the comparison to require the pinned reference SHA-256
+and zero differing pixels. Both strict pixel checks currently fail.
+The [comparator](../desktop/examples/uae_trace/pixels.rs) writes
+`pixel-differences.csv` with a count for every field and the first
+difference in raster order, including both RGB565 values. The separate
+execution checks still use `--level --check` without `--pixels`.
+
+| Replay from reset | Identical fields | Differing pixels | First difference (FS-UAE / Rumiga) |
+| --- | ---: | ---: | --- |
+| Turrican II | 4,248 / 4,250 | 392 / 1,828,112,000 | Field 502, (138, 94), VPOS 73, `$0000` / `$9BB1` |
+| Super Stardust | 8,098 / 8,100 | 60 / 3,484,166,400 | Field 6,655, (216, 382), VPOS 217, `$FFFF` / `$FFFE` |
+
+#### Bitplane fetch control
+
+The default FS-UAE build can read a block of bitplane data after the CPU
+or blitter has overwritten words that the beam has already fetched. To
+isolate this effect, build a second copy from the same verified archive.
+The [control](../scripts/fsuae/build.py) changes one condition in
+`custom.cpp`. At every `decide_fetch_ce` call within the vertical limit,
+it advances `decide_fetch(hpos)` even if both `line_cyclebased` and
+`blitter_dangerous_bpl` are clear. This applies from reset to the end of
+each replay. There are no game, field or scanline filters.
+
+```sh
+python3 -B scripts/fsuae/build.py /path/to/fs-uae-3.2.35.tar.xz --fetch-control
+for game in turrican2 stardust; do
+    python3 -B scripts/fsuae/record.py --game "$game" --level --pixels --fetch-control &&
+    python3 -B scripts/fsuae/compare.py --game "$game" --level --pixels --fetch-control --check
+done
+```
+
+The separate build lives in `target/uae/fetch-control/`. Its captures
+use `level/pixels-fetch-control/` and require another 10 GiB. Each has
+its own [pinned hash](../scripts/fsuae/record.py). Both comparisons use
+the same Rumiga binary, input, disk changes and strict pixel comparator.
+The control leaves the default captures and checks unchanged. Two independent
+control builds produced byte-identical captures. Rumiga matched all
+1,828,112,000 Turrican II pixels and all 3,484,166,400 Super Stardust
+pixels with `--fetch-control --check`.
+
+Comparing the two FS-UAE captures directly gives these differences
+across the entire 12,350 fields. VPOS counts Amiga scanlines. The pixel
+count includes both output rows of each line.
+
+| Replay | Field | VPOS with differences | Changed RGB565 pixels |
+| --- | ---: | --- | ---: |
+| Turrican II | 502 | 73–76 | 372 |
+| Turrican II | 3,852 | 247–248 | 20 |
+| Super Stardust | 6,655 | 217 and 225 | 56 |
+| Super Stardust | 6,656 | 135 | 4 |
+
+#### DMA reservations and memory reads
+
+In FS-UAE 3.2.35 `custom.cpp`, `is_bitplane_dma` determines who owns
+a bus slot from the cycle diagram. The renderer can defer the memory
+read. When both guards in `decide_fetch_ce` are clear, `finish_decisions`
+can advance the outstanding fetches to the end of the line through
+`decide_fetch_safe`. This also affects individual reads in `fetch`
+before the unrolled loop in `update_fetch`. Disabling the loop alone
+would leave the delay in place. In Rumiga, [DMA arbitration](../crates/rumiga-core/src/emulator/dma.rs)
+and [bitplane reads](../crates/rumiga-core/src/playfield/dma.rs) use
+the same plane schedule. The shifter keeps the word read at that slot.
+
+A separate diagnostic build logged the cycle diagram at each CE callback,
+the words at the point of the scalar or block read, and intervening CPU and
+blitter writes. Both default capture hashes were unchanged. On the nine
+lines above, the plane, slot and sequence of word addresses agreed
+with Rumiga. Each AGA transfer here contains four 16-bit words.
+
+| Replay | Reserved slots | Words compared | Words with different values | Later writer |
+| --- | ---: | ---: | ---: | --- |
+| Turrican II | 612 | 612 | 17 | CPU |
+| Super Stardust | 120 | 480 | 15 | Blitter |
+
+For all 32 differing words the FS-UAE update ran at horizontal position
+227 with both guards clear. Applying only writes between the reservation
+and that update to the value latched by Rumiga reproduced the FS-UAE
+word in every case. These measurements explain the renderer difference.
+Establishing physical bus timing would require a hardware trace.
+
+#### Raster timing evidence
+
+Run the 14 synthetic PAL audit cases without private inputs with
+`cargo test --locked -p rumiga-core --lib audit_`. The
+[raster tests](../crates/rumiga-core/src/emulator/scanline/raster_tests.rs)
+exercise the A500 and A1200 bus paths. A Copper WAIT followed by a PF2PRI
+change must leave the earlier pixel red and turn the later one green.
+Sprite DMA in slots 21 and 23 must see words 3 and 4 even if a CPU stall
+has already advanced the blitter beyond those slots. The
+[shifter tests](../crates/rumiga-core/src/playfield/shifter_tests.rs)
+check half-bright output, fine positioning, palette selection and wide
+transfers. The full core suite also checks unaligned pointers, the Copper
+read path, sprite bank changes and right-edge color sources.
+
+The register definitions come from the [Amiga Hardware Reference Manual,
+third edition](https://www.ikod.se/wp-content/uploads/2020/08/Amiga_Hardware_Reference_Manual_3rd_Edition.pdf)
+(chapters 3, 6 and 7 and appendix A) and the [Lisa 391227-01 specification,
+section 2.1](https://www.devili.iki.fi/mirrors/haynie/chips/aa/lisaspec.pdf#page=6).
+Source inspection of WinUAE `07491870` informed the AGA
+[fetch word selection](https://github.com/tonioni/WinUAE/blob/07491870b61a20a4b6febf977dacbc2bec25437e/custom.cpp#L9134-L9151),
+[palette reads](https://github.com/tonioni/WinUAE/blob/07491870b61a20a4b6febf977dacbc2bec25437e/custom.cpp#L4208-L4230)
+and [distinct sprite bank and XOR phases](https://github.com/tonioni/WinUAE/blob/07491870b61a20a4b6febf977dacbc2bec25437e/drawing.cpp#L3997-L4094).
+In particular, the repeated word for aligned FMODE 2 is a WinUAE
+expectation. These tests do not establish physical chip timing. The game
+replays below use the FS-UAE 3.2.35 captures.
+
+In Turrican II field 722, VPOS 295, `CLR.W COLOR00` at `$005C54` reads
+the destination before clearing it. FS-UAE's `custom_wget_1` strobes
+the write-only OCS color register with the preceding bus word `$2F09`.
+The trace records `$F09` in slot 190 and zero in slot 194. The
+[palette tests](../crates/rumiga-core/src/emulator/scanline/palette.rs)
+reproduce the 16-pixel span at x=576–591 and the byte-read behavior.
+In field 3,852, VPOS 247, BPL1 reads `$786E` from `$01D9A8` in slot 127.
+The CPU writes `$26` to `$01D9A9` in slot 178. The deferred read sees
+`$7826`. BPL2 reads `$0400` from `$01DD38` in slot 123, before a CPU
+write of `$40` to `$01DD39` in slot 186. The deferred read sees `$0440`.
+The byte-store test moves the CPU grants to either side of slot 127
+to check exactly which byte reaches the shifter.
+
+In Super Stardust field 6,655, the first mismatch before the fix was
+at x=234, VPOS 222. Both blitters wrote `$3DD2` to `$188EA2` in
+slot 75 of line 219 and `$7FD2` in slot 53 of line 224. A CPU wait
+left the blitter 1,812 base clocks ahead of the start of line 222.
+Rumiga showed the later word two lines early. The
+[scanline test](../crates/rumiga-core/src/emulator/scanline.rs)
+checks writes on both sides of a 64-bit fetch. The core retains
+overwritten words until the raster catches up, including across
+suspend and restore.
+
+With the fix, the first difference is on line 217. The control reads
+`$989E` from `$188860` in slot 95 before the blitter writes `$9976`
+in slot 129. In field 6,656, line 135, the control reads `$CDFE`
+from `$1821F4` in slot 159 before the write of `$CDB3` in slot 203.
+
+In Super Stardust field 5,098, a diagnostic trace of FS-UAE 3.2.35
+shows the CPU writing `$0100` to BPLCON2 on line 0, slot 32. In AGA
+palette read mode (`RDRAM`), `custom.cpp` (`COLOR_WRITE`) ignores
+the Copper's writes of `$0FFF` to COLOR01 on line 0, slot 168 and
+`$0008` to COLOR00 on line 168, slot 8. Both entries stay black.
+Previously Rumiga displayed seven lines of 640 pixels in color,
+accounting for 8,960 differences after line doubling. On line 0 of
+field 5,099 the Copper clears RDRAM in slot 24 and writes the colors
+again. Both fields now match. The [palette tests](../crates/rumiga-core/src/emulator/scanline/palette.rs)
+cover CPU and Copper transfers, queued writes, AGA bank and nibble
+selection, and the OCS behavior with bit 8 set.
+
+The [blitter tests](../crates/rumiga-core/src/emulator.rs) cover the
+first incorrect memory transfer behind Turrican II fields 2,540–2,695.
+In field 2,539 the game starts a four-word, 196-row copy with BLTSIZE
+`$3104` and BLTDMOD `$0021`. FS-UAE 3.2.35 `custom.cpp` masks bit 0
+of BLTAMOD, BLTBMOD, BLTCMOD and BLTDMOD before sign extension. A row
+advances the destination by 40 bytes. Rumiga advanced by 41, leaving
+1,937 different bytes in Chip RAM. The first was at `$064A59`.
+A separate probe now matches all 512 KiB at fields 2,538–2,542 and
+2,600. All 156 affected fields match the pinned pixel reference.
+
+Field 502 has different causes on the two machines.
+
+- On the A500, BPL4 fetches `$FEF0` from `$061CE8` in slot 73 of
+  VPOS 73. The CPU clears the word in slot 80. In a diagnostic build,
+  FS-UAE's `long_fetch_16` read the cleared word in a batch at slot 227.
+  Its output through field 502 matched the pinned capture byte for byte.
+  Advancing `decide_fetch(hpos)` before CPU Chip RAM stores on lines
+  70–90 in a separate control run restored the original word and
+  eliminated all 372 pixel differences in that field. The standard
+  comparison retains the original reference. Rumiga keeps the word
+  fetched at its DMA slot. This is a timing comparison between emulators.
+- On the A1200, the CPU writes BPLCON0 `$0200` over `$4600` in slot 189
+  of VPOS 49. Dual playfield mapping ends at x=572. The last reads
+  of BPL3 and BPL1 occur in slots 189 and 191. The block at 192
+  disables the shifter at x=586 despite a three-pixel scroll delay.
+  See `custom.cpp` (`BPLCON0_Denise`, `bpldmainitdelay`,
+  `beginning_of_plane_block`, `update_denise`) and `drawing.cpp`
+  (`pfield_expand_dp_bplconx`). The [scanline tests](../crates/rumiga-core/src/emulator/scanline/palette.rs)
+  check both boundaries and the A500 read before the clear.
+
+The first discrepancies used to occur during Kickstart. Both machines
+now match FS-UAE across those entire fields. The A500 write of `$0444`
+to COLOR00 at `$FC0130` takes effect at x=20 on line 205 of field 17.
+The A1200 write of `$0111` at `$F8019C` takes effect at x=660 on line
+302 of field 10. Previously the new color covered the whole line.
+
+The [palette tests](../crates/rumiga-core/src/emulator/scanline/palette.rs)
+execute synthetic stores at the measured clocks. FS-UAE 3.2.35
+`custom.cpp` (`COLOR_WRITE`, `record_color_change2`) records the register
+bank and beam position when the bus transfers the word. Rumiga now
+orders CPU stores and Copper moves on that timeline. Sprite pixels use
+the palette at their horizontal position, and writes to higher AGA
+banks leave the first 32 colors intact.
+
+The [shifter tests](../crates/rumiga-core/src/playfield/shifter_tests.rs)
+use synthetic bit patterns at the source positions of two measured edges.
+In Turrican II field 242, VPOS 150, the Copper changes DDFSTRT from
+`$38` to `$28` at slot 124 and BPLCON1 from zero to one at slot 136.
+Applying the final registers to the entire line moved an earlier edge
+from x=180 to x=164. In Super Stardust field 178, VPOS 124, DIW opens at
+129 but the first bitplane block starts at 145. The edge now appears at
+x=154 instead of x=122. Both complete fields match the reference.
+
+FS-UAE 3.2.35 `custom.cpp` (`beginning_of_plane_block`, `update_denise`,
+`compute_toscr_delay`, `do_delays`) provides the timing model. Rumiga
+records a load for each BPL1DAT fetch, using the fetch width, resolution
+and independent odd and even scroll phases at that point. DIW clips the
+result. A scroll change while an already fetched block waits for its
+load phase is outside this model. In `drawing.cpp`, `pfield_init_linetoscr`
+and `draw_sprites_1` both apply DIW_DDF_OFFSET. The [sprite tests](../crates/rumiga-core/src/sprites.rs)
+check the resulting edges at x=654 and x=178.
+
+Super Stardust also uses dual playfields during startup and eight planes
+with 64-bit fetches in the first level. See `drawing.cpp` (`gen_pfield_tables`),
+`genlinetoscr.cpp` (`CMODE_DUALPF`) and `custom.cpp` (`custom_wput_1`,
+`BPLxPTH`, `BPLxPTL`). The tests cover playfield priority, transparent
+pixels, the AGA second playfield palette offset and the two upper index
+bits from the separate BPL7 and BPL8 pointers at `$DFF0F8–$DFF0FE`.
+
+The [palette](../crates/rumiga-core/src/emulator/scanline/palette.rs),
+[sprite](../crates/rumiga-core/src/emulator/scanline/sprite_tests.rs)
+and shifter tests reproduce the following PAL observations against FS-UAE 3.2.35.
+
+- In Turrican II field 243, the first COLOR00 writes on VPOS 147 at slots
+  2 and 6 affect the preceding row at x=732 and x=748. The reference
+  changes from `$F900` to `$F880` at x=732. In `custom.cpp`,
+  `record_color_change` also records early writes at the end of the
+  previous line. Rumiga retains the final 30 color sources across
+  scanline boundaries, including suspend and restore. This preserves
+  half-bright selection, the input to bitplane XOR and the sprite bank
+  selector for early BPLCON4 changes. The desktop v1 adapter stores
+  30 words and omits the extension when the horizontal window latch is
+  clear and every source is zero.
+- In Super Stardust field 353, VPOS 130, x=198, sprite 4 obscured PF1
+  with white. With BPLCON2=`$0041`, PF2 is transparent at this pixel
+  and PF1 wins over sprite pair 2. The output is now `$8B2C`.
+  See `drawing.cpp` (`gen_pfield_tables`, `render_sprites`) for priority
+  and `custom.cpp` (`expand_sprres`, `SPRxCTLPOS`, `record_sprite`,
+  `isbrdblank`, `issprbrd`) for resolution, attachment and borders.
+  In field 7,951 at VPOS 52, BPLCON3=`$00A0` selects hires sprites
+  and a blank border. The two attached pairs start at hardware
+  positions 138 and 416.
+- In Super Stardust field 2,729, VPOS 104, sprite 3 at horizontal
+  position 9 also reaches x=744 at the right edge. See `custom.cpp`
+  (`decide_sprites`) for the wrap range and the FMODE restrictions.
+  The SHRES sprite conversion follows `record_sprite_1`. For the pinned
+  hires buffer it keeps samples 0, 1, 4, 5 and so on within each word.
+  This describes the FS-UAE renderer, not a hardware measurement.
+- In Turrican II field 440, VPOS 40, a stop at 465 exceeds the PAL counter
+  limit of 455. The display window remains open across lines, revealing
+  prefetched data at x=68. In Super Stardust field 2,789, VPOS 100,
+  BPLCON0=`$1040` selects superhires. This forces a stop at line end
+  even with the same DIWSTOP setting. The next line clips sprite 2 at
+  x=20. See `custom.cpp` (`decide_diw`, `finish_decisions`,
+  `HARD_DDF_LIMITS_DISABLED`).
+
+The summary also isolates the interval starting with the first level input.
+
+| Input through end of replay | Fields (inclusive) | Differing pixels | Share |
+| --- | --- | ---: | ---: |
+| Turrican II, move right | 4,151–4,250 | 0 / 43,014,400 | 0.00% |
+| Super Stardust, fire | 7,951–8,100 | 0 / 64,521,600 | 0.00% |
+
+Both modes use the same field-indexed input and disk changes. In FS-UAE
+3.2.35, `vsync_handler_pre` handles input before redraw. The probe reads
+the draw buffer after redraw and before `framewait`. It requests a full
+redraw of the next field with `notice_screen_contents_lost`. Without it,
+two Turrican II reference runs differed in fields 709–711 as FS-UAE reused
+host buffers. With full redraws the repeated references for each game
+matched byte for byte.
+
+Each record contains a little-endian 32-bit field number starting at one
+and 752 × 572 little-endian RGB565 pixels. FS-UAE's eight-bit channels
+are truncated to Rumiga's precision. Coordinates start at (0, 0) in the
+top left at low-resolution position 92 and PAL line 26. Each FS-UAE row
+`y` is compared independently with Rumiga row `y // 2` at stride 754.
+This covers the entire FS-UAE raster, including the border. Rumiga's
+two extra columns and two extra rows have no counterpart. The test
+cannot detect differences below RGB565 precision or in host scaling.
 
 ## Local A500 capture
 

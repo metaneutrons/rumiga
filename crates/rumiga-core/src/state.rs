@@ -158,7 +158,10 @@ impl MachineState {
         {
             return Err(StateError("Copper interrupt"));
         }
-        if !self.blitter.valid_state() {
+        if !self
+            .blitter
+            .valid_state(self.memory.chip_ram.len(), self.total_cycles, self.cpu_lead)
+        {
             return Err(StateError("blitter timing"));
         }
         if !self.floppy.valid_state() || !self.memory.ide.valid_state() {
@@ -172,6 +175,7 @@ impl MachineState {
 
     fn validate_video(&self) -> Result<(), StateError> {
         if self.framebuffer.len() != emulator::FRAMEBUFFER_SIZE
+            || !self.playfield.valid_right_edge()
             || self.chipset.hpos > crate::chipset::HPOS_MAX
             || self.chipset.vpos
                 > self

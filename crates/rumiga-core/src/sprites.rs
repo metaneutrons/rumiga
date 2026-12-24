@@ -11,13 +11,83 @@
     clippy::too_many_arguments
 )]
 
-use crate::playfield::rgb888_to_rgb565;
+use crate::{blitter::ChipRamRead, playfield::rgb888_to_rgb565};
 
 /// Number of hardware sprites.
 pub const NUM_SPRITES: usize = 8;
 
 /// Width of each sprite in pixels.
 pub const SPRITE_WIDTH: u32 = 16;
+
+/// Keep the winning pair until the playfield priority is known. Attached
+/// sprites use a four-bit color, so the palette index alone loses the pair.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SpritePixel {
+    pub pair: u8,
+    pub index: u8,
+    pub odd_bank: bool,
+}
+
+impl SpritePixel {
+    pub(crate) const fn bank(odd: bool, bplcon4: u16) -> u16 {
+        if odd {
+            (bplcon4 & 15) << 4
+        } else {
+            bplcon4 & 0xf0
+        }
+    }
+
+    // FS-UAE 3.2.35 drawing.cpp render_sprites. Channels arrive in
+    // ascending channel order (sprite zero wins). A transparent channel
+    // emits no pixel. Attached partners contribute two bits each.
+    pub fn merge(&mut self, other: Self, attached: bool) {
+        if self.index == 0 || other.pair < self.pair {
+            *self = other;
+        } else if attached && self.pair == other.pair {
+            self.index |= other.index;
+        }
+    }
+}
+
+/// Convert sprite positions into the output raster before mixing pairs.
+#[derive(Clone, Copy)]
+pub(crate) struct SpriteRaster {
+    left: usize,
+    scale: usize,
+    resolution: u16,
+    aga: bool,
+}
+
+impl SpriteRaster {
+    // FS-UAE 3.2.35 custom.cpp expand_sprres and SPRxCTLPOS.
+    pub fn display(bplcon0: u16, bplcon3: u16, aga: bool) -> Self {
+        let resolution = if aga {
+            match (bplcon3 >> 6) & 3 {
+                0 => u16::from(bplcon0 & 0x40 != 0),
+                n => n - 1,
+            }
+        } else {
+            0
+        };
+        Self {
+            left: usize::from(crate::playfield::DISPLAY_LEFT_HPOS) * 2,
+            scale: 2,
+            resolution,
+            aga,
+        }
+    }
+
+    fn start(self, sprite: &SpriteState, fmode: u16) -> usize {
+        let fine = usize::from(self.aga && sprite.ctl & 0x10 != 0);
+        let mut x = usize::from(SpriteEngine::hstart(sprite)) * self.scale + fine;
+        // FS-UAE 3.2.35 decide_sprites: positions 2..=9 can also
+        // trigger before horizontal blank. Test before DIW_DDF_OFFSET.
+        if x < self.left && fmode & 0x8080 == 0 && (2 * self.scale..=9 * self.scale).contains(&x) {
+            x += usize::from(crate::events::LINE_CLOCKS) * 2 * self.scale;
+        }
+        x + usize::from(crate::playfield::DIW_DDF_OFFSET) * self.scale
+    }
+}
 
 /// State of a single hardware sprite.
 #[derive(Debug, Clone, Copy)]
@@ -149,18 +219,31 @@ impl SpriteEngine {
         chips.aga && start >= 0x18 && h >= start && pf.dma_line(chips)
     }
 
-    pub(crate) fn clock_slot(
+    /// Fetch sprite DMA data from the chip RAM word visible at `clock`.
+    pub(crate) fn clock_slot_at(
         &mut self,
         chips: &crate::chipset::CustomChipState,
         pf: &crate::playfield::PlayfieldState,
         h: u16,
-        ram: &[u8],
+        ram: &ChipRamRead<'_>,
+        clock: u64,
+    ) {
+        let mut read_word = |address| ram.read_word(address as u32, clock);
+        self.clock_slot_with_reader(chips, pf, h, &mut read_word);
+    }
+
+    fn clock_slot_with_reader(
+        &mut self,
+        chips: &crate::chipset::CustomChipState,
+        pf: &crate::playfield::PlayfieldState,
+        h: u16,
+        read_word: &mut impl FnMut(usize) -> u16,
     ) {
         if let Some(fetch) = self.fetch_slot(chips, h) {
             if Self::dma_blocked(chips, pf, h) {
                 self.sprites[fetch.index].active = !fetch.control;
             } else {
-                self.fetch_timed_slot(chips, fetch, ram, pf.fmode);
+                self.fetch_timed_slot_with_reader(chips, fetch, read_word, pf.fmode);
             }
         }
     }
@@ -212,6 +295,7 @@ impl SpriteEngine {
         )
     }
 
+    #[cfg(test)]
     fn fetch_timed_slot(
         &mut self,
         chips: &crate::chipset::CustomChipState,
@@ -219,7 +303,18 @@ impl SpriteEngine {
         ram: &[u8],
         fmode: u16,
     ) {
-        self.fetch_dma_slot(fetch, ram, fmode);
+        let mut read_word = |address| Self::read_word(ram, address);
+        self.fetch_timed_slot_with_reader(chips, fetch, &mut read_word, fmode);
+    }
+
+    fn fetch_timed_slot_with_reader(
+        &mut self,
+        chips: &crate::chipset::CustomChipState,
+        fetch: SpriteFetch,
+        read_word: &mut impl FnMut(usize) -> u16,
+        fmode: u16,
+    ) {
+        self.fetch_dma_slot_with_reader(fetch, read_word, fmode);
         // FS-UAE do_sprites_1 calls sprstartstop after loading CTL.
         // VSTOP wins a tie. The VBLANK reload leaves DMA inactive.
         if fetch.control
@@ -243,13 +338,23 @@ impl SpriteEngine {
     // AGA transfers up to four words in a slot. POS and CTL latch only
     // the first word of each transfer, but the pointer skips the rest.
     fn fetch_dma_slot(&mut self, fetch: SpriteFetch, ram: &[u8], fmode: u16) {
+        let mut read_word = |address| Self::read_word(ram, address);
+        self.fetch_dma_slot_with_reader(fetch, &mut read_word, fmode);
+    }
+
+    fn fetch_dma_slot_with_reader(
+        &mut self,
+        fetch: SpriteFetch,
+        read_word: &mut impl FnMut(usize) -> u16,
+        fmode: u16,
+    ) {
         let sprite = &mut self.sprites[fetch.index];
         let addr = sprite.pt as usize;
         let words = Self::words_per_slot(fmode);
         sprite.pt = sprite.pt.wrapping_add((2 * words) as u32);
         sprite.active = !fetch.control;
         if fetch.control {
-            let value = Self::read_word(ram, addr);
+            let value = read_word(addr);
             if fetch.second {
                 sprite.ctl = value;
                 sprite.armed = true;
@@ -264,7 +369,7 @@ impl SpriteEngine {
             };
             *data = [0; 4];
             for (i, word) in data[..words].iter_mut().enumerate() {
-                *word = Self::read_word(ram, addr + 2 * i);
+                *word = read_word(addr + 2 * i);
             }
         }
     }
@@ -344,6 +449,30 @@ impl SpriteEngine {
         bplcon4: u16,
         fmode: u16,
     ) {
+        let raster = SpriteRaster {
+            left: usize::from(display_left_hpos) * usize::from(horizontal_scale),
+            scale: usize::from(horizontal_scale),
+            resolution: 0,
+            aga: false,
+        };
+        self.visit_pixels(sprite_idx, raster, fmode, |x, pixel, _| {
+            if let Some(dest) = line_buffer.get_mut(x) {
+                let bank = SpritePixel::bank(pixel.odd_bank, bplcon4) as u8;
+                let rgb = crate::playfield::palette_rgb(color_aga, colors, bank | pixel.index);
+                *dest = rgb888_to_rgb565(rgb);
+            }
+        });
+    }
+
+    // Leave palette lookup to the compositor. The same sprite can span
+    // multiple CPU and Copper colour changes on one scanline.
+    pub(crate) fn visit_pixels(
+        &self,
+        sprite_idx: usize,
+        raster: SpriteRaster,
+        fmode: u16,
+        mut pixel: impl FnMut(usize, SpritePixel, bool),
+    ) {
         let Some(sprite) = self.sprites.get(sprite_idx) else {
             return;
         };
@@ -351,16 +480,23 @@ impl SpriteEngine {
             return;
         }
 
-        let hstart = Self::hstart(sprite);
-        let spr_bank = if sprite_idx.is_multiple_of(2) {
-            bplcon4 & 0x0F
-        } else {
-            (bplcon4 >> 4) & 0x0F
-        };
-        let palette_base = (spr_bank as usize) * 16 + (sprite_idx / 2) * 4;
+        let hstart = raster.start(sprite, fmode);
+        let repeat = (raster.scale >> raster.resolution).max(1);
+        let odd = !sprite_idx.is_multiple_of(2);
+        let attached = self.sprites[sprite_idx | 1].ctl & 0x80 != 0;
+        let pair = (sprite_idx / 2) as u8;
+        let base = if attached { 0 } else { pair * 4 };
 
         let width = 16 * Self::words_per_slot(fmode);
+        // FS-UAE 3.2.35 record_sprite_1 masks bit 1 when reducing
+        // superhires sprites to hires. Transparent samples also advance x.
+        let mut next = hstart;
         for pixel_idx in 0..width {
+            if raster.resolution == 2 && pixel_idx & 2 != 0 {
+                continue;
+            }
+            let start = next;
+            next += repeat;
             let word_idx = pixel_idx / 16;
             let bit_in_word = 15 - (pixel_idx % 16);
             let a = (sprite.data_a[word_idx] >> bit_in_word) & 1;
@@ -369,27 +505,14 @@ impl SpriteEngine {
             if idx == 0 {
                 continue;
             }
-            let hpos = hstart + pixel_idx as u16;
-            if hpos < display_left_hpos {
-                continue;
-            }
-            let px = usize::from((hpos - display_left_hpos) * horizontal_scale);
-            let color_val = if color_aga[palette_base + idx as usize] == 0
-                && (palette_base + idx as usize) < 32
-                && colors[palette_base + idx as usize] != 0
-            {
-                let c12 = colors[palette_base + idx as usize];
-                let r = ((c12 >> 8) & 0xF) as u32;
-                let g = ((c12 >> 4) & 0xF) as u32;
-                let b = (c12 & 0xF) as u32;
-                (r | (r << 4)) << 16 | (g | (g << 4)) << 8 | (b | (b << 4))
-            } else {
-                color_aga[palette_base + idx as usize]
+            let value = SpritePixel {
+                pair,
+                odd_bank: odd || attached,
+                index: base + ((idx as u8) << if attached && odd { 2 } else { 0 }),
             };
-            let color = rgb888_to_rgb565(color_val);
-            for repeat in 0..horizontal_scale {
-                if let Some(dest) = line_buffer.get_mut(px + usize::from(repeat)) {
-                    *dest = color;
+            for x in start..start + repeat {
+                if let Some(x) = x.checked_sub(raster.left) {
+                    pixel(x, value, attached);
                 }
             }
         }
@@ -581,6 +704,33 @@ mod tests {
         assert_eq!(SpriteEngine::hstart(&s), 0x81);
     }
 
+    // FS-UAE 3.2.35 drawing.cpp draw_sprites_1. The first failing
+    // sprite edges in the PAL replays are at hardware x=418 and 180.
+    #[test]
+    fn sprite_pixels_share_the_playfield_output_phase() {
+        let mut engine = SpriteEngine::new();
+        let mut colors = [0; 32];
+        colors[17] = 0xfff;
+        for (hstart, x) in [(418, 654), (180, 178)] {
+            engine.sprites[0].active = true;
+            engine.sprites[0].pos = hstart / 2;
+            engine.sprites[0].data_a[0] = 0x8000;
+            let mut row = [0; crate::playfield::DISPLAY_WIDTH as usize];
+            engine.render_into_line(
+                &mut row,
+                &[0; 256],
+                &colors,
+                0,
+                crate::playfield::DISPLAY_LEFT_HPOS,
+                2,
+                0x0011,
+                0,
+            );
+            assert_eq!(row.iter().position(|&p| p != 0), Some(x));
+            assert_eq!(&row[x..x + 3], &[0xffff, 0xffff, 0]);
+        }
+    }
+
     #[test]
     fn render_at_correct_position() {
         let mut engine = SpriteEngine::new();
@@ -597,9 +747,9 @@ mod tests {
         let mut buf = [0u16; 256];
         engine.render_into_line(&mut buf, &color_aga, &colors, 0, 0, 1, 0x0011, 0);
 
-        assert_eq!(buf[0x40], amiga_to_rgb565(0x0F00));
-        assert_eq!(buf[0x3F], 0);
-        assert_eq!(buf[0x41], 0);
+        assert_eq!(buf[0x41], amiga_to_rgb565(0x0F00));
+        assert_eq!(buf[0x40], 0);
+        assert_eq!(buf[0x42], 0);
     }
 
     #[test]
@@ -641,7 +791,7 @@ mod tests {
         let mut buf = [0u16; 256];
         engine.render_into_line(&mut buf, &color_aga, &colors, 4, 0, 1, 0x0011, 0);
 
-        assert_eq!(buf[0], amiga_to_rgb565(0x00F0));
+        assert_eq!(buf[1], amiga_to_rgb565(0x00F0));
     }
 
     #[test]

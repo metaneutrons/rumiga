@@ -15,12 +15,14 @@ fn v1_stock_image_has_a_stable_wire_layout() {
 #[test]
 fn v1_preserves_an_explicit_zero_diwhigh_latch() {
     let mut machine = Emulator::new(MemoryConfig::a1200());
+    assert_eq!(machine.playfield.bplcon3, 0x0c00);
     machine.playfield.diwhigh_written = true;
     machine.playfield.diwstop = 0x0281;
     let paused = machine.suspend();
     let image = encode_state(paused.state()).unwrap();
     let loaded = decode_state(&image).unwrap();
     assert!(loaded.state().playfield.diwhigh_written);
+    assert_eq!(loaded.state().playfield.bplcon3, 0x0c00);
     assert_eq!(loaded.state().playfield.display_window().3, 2);
 }
 
@@ -83,7 +85,13 @@ fn v1_populated_images_survive_restore_and_continued_execution() {
         (MemoryConfig::a500(), 6, 514_200_600_u32),
         (MemoryConfig::a1200(), 12, 2_077_267_963_u32),
     ] {
+        let aga = config.aga;
         let mut machine = Emulator::new(config);
+        // The V1 fixture stores an explicit zero PF2 offset. The AGA
+        // reset value is covered by the separate window latch test.
+        if aga {
+            machine.dispatch_register_write(rumiga_core::custom::BPLCON3, 0);
+        }
         machine.enable_a2065(MacAddress::A2065_COMPATIBLE_DEFAULT);
         let mut input = InputRecorder::new();
         input.mouse_move(0, 3, 5);
@@ -391,6 +399,35 @@ fn v1_restores_pending_cia_edges_before_the_next_instruction() {
 }
 
 #[test]
+fn v1_preserves_blitter_writes_ahead_of_the_raster() {
+    let mut state = Emulator::new(MemoryConfig::a1200()).suspend().into_state();
+    state.cpu_lead = 908;
+    state.blitter.spill_writes = vec![(0x100, 140, 0x1234), (0x100, 700, 0x5678)];
+    let paused = decode_state(&encode_state(&state).unwrap()).unwrap();
+    assert_eq!(
+        paused.state().blitter.spill_writes,
+        state.blitter.spill_writes
+    );
+    let mut machine = paused.resume();
+    machine.run_scanline();
+    let paused = machine.suspend();
+    assert_eq!(
+        paused.state().blitter.spill_writes,
+        state.blitter.spill_writes
+    );
+    let mut machine = decode_state(&encode_state(paused.state()).unwrap())
+        .unwrap()
+        .resume();
+    machine.run_scanline();
+    assert_eq!(machine.suspend().state().blitter.spill_writes, []);
+
+    for invalid in [(0x100, 140, 0), (0x100, 908, 0), (0x20_0000, 700, 0)] {
+        state.blitter.spill_writes[1] = invalid;
+        assert!(encode_state(&state).is_err());
+    }
+}
+
+#[test]
 fn v1_resumes_a_paused_blit_with_its_pending_destination_word() {
     use rumiga_core::custom;
     let mut machine = Emulator::new(MemoryConfig::a500());
@@ -539,4 +576,69 @@ fn a1200_warm_instruction_cache_survives_the_v1_round_trip() {
     original.run_scanline();
     restored.run_scanline();
     assert_eq!(restored.state_digest(), original.state_digest());
+}
+
+#[test]
+fn v1_rejects_an_invalid_right_edge_palette_index() {
+    let mut state = Emulator::new(MemoryConfig::a1200()).suspend().into_state();
+    state.playfield.right_edge[0] = 256;
+    assert!(encode_state(&state).is_err());
+}
+
+#[test]
+fn v1_preserves_pending_palette_indices_with_either_window_latch() {
+    for (written, open) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut machine = Emulator::new(MemoryConfig::a1200());
+        machine.playfield.diwhigh_written = written;
+        machine.playfield.horizontal_open = open;
+        machine.playfield.right_edge[..4].copy_from_slice(&[0, 1, 255, u16::MAX]);
+        let paused = machine.suspend();
+        let image = encode_state(paused.state()).unwrap();
+        let restored = decode_state(&image).unwrap().resume();
+        assert_eq!(restored.playfield.diwhigh_written, written);
+        assert_eq!(restored.playfield.horizontal_open, open);
+        assert_eq!(
+            restored.playfield.right_edge,
+            paused.state().playfield.right_edge
+        );
+    }
+}
+
+// An AGA sprite wraps into the visible tail. The next line's Copper
+// changes the sprite bank while this row is still being displayed.
+#[test]
+fn v1_restores_the_pending_sprite_source_before_a_bank_change() {
+    use rumiga_core::custom;
+    let mut machine = Emulator::new(MemoryConfig::a1200());
+    let mut rom = vec![0; 512 * 1024];
+    rom[4..8].copy_from_slice(&0x00f8_0100_u32.to_be_bytes());
+    rom[0x100..0x104].copy_from_slice(&[0x4e, 0x72, 0x27, 0]);
+    machine.load_rom(&rom);
+    machine.chipset.vpos = machine.video_standard().first_visible_line();
+    machine.memory.custom_regs[usize::from(custom::BPLCON0 / 2)] = 1;
+    machine.playfield.bplcon3 = 2;
+    machine.playfield.color_aga[17] = 0x00ff_0000;
+    machine.playfield.color_aga[33] = 0x0000_ff00;
+    let sprite = &mut machine.sprites.sprites[0];
+    sprite.active = true;
+    sprite.pos = 4;
+    sprite.pt = 0x100;
+    machine.memory.chip_ram_mut()[0x100..0x102].fill(0xff);
+    machine.dispatch_register_write(custom::DMACON, 0x8220);
+    machine.run_scanline();
+    assert_eq!(machine.framebuffer()[750], 0xf800);
+    let paused = machine.suspend();
+    let mut restored = decode_state(&encode_state(paused.state()).unwrap())
+        .unwrap()
+        .resume();
+    let mut original = paused.resume();
+    for m in [&mut original, &mut restored] {
+        m.memory.chip_ram_mut()[..8].copy_from_slice(&[1, 0x0c, 0, 0x21, 0xff, 0xff, 0xff, 0xfe]);
+        m.dispatch_register_write(custom::DMACON, 0x8080);
+        m.dispatch_register_write(custom::COPJMP1, 0);
+        m.run_scanline();
+        assert_eq!(m.framebuffer()[750], 0x07e0);
+    }
+    assert_eq!(original.framebuffer(), restored.framebuffer());
+    assert_eq!(original.state_digest(), restored.state_digest());
 }

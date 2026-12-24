@@ -3,6 +3,9 @@
 // Sample live registers without invoking MakeSR or performing guest reads.
 #include <stdint.h>
 #include "disk.h"
+#include "xwin.h"
+#include "drawing.h"
+static const bool pixel_mode = getenv("RUMIGA_PIXELS") != nullptr;
 static uint32_t dispatches;
 static bool complete;
 
@@ -49,18 +52,47 @@ static void rumiga_input(uint32_t frame)
     }
 }
 
-extern "C" int rumiga_sample(uint32_t frame)
+static FILE *trace_file()
 {
-    if (complete) return 1;
-    static const char *fields = getenv("RUMIGA_FIELDS");
-    static const unsigned limit = fields ? strtoul(fields, nullptr, 10) : 1200;
-    complete = frame == limit;
     static FILE *out = fopen(getenv("RUMIGA_TRACE"), "wb");
-    static_assert(sizeof(unsigned long) == 8, "need a 64-bit cycle counter");
-    if (!out || !currprefs.cpu_cycle_exact
-        || (currprefs.cpu_model != 68000 && currprefs.cpu_model != 68020))
-        abort();
+    if (!out) abort();
+    return out;
+}
 
+// FS-UAE rotates host buffers. Force the next field to redraw unchanged
+// lines too, so no result depends on which buffer the host returns.
+void rumiga_pixels(uint32_t frame)
+{
+    if (!pixel_mode) return;
+    static uint32_t previous;
+    const auto &b = gfxvidinfo.drawbuffer;
+    constexpr int width = 752, height = 572;
+    const bool bgra = xredcolors[255] == 0xff0000 && xbluecolors[255] == 0xff;
+    const bool rgba = xredcolors[255] == 0xff && xbluecolors[255] == 0xff0000;
+    if (frame != ++previous || framecnt || !b.bufmem || b.pixbytes != 4
+        || b.outwidth != width || b.outheight != height || b.rowbytes < width * 4
+        || b.xoffset != 92 * 4 || b.yoffset != 26 * 2
+        || (!bgra && !rgba) || xgreencolors[255] != 0xff00) abort();
+
+    FILE *out = trace_file();
+    if (fwrite(&frame, sizeof frame, 1, out) != 1) abort();
+    for (int y = 0; y < height; ++y) {
+        uint16_t line[width];
+        const uint8_t *p = b.bufmem + y * b.rowbytes;
+        for (int x = 0; x < width; ++x, p += 4) {
+            line[x] = ((p[bgra ? 2 : 0] >> 3) << 11)
+                | ((p[1] >> 2) << 5) | (p[bgra ? 0 : 2] >> 3);
+        }
+        if (fwrite(line, sizeof line, 1, out) != 1) abort();
+    }
+    if (fflush(out)) abort();
+    notice_screen_contents_lost();
+}
+
+static void rumiga_cpu(uint32_t frame)
+{
+    FILE *out = trace_file();
+    static_assert(sizeof(unsigned long) == 8, "need a 64-bit cycle counter");
     const uint32_t sr = (regs.t1 << 15) | (regs.t0 << 14) | (regs.s << 13)
         | (regs.m << 12) | (regs.intmask << 8) | (GET_XFLG() << 4)
         | (GET_NFLG() << 3) | (GET_ZFLG() << 2) | (GET_VFLG() << 1) | GET_CFLG();
@@ -82,6 +114,18 @@ extern "C" int rumiga_sample(uint32_t frame)
         row[13+i] = regs.regs[i];
     if (fwrite(row, sizeof(row), 1, out) != 1 || (frame && fflush(out)))
         abort();
+}
+
+extern "C" int rumiga_sample(uint32_t frame)
+{
+    if (complete) return 1;
+    static const char *fields = getenv("RUMIGA_FIELDS");
+    static const unsigned limit = fields ? strtoul(fields, nullptr, 10) : 1200;
+    complete = frame == limit;
+    if (!currprefs.cpu_cycle_exact
+        || (currprefs.cpu_model != 68000 && currprefs.cpu_model != 68020))
+        abort();
+    if (!pixel_mode) rumiga_cpu(frame);
     if (frame) {
         char key[40];
         snprintf(key, sizeof key, "RUMIGA_DF0_AT_%u", frame);
@@ -96,6 +140,7 @@ extern "C" int rumiga_sample(uint32_t frame)
 
 static void rumiga_dispatch()
 {
+    if (pixel_mode) return;
     rumiga_sample(0);
     ++dispatches;
 }

@@ -20,8 +20,8 @@ The portable gate builds m68k through rumiga-core's `no_std` dependency.
 
 The host and portable gates check the same closed set of core dependencies
 in `toolchain/manifest.toml`, including build dependencies. Test-only edges
-are separate. The host gate runs the desktop state codec and file tests with
-`cargo test --locked -p rumiga-desktop --no-default-features --lib`. This
+are separate. The host gate tests desktop state, file handling and the FS-UAE comparator with
+`cargo test --locked -p rumiga-desktop --no-default-features --lib --example uae_trace`. This
 requires neither the web bundle nor native window and networking libraries.
 Normal desktop builds enable the `app` feature by default.
 

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Build a local FS-UAE reference from a verified upstream tarball. No install."""
+import argparse
 import hashlib
 import os
 from pathlib import Path
@@ -14,24 +15,42 @@ VERSION = "3.2.35"
 SHA256 = "f3d3cb8d3df34b0b0125c45a5a3e187ff71050be5dc8455cc4505c0380269117"
 
 
-def insert(path, anchor, text):
+def replace_once(path, anchor, replacement):
     source = path.read_text()
     if source.count(anchor) != 1:
-        raise ValueError(f"Unexpected probe location in {path}")
-    path.write_text(source.replace(anchor, text + anchor))
+        raise ValueError(f"Unexpected source location in {path}")
+    path.write_text(source.replace(anchor, replacement))
 
 
-def build(archive):
+def insert(path, anchor, text):
+    replace_once(path, anchor, text + anchor)
+
+
+def enable_fetch_control(custom):
+    # Keep the vertical limit. Advance existing bitplane reads at every
+    # cycle-exact callback, before later Chip RAM writes become visible.
+    replace_once(custom, "if ((line_cyclebased || blitter_dangerous_bpl) && vpos < current_maxvpos ())",
+                 "if (vpos < current_maxvpos ())")
+
+
+def build_root(output, fetch_control):
+    return output / "fetch-control" if fetch_control else output
+
+
+def build(archive, *, fetch_control=False):
     if hashlib.sha256(archive.read_bytes()).hexdigest() != SHA256:
         raise ValueError(f"Expected FS-UAE {VERSION} archive with SHA-256 {SHA256}")
     if sys.byteorder != "little":
         raise RuntimeError("The reference writer requires a little-endian host")
-    OUT.mkdir(parents=True, exist_ok=True)
-    source = OUT / f"fs-uae-{VERSION}"
+    root = build_root(OUT, fetch_control)
+    root.mkdir(parents=True, exist_ok=True)
+    source = root / f"fs-uae-{VERSION}"
     if source.exists():
         raise FileExistsError(f"Move the previous reference build aside first: {source}")
     with tarfile.open(archive) as release:
-        release.extractall(OUT, filter="data")
+        release.extractall(root, filter="data")
+    if fetch_control:
+        enable_fetch_control(source / "src/custom.cpp")
     cpu = source / "src/newcpu.cpp"
     shutil.copyfile(HERE / "probe.inc", source / "src/rumiga.inc")
     insert(cpu, "#ifndef CPUEMU_11\n\nstatic void m68k_run_1 (void)", '#include "rumiga.inc"\n')
@@ -42,6 +61,12 @@ def build(archive):
     insert(source / "src/fs-uae/main.c", "fs_uae_record_frame(g_fs_uae_frame);", """
     extern int rumiga_sample(unsigned int);
     if (rumiga_sample(g_fs_uae_frame)) fs_emu_quit();
+    """)
+    # The input callback runs before redraw. Sample the finished Amiga image
+    # before framewait hands the buffer to the host.
+    insert(source / "src/custom.cpp", "bool frameok = framewait ();", """
+    extern void rumiga_pixels(unsigned int);
+    rumiga_pixels(g_uae_vsync_counter);
     """)
     env = os.environ.copy()
     make = ["make", "-j8"]
@@ -54,9 +79,14 @@ def build(archive):
                    CFLAGS="-O1", CXXFLAGS="-O1 -Wno-c++11-narrowing")
         make.extend([f"CC=clang -I{sdl}/include/SDL2", f"CXX=clang++ -I{sdl}/include/SDL2"])
     (source / "gen").mkdir(exist_ok=True)
-    for command in (["./configure", f"--prefix={OUT}/local", "--disable-jit", "--disable-jit-fpu"], make):
+    for command in (["./configure", f"--prefix={root}/local", "--disable-jit", "--disable-jit-fpu"], make):
         subprocess.run(command, cwd=source, env=env, check=True)
 
 
 if __name__ == "__main__":
-    build(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("--fetch-control", action="store_true",
+                        help="build a separate FS-UAE control with per-cycle bitplane updates")
+    options = parser.parse_args()
+    build(options.archive, fetch_control=options.fetch_control)

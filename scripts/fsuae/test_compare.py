@@ -6,9 +6,11 @@ import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+import build
 import compare
 import record
 
@@ -216,7 +218,7 @@ class BootProfile(unittest.TestCase):
                     (out / "input.sha256").write_text("different")
                 else:
                     disk.write_bytes(b"X" + bytes(record.ADF_SIZE - 1))
-                options = argparse.Namespace(workbench=True, interactive=mouse, check=False,
+                options = argparse.Namespace(workbench=True, interactive=mouse, check=False, pixels=False,
                                              replay=record.WORKBENCH_REPLAY if mouse else None,
                                              machine=record.A500, game=None, disk=disk)
                 error = io.StringIO()
@@ -226,6 +228,130 @@ class BootProfile(unittest.TestCase):
                     compare.main()
                 self.assertIn(message, error.getvalue())
                 run.assert_not_called()
+
+
+class Pixels(unittest.TestCase):
+    def test_only_level_replays_get_an_isolated_reference(self):
+        for flags in ([], ["--game", "turrican2"], ["--game", "stardust", "--extended"]):
+            with (patch("sys.argv", ["record.py", "--pixels", *flags]),
+                  redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                record.profile(argparse.ArgumentParser())
+        with tempfile.TemporaryDirectory() as directory:
+            disk = Path(directory) / "game.adf"
+            disk.write_bytes(bytes(record.ADF_SIZE))
+            for name, game in record.GAMES.items():
+                flags = ["--game", name, "--level", "--pixels"]
+                with (patch.dict(os.environ, {game.disk_env: str(disk), "RUMIGA_PIXELS": "1"}),
+                      patch.object(record, "digest", return_value=game.disk_sha256),
+                      patch("sys.argv", ["record.py", *flags])):
+                    args, output = record.profile(argparse.ArgumentParser())
+                    self.assertNotIn("RUMIGA_PIXELS", record.trace_env(None))
+                self.assertEqual(output, record.OUT / "game-boots" / name / "level/pixels")
+                self.assertEqual(compare.reference_profile(args),
+                                 (" " + " ".join(flags), args.replay.pixel_sha256))
+                self.assertEqual(len(args.replay.pixel_sha256), 64)
+                self.assertNotEqual(args.replay.pixel_sha256, args.replay.trace_sha256)
+
+    def test_fetch_control_only_changes_the_cycle_exact_fetch_guard(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "custom.cpp"
+            path.write_text("if ((line_cyclebased || blitter_dangerous_bpl) && vpos < current_maxvpos ())\n"
+                            "    decide_fetch (hpos);\n")
+            build.enable_fetch_control(path)
+            self.assertEqual(path.read_text(),
+                             "if (vpos < current_maxvpos ())\n    decide_fetch (hpos);\n")
+            with self.assertRaises(ValueError):
+                build.enable_fetch_control(path)
+
+    def test_fetch_control_requires_pixels_and_has_its_own_build_capture_and_hash(self):
+        for flags in ([], ["--game", "turrican2", "--level"], ["--workbench"]):
+            with (patch("sys.argv", ["record.py", "--fetch-control", *flags]),
+                  redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                record.profile(argparse.ArgumentParser())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            disk = root / "boot.adf"
+            disk.write_bytes(bytes(record.ADF_SIZE))
+            with patch.object(record, "OUT", root):
+                stock = root / f"fs-uae-{record.VERSION}" / "fs-uae"
+                stock.parent.mkdir()
+                stock.touch()
+                self.assertEqual(record.reference_binary(), stock)
+                with self.assertRaisesRegex(ValueError, "local FS-UAE"):
+                    record.reference_binary(fetch_control=True)
+            for name, game in record.GAMES.items():
+                flags = ["--game", name, "--level", "--pixels", "--fetch-control"]
+                with (patch.dict(os.environ, {game.disk_env: str(disk)}),
+                      patch.object(record, "digest", return_value=game.disk_sha256),
+                      patch("sys.argv", ["record.py", *flags])):
+                    args, output = record.profile(argparse.ArgumentParser())
+                self.assertEqual(output, record.OUT / "game-boots" / name / "level/pixels-fetch-control")
+                flag, sha = compare.reference_profile(args)
+                self.assertEqual(flag, " " + " ".join(flags))
+                self.assertEqual(len(bytes.fromhex(sha)), 32)
+                self.assertNotEqual(sha, args.replay.pixel_sha256)
+
+    def test_strict_pixels_reject_swapped_captures_before_starting_rumiga(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            reference = output / record.reference_name(True)
+            reference.write_bytes(b"default")
+            stock = record.digest(reference)
+            reference.write_bytes(b"control")
+            replay = replace(record.TURRICAN_LEVEL, pixel_sha256=stock,
+                             fetch_control_sha256=record.digest(reference))
+            (output / "input.sha256").write_text(record.digest(replay.path))
+            for control in (False, True):
+                reference.write_bytes(b"default" if control else b"control")
+                args = argparse.Namespace(game="turrican2", replay=replay, disk=None, pixels=True,
+                                          fetch_control=control, check=True, machine=record.A500)
+                error = io.StringIO()
+                with (self.subTest(control=control),
+                      patch.object(compare, "profile", return_value=(args, output)),
+                      patch.object(compare.subprocess, "run") as run,
+                      redirect_stderr(error), self.assertRaises(SystemExit)):
+                    compare.main()
+                self.assertIn("reference differs from the pinned run", error.getvalue())
+                run.assert_not_called()
+
+    def test_reference_requires_complete_ordered_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "pixels"
+            block = bytes(record.PIXEL_FIELD_BYTES - 4)
+            first = (1).to_bytes(4, "little") + block
+            second = (2).to_bytes(4, "little") + block
+            path.write_bytes(first + second)
+            record.check_pixels(path, 2)
+            for invalid in (second + first, first + first, first + second[:-1], first + second + b"x"):
+                path.write_bytes(invalid)
+                with self.assertRaises(ValueError):
+                    record.check_pixels(path, 2)
+
+    def test_a_small_nonzero_delta_is_never_printed_as_zero(self):
+        with redirect_stdout(io.StringIO()) as log:
+            compare.report_pixels("Replay", [1] + [0] * 8099)
+        self.assertIn("1/3,484,166,400", log.getvalue())
+        self.assertIn("(<0.01%)", log.getvalue())
+
+    def test_strict_check_reports_a_single_changed_pixel_and_requires_all_fields(self):
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()) as log:
+            path = Path(directory) / "diff.csv"
+            first = ("field,differing_pixels,first_x,first_y,vpos,fsuae_rgb565,rumiga_rgb565\n"
+                     "1,0,,,,,\n")
+            path.write_text(first)
+            compare.pixel_summary(path, 1, True)
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                compare.pixel_summary(path, 2, False)
+            path.write_text(first + "2,1,751,571,311,8000,8001\n")
+            compare.pixel_summary(path, 2, False, first_action=2)
+            self.assertIn("Identical fields: 0/1", log.getvalue())
+            with self.assertRaisesRegex(SystemExit, "RGB565 differs in 1"):
+                compare.pixel_summary(path, 2, True)
+            self.assertIn("field 2, x=751, y=571, VPOS=311", log.getvalue())
+            self.assertIn("FS-UAE 8000 / Rumiga 8001", log.getvalue())
+            path.write_text(first + "1,0,,,,,\n")
+            with self.assertRaisesRegex(ValueError, "Invalid"):
+                compare.pixel_summary(path, 2, False)
 
 
 class Comparison(unittest.TestCase):

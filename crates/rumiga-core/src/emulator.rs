@@ -226,6 +226,11 @@ impl Emulator {
         let cpu_type = config.cpu_type;
         let mut chipset = CustomChipState::new(config.video_standard);
         chipset.aga = config.aga;
+        let mut playfield = PlayfieldState::new();
+        if chipset.aga {
+            // FS-UAE 3.2.35 custom_reset selects COLOR08 for AGA PF2.
+            playfield.bplcon3 = 0x0c00;
+        }
         let mut memory = AmigaMemory::new(config);
         let mut cpu = CpuCore::new();
         cpu.set_cpu_type(cpu_type);
@@ -250,7 +255,7 @@ impl Emulator {
                 state: crate::copper::CopperExecState::Restart,
                 ..CopperState::new()
             },
-            playfield: PlayfieldState::new(),
+            playfield,
             blitter: BlitterState::new(),
             floppy: FloppyController::new(),
             audio: AudioState::new(),
@@ -803,6 +808,7 @@ impl Emulator {
         (
             &mut self.cpu,
             CustomBus {
+                line_start: self.total_cycles,
                 mouse_right: self.mouse_right,
                 // CE020 synchronizes the Copper at the next absolute CCK
                 // boundary strictly before the end of the CPU interval.
@@ -825,6 +831,7 @@ impl Emulator {
 
 /// Devices that can progress while the CPU owns an instruction.
 pub(crate) struct CustomBus<'a> {
+    line_start: u64,
     copper_at_slot_end: bool,
     mouse_right: bool,
     pub(crate) memory: &'a mut AmigaMemory,
@@ -851,6 +858,10 @@ fn update_pot_pins(pins: &mut u16, potgo: u16, mouse_right: bool) {
 }
 
 impl CustomBus<'_> {
+    pub(crate) fn read_palette(&self, reg: usize) -> u16 {
+        self.playfield.read_palette(reg, self.copper_writes)
+    }
+
     pub(crate) fn update_disk_status(&mut self) {
         let mut st: u8 = 0x3C; // default: all status bits high (active-low deasserted)
         // DISK_status_ciaa combines the active-low lines of all selected
@@ -903,9 +914,12 @@ impl CustomBus<'_> {
                 self.playfield.bplcon0 = value;
             }
             custom::BPLCON1 => self.playfield.bplcon1 = value,
-            custom::BPLCON2 => self.playfield.bplcon2 = value,
-            custom::BPLCON3 => self.playfield.bplcon3 = value,
-            custom::BPLCON4 => self.playfield.bplcon4 = value,
+            custom::BPLCON2 => {
+                self.memory.custom_regs[usize::from(offset / 2)] = value;
+                self.playfield.bplcon2 = value;
+            }
+            custom::BPLCON3 if self.chipset.aga => self.playfield.bplcon3 = value,
+            custom::BPLCON4 if self.chipset.aga => self.playfield.bplcon4 = value,
             custom::FMODE => self.playfield.fmode = value,
             custom::DIWSTRT | custom::DIWSTOP | custom::DIWHIGH => {
                 self.playfield.write_window(offset, value);
@@ -971,6 +985,11 @@ impl CustomBus<'_> {
                 self.floppy.dskpt = (self.floppy.dskpt & 0xFFFF_0000) | u32::from(value & 0xFFFE);
             }
             o if (custom::COLOR00..=custom::COLOR31).contains(&o) => {
+                // Dispatch in log order. The memory shadow may already
+                // contain a later BPLCON2 write from this instruction.
+                if custom::palette_read_mode(self.chipset.aga, self.playfield.bplcon2) {
+                    return;
+                }
                 self.chipset.write_register(o, value);
                 self.playfield.apply_palette_write(playfield::PaletteWrite {
                     hpos: 0,
@@ -1008,7 +1027,7 @@ impl CustomBus<'_> {
                     _ => {}
                 }
             }
-            o if (custom::BPL1PTH..=custom::BPL6PTL).contains(&o) => {
+            o if custom::bitplane_pointers(self.chipset.aga).contains(&o) => {
                 let reg_idx = ((o - custom::BPL1PTH) / 2) as usize;
                 let plane = reg_idx / 2;
                 if plane < self.playfield.bplpt.len() {
@@ -1086,8 +1105,8 @@ impl CustomBus<'_> {
                 self.blitter.bltdpt &= (self.memory.chip_ram().len() as u32).wrapping_sub(1);
             }
             custom::BLTCMOD | custom::BLTBMOD | custom::BLTAMOD | custom::BLTDMOD => {
-                #[allow(clippy::cast_possible_wrap)]
-                let signed = value as i16;
+                // Agnus ignores bit zero of every signed blitter modulo.
+                let signed = (value & !1).cast_signed();
                 match offset {
                     custom::BLTCMOD => self.blitter.bltcmod = signed,
                     custom::BLTBMOD => self.blitter.bltbmod = signed,
@@ -1216,6 +1235,17 @@ impl Emulator {
         digest.write_u16(self.chipset.hpos);
         digest.write_u16(self.chipset.video_standard().digest_tag());
         digest.write_u64(self.frames_run);
+        // Keep the historical digest for the reset latch values. Once either
+        // video latch is active, include the complete pending edge so states
+        // with equal rendered pixels but different future palette behavior
+        // remain distinguishable.
+        if self.playfield.horizontal_open
+            || self.playfield.right_edge.iter().any(|&source| source != 0)
+        {
+            digest.write_u16(1);
+            digest.write_u16(u16::from(self.playfield.horizontal_open));
+            digest.write_u16_slice(&self.playfield.right_edge);
+        }
         // Pending input is machine state. Without it two runs that differ only in a
         // queued keystroke would be reported as identical, which would make the
         // replay determinism claim vacuous.
@@ -1517,6 +1547,38 @@ mod tests {
         emu.chipset.intreq |= requests;
         emu.sync_readable_regs();
         assert!(emu.blitter.done);
+    }
+
+    // FS-UAE 3.2.35 custom.cpp BLTxMOD. Agnus ignores bit zero
+    // before sign extension, including on negative row increments.
+    #[test]
+    fn blitter_modulos_are_signed_word_aligned_byte_offsets() {
+        let mut emu = Emulator::new(MemoryConfig::a500());
+        for reg in [
+            custom::BLTAMOD,
+            custom::BLTBMOD,
+            custom::BLTCMOD,
+            custom::BLTDMOD,
+        ] {
+            emu.dispatch_register_write(reg, 0xfffd);
+        }
+        let b = &emu.blitter;
+        assert_eq!([b.bltamod, b.bltbmod, b.bltcmod, b.bltdmod], [-4; 4]);
+    }
+
+    // A500 PAL. Four words plus BLTDMOD=$21 advance D by 40 bytes.
+    #[test]
+    fn odd_destination_modulo_keeps_successive_blit_rows_aligned() {
+        let mut emu = Emulator::new(MemoryConfig::a500());
+        let source = [0xaa, 0xbb, 0xcc, 0xdd, 0x11, 0x22, 0x33, 0x44];
+        emu.memory.chip_ram_mut()[8..16].copy_from_slice(&source);
+        emu.dispatch_register_write(custom::BLTCON0, 0x09f0);
+        emu.dispatch_register_write(custom::BLTDPTL, 0x1000);
+        emu.dispatch_register_write(custom::BLTDMOD, 0x21);
+        emu.dispatch_register_write(custom::BLTSIZE, (2 << 6) | 4);
+        finish_blit(&mut emu);
+        assert_eq!(&emu.memory.chip_ram()[0x1028..0x1030], &source);
+        assert_eq!(emu.blitter.bltdpt, 0x1050);
     }
 
     #[test]
@@ -2016,6 +2078,25 @@ mod tests {
 
         // Before M1-009 these two would have digested identically.
         assert_ne!(baseline.state_digest(), mutated.state_digest());
+    }
+
+    #[test]
+    fn the_state_digest_covers_pending_right_edge_palette_indices() {
+        let mut baseline = Emulator::new(MemoryConfig::a500());
+        let mut pending = Emulator::new(MemoryConfig::a500());
+        baseline.playfield.right_edge[12] = 1;
+        pending.playfield.right_edge[12] = 2;
+
+        assert_ne!(baseline.state_digest(), pending.state_digest());
+    }
+
+    #[test]
+    fn the_state_digest_covers_an_open_horizontal_window() {
+        let baseline = Emulator::new(MemoryConfig::a500());
+        let mut open = Emulator::new(MemoryConfig::a500());
+        open.playfield.horizontal_open = true;
+
+        assert_ne!(baseline.state_digest(), open.state_digest());
     }
 
     #[test]

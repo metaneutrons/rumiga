@@ -56,7 +56,10 @@ pub(super) struct MachineStateV1 {
     events: SchedulerState,
     #[serde(with = "CopperStateV1")]
     copper: CopperState,
-    #[serde(with = "PlayfieldStateV1")]
+    #[serde(
+        serialize_with = "serialize_playfield",
+        deserialize_with = "PlayfieldStateV1::deserialize"
+    )]
     playfield: PlayfieldState,
     #[serde(with = "BlitterSnapshotV1")]
     blitter: BlitterSnapshot,
@@ -196,6 +199,8 @@ struct BlitterSnapshotV1 {
     bltbhold: u16,
     busy: bool,
     done: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    spill_writes: Vec<(u32, u64, u16)>,
 }
 
 // Only trailing, reset latches may be omitted from v1 sequences.
@@ -239,30 +244,52 @@ enum CopperExecStateV1 {
     WaitLoad,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "PlayfieldState")]
-struct PlayfieldStateV1 {
-    bplcon0: u16,
-    bplcon1: u16,
-    bplcon2: u16,
-    ddfstrt: u16,
-    ddfstop: u16,
-    diwstrt: u16,
-    diwstop: u16,
-    diw_active: bool,
-    diwhigh: u16,
-    bplcon3: u16,
-    bplcon4: u16,
-    fmode: u16,
-    bplpt: [u32; 8],
-    bpldat: [u16; 8],
-    color: [u16; 32],
-    #[serde(with = "super::fixed")]
-    color_aga: [u32; 256],
-    // The original v1 tuple ends at the palette. Append the latch
-    // only when the guest explicitly enabled the high window bits.
-    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
-    diwhigh_written: bool,
+// The v1 tuple can omit trailing defaults only. Keep the original
+// palette-only layout when both the latch and the edge are clear.
+macro_rules! playfield_layout {
+    ($name:ident, $($derive:ident),+ ; $($latch:meta),*) => {
+        #[derive($($derive),+)]
+        #[serde(remote = "PlayfieldState")]
+        struct $name {
+            bplcon0: u16,
+            bplcon1: u16,
+            bplcon2: u16,
+            ddfstrt: u16,
+            ddfstop: u16,
+            diwstrt: u16,
+            diwstop: u16,
+            diw_active: bool,
+            diwhigh: u16,
+            bplcon3: u16,
+            bplcon4: u16,
+            fmode: u16,
+            bplpt: [u32; 8],
+            bpldat: [u16; 8],
+            color: [u16; 32],
+            #[serde(with = "super::fixed")]
+            color_aga: [u32; 256],
+            $(#[$latch])*
+            diwhigh_written: bool,
+            $(#[$latch])*
+            horizontal_open: bool,
+            #[serde(default, skip_serializing_if = "is_default")]
+            right_edge: [u16; 30],
+        }
+    };
+}
+
+playfield_layout!(PlayfieldStateV1, Serialize, Deserialize; serde(default, skip_serializing_if = "core::ops::Not::not"));
+playfield_layout!(PlayfieldWithEdge, Serialize;);
+
+fn serialize_playfield<S: serde::Serializer>(
+    pf: &PlayfieldState,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if !pf.horizontal_open && is_default(&pf.right_edge) {
+        PlayfieldStateV1::serialize(pf, serializer)
+    } else {
+        PlayfieldWithEdge::serialize(pf, serializer)
+    }
 }
 
 #[derive(Serialize, Deserialize)]

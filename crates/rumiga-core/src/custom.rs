@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2025 Fabian Schmieder
 
-//! Amiga OCS/ECS custom chip register definitions (SSOT).
+//! Amiga OCS/ECS/AGA custom chip register definitions (SSOT).
 //!
 //! All registers are word-addressed at offsets from `$DFF000`.
 //! Offsets range from `0x000` to `0x1FE`.
@@ -224,12 +224,33 @@ pub const BPL5PTL: u16 = 0x0F2;
 pub const BPL6PTH: u16 = 0x0F4;
 /// Bitplane 6 pointer (low).
 pub const BPL6PTL: u16 = 0x0F6;
+/// AGA bitplane 7 pointer (high).
+pub const BPL7PTH: u16 = 0x0F8;
+/// AGA bitplane 7 pointer (low).
+pub const BPL7PTL: u16 = 0x0FA;
+/// AGA bitplane 8 pointer (high).
+pub const BPL8PTH: u16 = 0x0FC;
+/// AGA bitplane 8 pointer (low).
+pub const BPL8PTL: u16 = 0x0FE;
+
+pub(crate) const fn bitplane_pointers(aga: bool) -> core::ops::RangeInclusive<u16> {
+    BPL1PTH..=if aga { BPL8PTL } else { BPL6PTL }
+}
+
 /// Bitplane control register 0.
 pub const BPLCON0: u16 = 0x100;
 /// Bitplane control register 1 (scroll).
 pub const BPLCON1: u16 = 0x102;
-/// Bitplane control register 2 (priority).
+/// Bitplane control register 2 (priority and AGA palette access).
 pub const BPLCON2: u16 = 0x104;
+/// AGA palette RAM read mode. OCS ignores this bit.
+pub const BPLCON2_RDRAM: u16 = 0x0100;
+
+// FS-UAE 3.2.35 custom.cpp COLOR_WRITE disables writes in read mode.
+pub(crate) const fn palette_read_mode(aga: bool, bplcon2: u16) -> bool {
+    aga && bplcon2 & BPLCON2_RDRAM != 0
+}
+
 /// Bitplane control register 3 (ECS).
 pub const BPLCON3: u16 = 0x106;
 /// Bitplane control register 4 (AGA).
