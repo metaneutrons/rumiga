@@ -58,7 +58,7 @@ def settings(machine, run):
             "blitter_cycle_exact=true")
 
 
-def capture(run, output, machine, disk, replay, pixels, extra=()):
+def capture(run, output, machine, disk, replay, pixels, extra=(), audio=None):
     shutil.copyfile(disk, run / "boot.adf")
     env = trace_env(replay, disk, run)
     env.update(HOME=str(run), XDG_CONFIG_HOME=str(run), XDG_DATA_HOME=str(run),
@@ -66,6 +66,8 @@ def capture(run, output, machine, disk, replay, pixels, extra=()):
                SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", RUMIGA_CPU=str(machine.cpu))
     if pixels:
         env["RUMIGA_PIXELS"] = "1"
+    if audio:
+        env["RUMIGA_AUDIO"] = str(audio)
     trace = run / ("winuae-rgb565.bin" if pixels else "winuae-full.bin")
     env["RUMIGA_TRACE"] = str(trace)
     options = (*settings(machine, run), *extra)
@@ -80,6 +82,8 @@ def capture(run, output, machine, disk, replay, pixels, extra=()):
                            stderr=subprocess.STDOUT, check=True, timeout=60 + replay.fields)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
             raise ValueError(f"WinUAE failed, see {log}") from error
+    if audio:
+        return audio
     if not trace.is_file():
         raise ValueError(f"No WinUAE trace, see {log}")
     (check_pixels if pixels else check_trace)(trace, replay.fields, "WinUAE")

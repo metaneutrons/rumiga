@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "disk.h"
 static const bool pixel_mode = getenv("RUMIGA_PIXELS") != nullptr;
+static const bool audio_mode = getenv("RUMIGA_AUDIO") != nullptr;
 static uint32_t dispatches;
 static bool complete;
 
@@ -111,7 +112,7 @@ extern "C" int rumiga_sample(uint32_t frame)
     if (!currprefs.cpu_cycle_exact
         || (currprefs.cpu_model != 68000 && currprefs.cpu_model != 68020))
         abort();
-    if (!pixel_mode) rumiga_cpu(frame);
+    if (!pixel_mode && !audio_mode) rumiga_cpu(frame);
     if (frame) {
         char key[40];
         snprintf(key, sizeof key, "RUMIGA_DF0_AT_%u", frame);
@@ -126,7 +127,7 @@ extern "C" int rumiga_sample(uint32_t frame)
 
 static void rumiga_dispatch()
 {
-    if (pixel_mode) return;
+    if (pixel_mode || audio_mode) return;
     rumiga_sample(0);
     ++dispatches;
 }

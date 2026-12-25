@@ -9,18 +9,22 @@ import sys
 import tarfile
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "uae"))
+import audio  # noqa: E402
+
 OUT = HERE.parents[1] / "target/winuae"
 REVISION = "07491870b61a20a4b6febf977dacbc2bec25437e"
 UPSTREAM = "https://github.com/tonioni/WinUAE.git"
 COMMON = HERE.parent / "uae/probe.inc"
 PROBE = HERE / "probe.inc"
+AUDIO = HERE.parent / "uae/audio.inc"
 BINARY = OUT / "build/winuae"
 STAMP = OUT / "build/reference.sha256"
 
 
 def fingerprint():
     digest = hashlib.sha256()
-    for path in (Path(__file__), COMMON, PROBE, BINARY):
+    for path in (Path(__file__), Path(audio.__file__), COMMON, PROBE, AUDIO, BINARY):
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
@@ -57,6 +61,8 @@ def insert(path, anchor, code):
 def instrument(source):
     shutil.copyfile(COMMON, source / "rumiga-common.inc")
     shutil.copyfile(PROBE, source / "rumiga.inc")
+    shutil.copyfile(AUDIO, source / "rumiga-audio.inc")
+    audio.instrument(insert, source / "audio.cpp", "WinUAE")
     cpu = source / "newcpu.cpp"
     insert(cpu, "#ifndef CPUEMU_13\n", '#include "rumiga.inc"\n')
     for opcode in ("r->ir;\n\n#if DEBUG_CD32CDTVIO", "regs.irc;\n#if 0\n\t\t\t\tprevopcode"):

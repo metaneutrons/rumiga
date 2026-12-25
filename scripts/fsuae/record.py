@@ -49,7 +49,7 @@ STARDUST_EXTENDED = Replay(None, 2400,
                            "dcd5b3817f2ef6e05b0b1df22860f5c4ffc44b292dbc1542c9df488c2f6528cc",
                            flag="--extended")
 STARDUST_LEVEL = Replay(HERE / "stardust-level.input", 8100,
-                        "c2dd9dcc82df8ef3944429a4d938ff90915f3c6c31b8ef683a6c547d24fb63c6",
+                        "2c3510750562901fba8e514a2c5702f25a9afe8a82aff97675c8c1385e5d9e05",
                         (0x435F6, 0x435FE, 0x43600, 0x43608, 0x43C32),
                         flag="--level", first_level_action=7951,
                         pixel_sha256="d6c929d909d4ee28568b9b5db61428676908bc371e1fd8be450ad5366d6813c7",
@@ -140,6 +140,7 @@ def trace_env(replay, disk=None, run=None):
     env.update(swap_images(replay, disk, run))
     env.pop("RUMIGA_MOUSE_INPUT", None)
     env.pop("RUMIGA_PIXELS", None)
+    env.pop("RUMIGA_AUDIO", None)
     if replay and replay.path:
         env["RUMIGA_MOUSE_INPUT"] = str(replay.path)
     env["RUMIGA_FIELDS"] = str(field_count(replay))
@@ -292,7 +293,7 @@ def check_pixels(trace, fields, label="FS-UAE"):
                 raise ValueError(f"Nonconsecutive {label} pixel field {index + 1}")
 
 
-def record(output, machine, disk, replay=None, *, pixels=False, fetch_control=False):
+def record(output, machine, disk, replay=None, *, pixels=False, fetch_control=False, audio=None):
     fields = field_count(replay)
     if not machine.rom.is_file() or machine.rom.stat().st_size != machine.rom_size:
         raise ValueError(f"Expected a private {machine.rom_size}-byte {machine.model} ROM at {machine.rom}")
@@ -315,8 +316,12 @@ def record(output, machine, disk, replay=None, *, pixels=False, fetch_control=Fa
         env.update(HOME=directory, RUMIGA_TRACE=str(trace))
         if pixels:
             env["RUMIGA_PIXELS"] = "1"
+        if audio:
+            env["RUMIGA_AUDIO"] = str(audio)
         subprocess.run([executable, config], cwd=run, env=env, check=True, timeout=120)
         check_settings(run, output, drive, machine)
+        if audio:
+            return
         if pixels:
             check_pixels(trace, fields)
         else:

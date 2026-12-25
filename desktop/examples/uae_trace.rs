@@ -149,6 +149,9 @@ fn run_replay(
     mut reference: Option<pixels::Reference<std::fs::File>>,
 ) -> io::Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
+    let mut audio = std::env::var_os("RUMIGA_AUDIO")
+        .map(|path| std::fs::File::create(path).map(BufWriter::new))
+        .transpose()?;
     let mut dispatches = 0;
     for frame in 1..=fields {
         if let Some(pixels) = &mut reference {
@@ -159,8 +162,13 @@ fn run_replay(
                 machine.framebuffer(),
                 &mut out,
             )?;
+        } else if audio.is_some() {
+            machine.run_frame();
         } else {
             trace_frame(machine, frame, &mut dispatches, &mut out)?;
+        }
+        if let Some(audio) = &mut audio {
+            write_audio(machine, audio)?;
         }
         if let Some(image) = std::env::var_os(format!("RUMIGA_DF0_AT_{frame}")) {
             if image.is_empty() {
@@ -173,7 +181,28 @@ fn run_replay(
     if let Some(pixels) = reference {
         pixels.finish()?;
     }
+    if let Some(mut audio) = audio {
+        audio.flush()?;
+    }
     out.flush()
+}
+
+// Same rows as scripts/uae/audio.inc. Later edges belong to the next frame.
+fn write_audio(machine: &Emulator, out: &mut impl Write) -> io::Result<()> {
+    for edge in &machine.audio.log.edges {
+        if edge.clock < machine.total_cycles {
+            let clock = u32::try_from(edge.clock).map_err(io::Error::other)?;
+            let level = edge.level;
+            out.write_all(&clock.to_le_bytes())?;
+            out.write_all(&[
+                edge.channel,
+                level.sample.cast_unsigned(),
+                level.volume,
+                level.output_volume,
+            ])?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

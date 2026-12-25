@@ -108,6 +108,14 @@ evaluates the pixels up to the beam. The renderer evaluates the rest of the
 line. Desktop v1 stores the masks and pending bits as an optional last field,
 so older snapshots still load. CPUs without a timed raster see whole lines.
 
+[Paula](crates/rumiga-core/src/audio/dma.rs) has one state machine for DMA,
+manual playback and `ADKCON` modulation, clocked with the chip bus. CPU and
+Copper writes reach it at their bus slot. Whenever the level of a channel
+changes, it appends the clock and the new level to a log. After a frame
+[`render_audio`](crates/rumiga-core/src/audio/output.rs) turns this log into
+filtered 44.1 kHz stereo. Hosts that need no sound skip the call, and the next
+frame drops the log. Snapshots do not contain it.
+
 [Timing tests](crates/rumiga-core/tests/cia_timing.rs) exercise CPU writes
 on either side of a fetch, Copper pointer collisions, DMA restart and
 changes to DDFSTOP and BPL1MOD. [Raster tests](crates/rumiga-core/src/emulator/scanline/raster_tests.rs)
