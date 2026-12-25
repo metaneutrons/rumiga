@@ -12,7 +12,11 @@ import sys
 import tarfile
 
 HERE = Path(__file__).resolve().parent
-PROBES = {"rumiga-common.inc": HERE.parent / "uae/probe.inc", "rumiga.inc": HERE / "probe.inc"}
+sys.path.insert(0, str(HERE.parent / "uae"))
+import audio  # noqa: E402
+
+PROBES = {"rumiga-common.inc": HERE.parent / "uae/probe.inc", "rumiga.inc": HERE / "probe.inc",
+          "rumiga-audio.inc": HERE.parent / "uae/audio.inc"}
 OUT = HERE.parents[1] / "target/uae"
 VERSION = "3.2.35"
 SHA256 = "f3d3cb8d3df34b0b0125c45a5a3e187ff71050be5dc8455cc4505c0380269117"
@@ -86,6 +90,7 @@ def build(archive, *, fetch_control=False):
     extern void rumiga_pixels(unsigned int);
     rumiga_pixels(g_uae_vsync_counter);
     """)
+    audio.instrument(insert, source / "src/audio.cpp", "FS-UAE")
     env = os.environ.copy()
     make = ["make", "-j8"]
     if sys.platform == "darwin":

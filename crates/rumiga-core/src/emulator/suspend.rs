@@ -32,7 +32,10 @@ impl Emulator {
                 playfield: self.playfield,
                 blitter: self.blitter.into_state(),
                 floppy: self.floppy.into_state(),
-                audio: self.audio.into_state(),
+                audio: {
+                    self.audio.log = crate::audio::AudioLog::default();
+                    self.audio.into_state()
+                },
                 sprites: self.sprites,
                 framebuffer: self.framebuffer,
                 frames_run: self.frames_run,
@@ -106,6 +109,7 @@ impl SuspendedMachine {
     /// Continue at the same boundary, keeping any attached trace sink.
     #[must_use]
     pub fn resume(self) -> Emulator {
+        let adkcon = self.state.memory.custom_regs[usize::from(crate::custom::ADKCONR / 2)];
         Emulator {
             cpu: self.state.cpu,
             memory: self
@@ -118,7 +122,12 @@ impl SuspendedMachine {
             playfield: self.state.playfield,
             blitter: self.state.blitter.into_device(),
             floppy: self.state.floppy.into_device(),
-            audio: self.state.audio.into_device(),
+            audio: {
+                let mut audio = self.state.audio.into_device();
+                audio.restore_reloads();
+                audio.restore_levels(self.state.total_cycles, adkcon);
+                audio
+            },
             sprites: self.state.sprites,
             framebuffer: self.state.framebuffer,
             frames_run: self.state.frames_run,

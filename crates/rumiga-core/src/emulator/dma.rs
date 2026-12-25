@@ -304,9 +304,14 @@ impl CustomBus<'_> {
                 clock.is_multiple_of(2)
             };
             if audio && dma_edge {
-                requests |=
-                    self.audio
-                        .tick_dma(h, self.memory.chip_ram(), self.chipset.intreq | requests);
+                self.audio.log.now = self.line_start + u64::from(clock);
+                let adkcon = self.memory.read_custom_reg(custom::ADKCONR);
+                requests |= self.audio.tick_dma(
+                    h,
+                    self.memory.chip_ram(),
+                    self.chipset.intreq | requests,
+                    adkcon,
+                );
             }
             if disk && clock.is_multiple_of(2) && self.floppy.disk_slot(h) {
                 self.floppy.drain_word(self.memory.chip_ram_mut());
@@ -368,6 +373,7 @@ impl CustomBus<'_> {
     }
 
     fn copper_slot(&mut self, h: u16, line: &mut BitplaneLine, clock: u32) {
+        self.audio.log.now = self.line_start + u64::from(clock);
         let reads = ChipRamRead::new(self.memory.chip_ram(), self.blitter);
         let Some(CopperAction::WriteRegister { offset, value }) = self.copper.dma_slot_at(
             &reads,
@@ -566,9 +572,9 @@ mod tests {
         e.copper.state = crate::copper::CopperExecState::Idle;
         e.copper.enabled = true;
         e.chipset.dmacon = crate::custom::DMA_MASTER | crate::custom::DMA_AUD0;
-        e.audio.update_dma(&e.chipset);
+        e.audio.update_dma(&e.chipset, false);
         e.chipset.dmacon = 0;
-        e.audio.update_dma(&e.chipset);
+        e.audio.update_dma(&e.chipset, false);
         let mut line = BitplaneLine::new();
         let mut bus = e.split_bus().1;
         bus.advance_devices(&mut line, 0, 0..454, [0; 2]);

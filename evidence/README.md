@@ -442,8 +442,8 @@ inside the device advance at the field edge. In field 4,250 a stalled
 `RTS` at `$006174` retires after VSYNC, by which time the blitter has
 changed a word at `$062856`. Both memories also matched at the next
 dispatch, `$006064`. The standard trace checks execution and timing.
-See the [pixel comparison](#game-pixels-against-fs-uae) for video output.
-Audio and later gameplay remain untested.
+See the [pixel comparison](#game-pixels-against-fs-uae) for video output and
+[Paula sound](#paula-sound) for audio. Later gameplay remains untested.
 
 ### Super Stardust
 
@@ -460,8 +460,8 @@ python3 -B scripts/fsuae/compare.py --game stardust --extended --check
 ```
 
 Both checks pass with zero final drift. They cover execution from
-cold reset with disk 1 and no input. Pixel and audio output equality
-remain unverified. The level replay below tests gameplay separately.
+cold reset with disk 1 and no input. They do not compare pixels or
+[audio](#paula-sound). The level replay below tests gameplay separately.
 
 | Run | Matching dispatches | Matching field lengths | First disk checkpoint |
 | --- | ---: | ---: | ---: |
@@ -1017,8 +1017,8 @@ reads CIA-A port A bit 7 at `$0435F6`. In field 7,951 the branch at
 `$0435FE` falls through to `$043600`, then `$043608` and `$043C32`.
 After release at the end of field 7,970 the same branch skips
 `$043600` in field 7,973 (test at dispatch 280,482,512). This checks
-a response to live input in the first level. Later play, rendered
-pixels and audio samples are outside this comparison.
+a response to live input in the first level. Later play, rendered pixels
+and [audio samples](#paula-sound) are outside this comparison.
 
 A separate diagnostic run sampled the full 2 MiB of Chip RAM at
 50-field intervals from field 7,450 through 8,100. All 14 Rumiga
@@ -1452,6 +1452,59 @@ collisions once per line and by default omits playfield against playfield,
 which makes it unsuitable as a reference here.
 [Regression tests](../crates/rumiga-core/src/emulator/scanline/collision_tests.rs)
 cover each bit, the masks, both chipsets and the position within the line.
+
+### Paula sound
+
+The [probe](../scripts/uae/audio.inc) in both reference builds writes a row
+whenever the sample or volume of a Paula channel changes. Rumiga writes the
+same rows. The [runner](../scripts/winuae/paula.py) compares them:
+
+```sh
+python3 -B scripts/winuae/paula.py
+python3 -B scripts/winuae/paula.py --game turrican2 --level --check
+python3 -B scripts/winuae/paula.py --game stardust --level --check
+```
+
+| Level replay against FS-UAE | Fields | Sample changes | `AUDxVOL` changes | Different |
+| --- | ---: | ---: | ---: | ---: |
+| Turrican II, A500 | 4,250 | 1,074,099 | 1,529 | 0 |
+| Super Stardust, A1200 | 8,100 | 2,054,300 | 894 | 0 |
+
+The values and their order match. The clocks differ by a constant 8 or 10 base
+clocks on the A500 and 5 or 6 on the A1200, because the emulators count from
+different points in the first field. Workbench 1.3 makes no sound, so
+the runner rejects it.
+
+The first command needs `vasmm68k_mot` and both reference builds, but no private
+media. Its [ROM](../scripts/uae/audio.s) writes random values to random audio
+registers on an A500 for 300 fields. This covers DMA, manual playback,
+interrupts and modulation, each with three seeds.
+
+| Random program against FS-UAE | Changes | Different |
+| --- | ---: | ---: |
+| Volume modulation, seed 1234 | 94,098 | 0 |
+| Volume modulation, seed 4321 | 165,777 | 0 |
+| Volume modulation, seed BEEF | 124,650 | 0 |
+
+With period modulation the programs drift apart. FS-UAE 3.2.35 raises the
+interrupt at the end of a sample block in the middle of the last word and again
+at its end. WinUAE `07491870` clears the request after the first one, and Rumiga
+follows WinUAE. With the FS-UAE rule patched into Rumiga, all three programs
+matched in every change. This patch is not part of the repository.
+
+`AUDxVOL` takes effect when the period counter reloads, as in WinUAE. FS-UAE
+applies it at once. Channel 0 receives no modulation, and there all 2,599
+register changes and all 2,065 changes of the volume in effect match WinUAE.
+WinUAE schedules audio DMA a few colour clocks differently. The random program
+reacts to that, so the other channels cannot be compared with it.
+
+On processors faster than the 68000 both references restart a channel when DMA
+is switched off and on within one word. WinUAE requires 60 instructions in
+between, Rumiga like FS-UAE does not.
+
+These comparisons end at the converter. Filters and resampling follow the
+coefficients in WinUAE and have only been checked with synthetic levels.
+Real hardware has not been measured.
 
 ## Local A500 capture
 

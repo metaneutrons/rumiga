@@ -547,6 +547,7 @@ impl Emulator {
         // digest for the same recording.
         self.apply_replayed_input();
         self.frame_ready = false;
+        self.audio.begin_frame(self.total_cycles);
         self.first_video_scanline = None;
         self.early_video_scanlines.clear();
         // A guest can change LOF while the field is running. Follow the
@@ -566,6 +567,25 @@ impl Emulator {
         }
         self.frames_run = self.frames_run.saturating_add(1);
         boundary
+    }
+
+    /// Append the sound of the last frame at 44.1 kHz, left before right.
+    ///
+    /// Call this once after each [`Self::run_frame`]. A frame that nobody
+    /// renders is dropped when the next one starts.
+    pub fn render_audio(&mut self, out: &mut Vec<[i16; 2]>) {
+        let clock = match self.video_standard() {
+            crate::video::VideoStandard::Pal => crate::events::COLOUR_CLOCK_PAL_HZ,
+            crate::video::VideoStandard::Ntsc => crate::events::COLOUR_CLOCK_NTSC_HZ,
+        };
+        // WinUAE 07491870 audio.cpp set_audio, FILTER_SOUND_TYPE_A500/A1200.
+        let fixed_filter = !self.chipset.aga;
+        self.audio.render(
+            self.total_cycles,
+            u32::try_from(clock).unwrap_or(u32::MAX),
+            fixed_filter,
+            out,
+        );
     }
 
     /// Deliver every recorded event scheduled for the current frame.
@@ -832,7 +852,7 @@ impl Emulator {
 
 /// Devices that can progress while the CPU owns an instruction.
 pub(crate) struct CustomBus<'a> {
-    line_start: u64,
+    pub(crate) line_start: u64,
     copper_at_slot_end: bool,
     mouse_right: bool,
     pub(crate) memory: &'a mut AmigaMemory,
@@ -859,6 +879,10 @@ fn update_pot_pins(pins: &mut u16, potgo: u16, mouse_right: bool) {
 }
 
 impl CustomBus<'_> {
+    fn attach_bits(&self) -> u16 {
+        self.memory.read_custom_reg(custom::ADKCONR)
+    }
+
     pub(crate) fn read_palette(&self, reg: usize) -> u16 {
         self.playfield.read_palette(reg, self.copper_writes)
     }
@@ -934,7 +958,10 @@ impl CustomBus<'_> {
             custom::DMACON => {
                 self.chipset.write_register(offset, value);
                 self.copper.enabled = self.chipset.dmaen(custom::DMA_COPPER);
-                self.audio.update_dma(self.chipset);
+                // UAE usehacks(). Only a stock 68000 gets Paula's own rule.
+                self.audio
+                    .update_dma(self.chipset, !self.memory.timed_cpu_bus());
+                self.audio.note_levels(self.attach_bits());
                 // On the timed bus COP_start_delay must win a slot before
                 // loading COP1LC. Untimed CPUs still restart immediately.
                 if !self.memory.timed_cpu_bus()
@@ -1010,6 +1037,16 @@ impl CustomBus<'_> {
                     self.mouse_right,
                 );
             }
+            custom::ADKCON => {
+                // The CPU path has set the readable copy already.
+                let bits = &mut self.memory.custom_regs[usize::from(custom::ADKCONR / 2)];
+                if value & 0x8000 == 0 {
+                    *bits &= !value;
+                } else {
+                    *bits |= value & 0x7fff;
+                }
+                self.audio.note_levels(self.attach_bits());
+            }
             custom::AUD0LCH..=custom::AUD3DAT => {
                 let channel = usize::from((offset - custom::AUD0LCH) / 0x10);
                 let ch = &mut self.audio.channels[channel];
@@ -1021,16 +1058,17 @@ impl CustomBus<'_> {
                         ch.ptr_reload = (ch.ptr_reload & 0xffff_0000) | u32::from(value & !1);
                     }
                     custom::AUD0LEN => ch.len = value,
-                    custom::AUD0PER => ch.period = if value == 0 { u16::MAX } else { value.max(4) },
-                    custom::AUD0VOL => ch.volume = (value & 0x7f).min(64),
+                    custom::AUD0PER => ch.write_period(value),
+                    custom::AUD0VOL => ch.write_volume(value),
                     custom::AUD0DAT => {
-                        ch.write_data(value);
-                        if !self.chipset.dmaen(custom::DMA_AUD0 << channel) {
-                            self.chipset.intreq |= custom::INT_AUD0 << channel;
-                        }
+                        let adkcon = self.attach_bits();
+                        self.chipset.intreq |=
+                            self.audio
+                                .write_data(channel, value, self.chipset.intreq, adkcon);
                     }
                     _ => {}
                 }
+                self.audio.note_levels(self.attach_bits());
             }
             o if custom::bitplane_pointers(self.chipset.aga).contains(&o) => {
                 let reg_idx = ((o - custom::BPL1PTH) / 2) as usize;
@@ -1458,18 +1496,52 @@ mod tests {
         assert!(e.copper.wants_bus(14));
     }
 
+    #[test]
+    fn a_frame_renders_its_sound_once_and_survives_a_snapshot() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.memory.cia_a_pra = 2;
+        e.memory.cia.get_mut().cia_a.ddra = 3;
+        e.run_frame();
+        for (reg, value) in [(custom::AUD0PER, 200), (custom::AUD0VOL, 64)] {
+            e.dispatch_register_write(reg, value);
+        }
+        e.dispatch_register_write(custom::AUD0DAT, 0x4040);
+        // The unanswered request ends playback, the converter holds.
+        e.run_frame();
+        assert!(!e.audio.filter_active);
+        let mut out = Vec::new();
+        e.render_audio(&mut out);
+        // 312 lines of 227 colour clocks last 880.7 samples.
+        assert!((880..=882).contains(&out.len()), "{}", out.len());
+        assert!(out[100][0] > 8_000 && out[100][1] == 0);
+        let length = out.len();
+        e.render_audio(&mut out);
+        assert_eq!(out.len(), length);
+
+        let mut restored = Emulator::restore(e.suspend().into_state()).unwrap();
+        restored.memory.cia_a_pra = 0;
+        restored.run_frame();
+        assert!(restored.audio.filter_active);
+        let mut out = Vec::new();
+        restored.render_audio(&mut out);
+        assert!((880..=882).contains(&out.len()), "{}", out.len());
+        assert!(out[100][0] > 8_000);
+    }
+
     // FS-UAE 3.2.35 audio.cpp AUDxDAT, idle state 0 to 2.
     #[test]
     fn manual_audio_data_requests_the_corresponding_interrupt() {
         let mut e = Emulator::new(MemoryConfig::a500());
         for ch in 0..4 {
             let reg = custom::AUD0DAT + ch * 16;
-            e.chipset.dmacon = custom::DMA_MASTER | (custom::DMA_AUD0 << ch);
-            e.dispatch_register_write(reg, 0);
-            assert_eq!(e.chipset.intreq, 0);
-            e.chipset.dmacon = 0;
+            // A pending request leaves the channel idle.
+            e.chipset.intreq = custom::INT_AUD0 << ch;
+            e.dispatch_register_write(reg, 0x5678);
+            assert_eq!(e.audio.channels[usize::from(ch)].sample_byte, 0);
+            e.chipset.intreq = 0;
             e.dispatch_register_write(reg, 0x1234);
             assert_eq!(e.audio.channels[usize::from(ch)].dat, 0x1234);
+            assert_eq!(e.audio.channels[usize::from(ch)].sample_byte, 0x12);
             assert_eq!(e.chipset.intreq, custom::INT_AUD0 << ch);
             e.chipset.intreq = 0;
         }

@@ -18,6 +18,7 @@ use devices::{FloppyStateV1, MemoryStateV1};
 use m68k::CpuCore;
 use rumiga_core::audio::AudioChannel;
 use rumiga_core::audio::AudioDma;
+use rumiga_core::audio::AudioLog;
 use rumiga_core::audio::AudioPhase;
 use rumiga_core::audio::AudioSnapshot;
 use rumiga_core::audio::ChannelMix;
@@ -387,6 +388,16 @@ struct AudioDmaV1 {
     irq_delay: [u8; 4],
     requests: u8,
     grants: u8,
+    #[serde(default)]
+    output_volume: [u8; 4],
+    #[serde(default = "unknown_reloads")]
+    reloads: u8,
+    #[serde(default)]
+    words: [u16; 4],
+}
+
+fn unknown_reloads() -> u8 {
+    AudioDma::UNKNOWN_RELOADS
 }
 
 #[derive(Serialize, Deserialize)]
@@ -403,6 +414,8 @@ struct AudioSnapshotV1 {
     filter_initialized: bool,
     #[serde(default, with = "AudioDmaV1", skip_serializing_if = "is_default")]
     dma: AudioDma,
+    #[serde(skip)]
+    log: AudioLog,
 }
 
 #[derive(Serialize, Deserialize)]

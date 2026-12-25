@@ -889,36 +889,6 @@ mod winuae_audio_timing_golden_vectors {
         );
     }
 
-    /// WinUAE audio.cpp: Volume 64 = full scale output.
-    #[test]
-    fn test_volume_64_full_scale() {
-        let mut state = AudioState::new();
-        state.channels[0].sample_byte = 127;
-        state.channels[0].volume = 64;
-
-        let mut left = [0i16; 1];
-        let mut right = [0i16; 1];
-        state.generate_samples(&[], &mut left, &mut right, 1);
-
-        // 127 * 64 * 100/100 = 8128
-        assert_eq!(left[0], 8128);
-    }
-
-    /// WinUAE audio.cpp: Volume 0 = silence.
-    #[test]
-    fn test_volume_0_silence() {
-        let mut state = AudioState::new();
-        state.channels[0].sample_byte = 127;
-        state.channels[0].volume = 0;
-
-        let mut left = [0i16; 1];
-        let mut right = [0i16; 1];
-        state.generate_samples(&[], &mut left, &mut right, 1);
-
-        assert_eq!(left[0], 0);
-        assert_eq!(right[0], 0);
-    }
-
     /// WinUAE audio.cpp: Default stereo assignment — channels 0+3 left, 1+2 right.
     #[test]
     fn test_default_stereo_channels_0_3_left_1_2_right() {

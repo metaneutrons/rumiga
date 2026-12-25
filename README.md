@@ -35,7 +35,12 @@ capture. Turrican II differs by 392 pixels and Super Stardust by 60.
 A separate [fetch control](evidence/README.md#bitplane-fetch-control)
 advances FS-UAE's bitplane reads at every cycle-exact callback throughout
 both replays. This changes exactly those 452 pixels. Rumiga matches every
-RGB565 pixel in that control run. Audio and later gameplay remain untested.
+RGB565 pixel in that control run. Later gameplay remains untested.
+
+The core emulates all four [Paula channels](evidence/README.md#paula-sound)
+including modulation through `ADKCON`, and renders them as 44.1 kHz stereo.
+In both level replays every sample and volume change matches FS-UAE.
+The desktop frontend does not play this sound yet.
 
 To repeat the runs, see the [private media and reference setup](evidence/README.md#private-pal-game-boots-with-fs-uae).
 The repository includes the input recordings and expected hashes. Supply

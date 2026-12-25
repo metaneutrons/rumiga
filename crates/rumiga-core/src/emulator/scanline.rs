@@ -174,7 +174,9 @@ impl Emulator {
         &mut self,
         observe: &mut impl FnMut(&Self, u64),
     ) -> Option<super::FieldBoundary> {
-        self.audio.filter_active = (self.memory.cia_a_pra & 2) != 0;
+        // CIA-A /LED is low while the power LED and the filter are on.
+        let input = !self.memory.cia.get_mut().cia_a.ddra;
+        self.audio.filter_active = (self.memory.cia_a_pra | input) & 2 == 0;
         self.chipset.hpos = horizontal_position(self.cpu_lead);
         if self.chipset.vpos == 0 && self.events.take_due(EventType::VSync) {
             self.chipset.intreq |= custom::INT_VERTB;
@@ -704,6 +706,34 @@ mod interrupt_tests {
         e.chipset.intreq |= requests;
         e.dispatch_guest_writes();
         assert_eq!(e.chipset.intreq & custom::INT_AUD3, custom::INT_AUD3);
+    }
+
+    // FS-UAE 3.2.35 AUDxLCL and audio_getpt. AUD3 reloads its pointer in
+    // slot 19, after the strobe but before the same MOVE.W retires.
+    #[test]
+    fn a_pointer_write_reaches_the_transfer_that_follows_it() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.dispatch_register_write(custom::DMACON, 0x8208);
+        e.audio.hsync();
+        let mut line = playfield::BitplaneLine::new();
+        let mut bus = CpuBus::new(e.split_bus().1, &mut line, RESET_FETCH_CLOCKS + 34, false);
+        bus.write_word(0xdf_f0d2, 0x4321);
+        bus.finish(6, 0);
+        assert_eq!(e.audio.channels[3].phase, crate::audio::AudioPhase::First);
+        assert_eq!(e.audio.channels[3].ptr, 0x4320);
+    }
+
+    // FS-UAE 3.2.35 custom_wget_1, write-only registers on OCS. CLR.W
+    // reads AUDxVOL first and so briefly sets it to the last bus word.
+    #[test]
+    fn reading_an_audio_register_writes_the_last_bus_word() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.memory.data_bus = 0x1234;
+        let mut line = playfield::BitplaneLine::new();
+        let mut bus = CpuBus::new(e.split_bus().1, &mut line, RESET_FETCH_CLOCKS, false);
+        assert_eq!(bus.read_word(0xdf_f0a8), 0xffff);
+        bus.finish(0, 0);
+        assert_eq!(e.audio.channels[0].volume, 0x34);
     }
 
     // FS-UAE 3.2.35 AUDxPER. A byte boundary two slots after

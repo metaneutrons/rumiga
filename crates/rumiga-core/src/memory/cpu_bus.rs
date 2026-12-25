@@ -253,13 +253,16 @@ impl<'a> CpuBus<'a> {
     }
 
     // FS-UAE 3.2.35 custom_wget_1. On OCS a CPU read strobes
-    // a write-only color register with the preceding bus word. The
+    // a write-only register with the preceding bus word. CLR relies on
+    // it by accident, as the 68000 reads before it writes. The
     // read itself sees open bus on an uncontested CPU slot.
-    fn strobe_ocs_color(&mut self, addr: u32, byte: bool) -> bool {
+    fn strobe_ocs_register(&mut self, addr: u32, byte: bool) -> bool {
         if !self.timed || addr < super::SLOW_RAM_BASE || self.devices.chipset.aga {
             return false;
         }
-        let Some(offset @ custom::COLOR00..=custom::COLOR31) = self.custom_offset(addr) else {
+        let Some(offset @ (custom::COLOR00..=custom::COLOR31 | custom::AUD0LCH..=custom::AUD3DAT)) =
+            self.custom_offset(addr)
+        else {
             return false;
         };
         self.advance_to(self.access - 2);
@@ -271,6 +274,7 @@ impl<'a> CpuBus<'a> {
             bus
         };
         self.devices.memory.custom_regs[usize::from(offset / 2)] = value;
+        self.devices.audio.log.now = self.devices.line_start + self.line_clock(self.access - 2);
         self.devices.write_at_slot(self.line, h, offset, value);
         self.devices.memory.data_bus = u16::MAX;
         true
@@ -426,16 +430,11 @@ impl<'a> CpuBus<'a> {
                         .chipset
                         .delay_ipl_write(strobe, old_enable, old_request);
                 }
-                custom::AUD0PER
-                | custom::AUD1PER
-                | custom::AUD2PER
-                | custom::AUD3PER
-                | custom::AUD0DAT
-                | custom::AUD1DAT
-                | custom::AUD2DAT
-                | custom::AUD3DAT => {
-                    // AUDxPER or AUDxDAT takes effect at the strobe. The last half
-                    // of a 020 transfer can cross the next Paula reload.
+                custom::ADKCON | custom::AUD0LCH..=custom::AUD3DAT => {
+                    // These take effect at the strobe. The last half of a
+                    // 020 transfer can cross the next Paula reload.
+                    self.devices.audio.log.now =
+                        self.devices.line_start + self.line_clock(strobe / 2);
                     self.devices.memory.reg_write_log.pop();
                     self.devices.dispatch_register_write(offset, value);
                 }
@@ -537,10 +536,9 @@ impl<'a> CpuBus<'a> {
                 self.devices.clock_disk(h % LINE_CLOCKS);
                 self.devices.memory.reg_write_log.pop();
                 self.devices.dispatch_register_write(offset, value);
-            } else if matches!(
-                offset,
-                custom::AUD0PER | custom::AUD1PER | custom::AUD2PER | custom::AUD3PER
-            ) {
+            } else if matches!(offset, custom::ADKCON | custom::AUD0LCH..=custom::AUD3DAT) {
+                self.devices.audio.log.now =
+                    self.devices.line_start + self.line_clock(self.access - 2);
                 // FS-UAE AUDxPER advances sound up to the write. A byte
                 // edge during the trailing prefetch loads the new period.
                 self.devices.memory.reg_write_log.pop();
@@ -1052,7 +1050,7 @@ impl AddressBus for CpuBus<'_> {
 
     fn read_byte(&mut self, addr: u32) -> u8 {
         self.transfer(addr, false);
-        if self.strobe_ocs_color(addr, true) {
+        if self.strobe_ocs_register(addr, true) {
             return u8::MAX;
         }
         self.transfer_020(addr, false, false);
@@ -1065,7 +1063,7 @@ impl AddressBus for CpuBus<'_> {
 
     fn read_word(&mut self, addr: u32) -> u16 {
         self.transfer(addr, false);
-        if self.strobe_ocs_color(addr, false) {
+        if self.strobe_ocs_register(addr, false) {
             return u16::MAX;
         }
         let frame = matches!(
