@@ -10,6 +10,7 @@ import sys
 import tarfile
 
 HERE = Path(__file__).resolve().parent
+PROBES = {"rumiga-common.inc": HERE.parent / "uae/probe.inc", "rumiga.inc": HERE / "probe.inc"}
 OUT = HERE.parents[1] / "target/uae"
 VERSION = "3.2.35"
 SHA256 = "f3d3cb8d3df34b0b0125c45a5a3e187ff71050be5dc8455cc4505c0380269117"
@@ -52,7 +53,8 @@ def build(archive, *, fetch_control=False):
     if fetch_control:
         enable_fetch_control(source / "src/custom.cpp")
     cpu = source / "src/newcpu.cpp"
-    shutil.copyfile(HERE / "probe.inc", source / "src/rumiga.inc")
+    for name, probe in PROBES.items():
+        shutil.copyfile(probe, source / "src" / name)
     insert(cpu, "#ifndef CPUEMU_11\n\nstatic void m68k_run_1 (void)", '#include "rumiga.inc"\n')
     insert(cpu, "r->opcode = r->ir;\n\n#if DEBUG_CD32CDTVIO", "rumiga_dispatch();\n                ")
     # m68k_run_2ce takes its opcode from IRC, unlike the 68000 IR.

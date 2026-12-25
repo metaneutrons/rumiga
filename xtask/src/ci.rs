@@ -458,6 +458,7 @@ fn run_host_gate(root: &Path, manifest: &ToolchainManifest) -> Result<()> {
     for script in [
         "scripts/test_compatibility_report.py",
         "scripts/fsuae/test_compare.py",
+        "scripts/winuae/test_reference.py",
     ] {
         let mut tests = Command::new("python3");
         tests.current_dir(root).args(["-B", script]);

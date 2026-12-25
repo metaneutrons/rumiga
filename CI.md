@@ -8,7 +8,7 @@ Gate execution checks that the tracked worktree and index stay unchanged.
 | --- | --- |
 | `commits` | Conventional Commits and PR title when applicable |
 | `lockfiles` | Locked Cargo metadata, workspace-wide MSRV (stable minus four minor releases), toolchain pins and frozen pnpm install |
-| `host` | Core lint, tests, 45% line floor, documentation, feature profiles, MSRV, capture report and synthetic FS-UAE comparator tests |
+| `host` | Core lint, tests, 45% line floor, documentation, feature profiles, MSRV, capture report and synthetic FS-UAE and WinUAE tests |
 | `compatibility` | Synthetic test inventory, skipped media policy and static API checks |
 | `supply-chain` | Dependency and license policy for all retained packages |
 | `portable` | Bare-metal RISC-V build and dependency boundary |
@@ -20,7 +20,7 @@ The portable gate builds m68k through rumiga-core's `no_std` dependency.
 
 The host and portable gates check the same closed set of core dependencies
 in `toolchain/manifest.toml`, including build dependencies. Test-only edges
-are separate. The host gate tests desktop state, file handling and the FS-UAE comparator with
+are separate. The host gate tests desktop state, file handling and the UAE comparator with
 `cargo test --locked -p rumiga-desktop --no-default-features --lib --example uae_trace`. This
 requires neither the web bundle nor native window and networking libraries.
 Normal desktop builds enable the `app` feature by default.

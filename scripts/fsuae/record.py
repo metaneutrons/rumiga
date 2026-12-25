@@ -9,7 +9,7 @@ import struct
 import subprocess
 import tempfile
 
-from build import HERE, OUT, VERSION, build_root
+from build import HERE, OUT, PROBES, VERSION, build_root
 
 ROOT = HERE.parents[1]
 ROM = Path(os.environ.get("RUMIGA_A500_KICK13_ROM", ROOT / "assets/kick.a500.34.005.rom")).resolve()
@@ -56,6 +56,7 @@ STARDUST_LEVEL = Replay(HERE / "stardust-level.input", 8100,
                         fetch_control_sha256="722df3e0a84cdd3a274f4af70dba5f555a12a5b253377aabb0cfe8854bf69039",
                         swaps=((1300, 0), (1364, 6), (2130, 0),
                                (2192, 1), (5200, 0), (5260, 2)))
+GAME_LEVELS = {"turrican2": TURRICAN_LEVEL, "stardust": STARDUST_LEVEL}
 STARDUST_DISKS = {
     2: "2e4f1fbca9dd194882870e8cea88be4bb5c4d3ad7d38218acf9ad24287b010c2",
     6: "326de9523dead5065bddfbaee51181582444c9ce6c6cbd6d2c5d4d08eba8da37",
@@ -98,6 +99,16 @@ GAMES = {
 }
 
 
+def game_disk(name):
+    game = GAMES[name]
+    disk = Path(os.environ.get(game.disk_env, ROOT / f"assets/{name}.adf")).resolve()
+    if not disk.is_file() or disk.stat().st_size != ADF_SIZE:
+        raise ValueError(f"Set {game.disk_env} to a private {ADF_SIZE}-byte first disk ADF")
+    if digest(disk) != game.disk_sha256:
+        raise ValueError(f"Unexpected {name} disk 1, expected SHA-256 {game.disk_sha256}")
+    return disk
+
+
 def field_count(replay):
     return replay.fields if replay else FRAMES
 
@@ -107,6 +118,8 @@ def swap_images(replay, disk, run):
         return {}
     images = {0: "", 1: "boot.adf" if run else str(disk)}
     for number, expected in STARDUST_DISKS.items():
+        if not any(disk_id == number for _, disk_id in replay.swaps):
+            continue
         key = f"RUMIGA_SUPER_STARDUST_DISK{number}_ADF"
         name = f"disk{number}.adf"
         source = Path(os.environ.get(key, disk.with_name(name))).resolve()
@@ -170,17 +183,16 @@ def profile(parser):
             parser.error("--game cannot be used with Workbench")
         game = GAMES[args.game]
         args.machine = game.machine
-        args.disk = Path(os.environ.get(game.disk_env, ROOT / f"assets/{args.game}.adf")).resolve()
-        if not args.disk.is_file() or args.disk.stat().st_size != ADF_SIZE:
-            parser.error(f"Set {game.disk_env} to a private {ADF_SIZE}-byte first disk ADF")
-        if digest(args.disk) != game.disk_sha256:
-            parser.error(f"Unexpected {args.game} disk 1, expected SHA-256 {game.disk_sha256}")
+        try:
+            args.disk = game_disk(args.game)
+        except ValueError as error:
+            parser.error(str(error))
         destination = OUT / "game-boots" / args.game
         if args.extended:
             args.replay = STARDUST_EXTENDED
             return args, destination / "extended"
         if args.level:
-            args.replay = STARDUST_LEVEL if args.game == "stardust" else TURRICAN_LEVEL
+            args.replay = GAME_LEVELS[args.game]
             level = destination / "level"
             if args.fetch_control:
                 return args, level / "pixels-fetch-control"
@@ -256,28 +268,28 @@ def check_settings(run, output, drive, machine):
             raise ValueError(f"Reference did not apply {option}")
 
 
-def check_trace(trace, fields):
+def check_trace(trace, fields, label="FS-UAE"):
     if trace.stat().st_size < ROW.size:
-        raise ValueError("Empty FS-UAE trace")
+        raise ValueError(f"Empty {label} trace")
     with trace.open("rb") as stream:
         stream.seek(-ROW.size, os.SEEK_END)
         frame, count = ROW.unpack(stream.read(ROW.size))[:2]
     if frame != fields or not count or trace.stat().st_size != (count + fields) * ROW.size:
-        raise ValueError("Incomplete FS-UAE trace")
+        raise ValueError(f"Incomplete {label} trace")
 
 
 def reference_name(pixels):
     return "fsuae-rgb565.bin" if pixels else "fsuae-full.bin"
 
 
-def check_pixels(trace, fields):
+def check_pixels(trace, fields, label="FS-UAE"):
     if trace.stat().st_size != fields * PIXEL_FIELD_BYTES:
-        raise ValueError("Incorrect FS-UAE pixel trace size")
+        raise ValueError(f"Incorrect {label} pixel trace size")
     with trace.open("rb") as stream:
         for index in range(fields):
             stream.seek(index * PIXEL_FIELD_BYTES)
             if int.from_bytes(stream.read(4), "little") != index + 1:
-                raise ValueError(f"Nonconsecutive FS-UAE pixel field {index + 1}")
+                raise ValueError(f"Nonconsecutive {label} pixel field {index + 1}")
 
 
 def record(output, machine, disk, replay=None, *, pixels=False, fetch_control=False):
@@ -285,10 +297,10 @@ def record(output, machine, disk, replay=None, *, pixels=False, fetch_control=Fa
     if not machine.rom.is_file() or machine.rom.stat().st_size != machine.rom_size:
         raise ValueError(f"Expected a private {machine.rom_size}-byte {machine.model} ROM at {machine.rom}")
     executable = reference_binary(fetch_control=fetch_control)
-    probe = executable.parent / "src/rumiga.inc"
-    if (machine == A1200 or replay == TURRICAN_LEVEL) and (
-            not probe.is_file() or digest(probe) != digest(HERE / "probe.inc")):
-        raise ValueError("Rebuild FS-UAE with the current probe")
+    for name, probe in PROBES.items():
+        installed = executable.parent / "src" / name
+        if not installed.is_file() or digest(installed) != digest(probe):
+            raise ValueError("Rebuild FS-UAE with the current probe")
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as directory:
         run = Path(directory)

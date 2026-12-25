@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Fabian Schmieder
 
-//! Private PAL trace. See scripts/fsuae/probe.inc for the reference producer.
+//! Private PAL trace. See scripts/uae/probe.inc for the reference producer.
 
 use rumiga_core::{emulator::Emulator, memory::MemoryConfig, replay::InputRecording};
 use std::io::{self, BufWriter, Write};

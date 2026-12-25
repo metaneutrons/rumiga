@@ -336,7 +336,7 @@ class Pixels(unittest.TestCase):
     def test_strict_check_reports_a_single_changed_pixel_and_requires_all_fields(self):
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()) as log:
             path = Path(directory) / "diff.csv"
-            first = ("field,differing_pixels,first_x,first_y,vpos,fsuae_rgb565,rumiga_rgb565\n"
+            first = ("field,differing_pixels,first_x,first_y,vpos,reference_rgb565,rumiga_rgb565\n"
                      "1,0,,,,,\n")
             path.write_text(first)
             compare.pixel_summary(path, 1, True)

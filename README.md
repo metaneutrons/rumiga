@@ -40,6 +40,10 @@ To repeat the runs, see the [private media and reference setup](evidence/README.
 The repository includes the input recordings and expected hashes. Supply
 your own ROMs and disk images.
 
+The [WinUAE comparison](evidence/README.md#game-replays-with-winuae) runs
+the same recordings against a separate native build. Both machines already
+differ from WinUAE at reset. The FS-UAE results above apply to FS-UAE 3.2.35.
+
 ## Run a first experiment
 
 Install Rust with [rustup](https://rustup.rs/). From the repository root,

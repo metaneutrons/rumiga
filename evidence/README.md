@@ -50,7 +50,7 @@ under `target/uae/`. Rebuild in a fresh directory after changing the probe.
 Run `python3 -B scripts/fsuae/test_compare.py` to test the comparator without
 any private inputs.
 
-[The reference probe](../scripts/fsuae/probe.inc) and the
+[The shared reference probe](../scripts/uae/probe.inc) and the
 [Rust observer](../desktop/examples/uae_trace.rs) sample every CPU dispatch
 before execution and all 1,200 field boundaries. Allow about 3 GiB for
 the two traces. Each record contains 29 little-endian 32-bit words in the
@@ -1293,6 +1293,88 @@ top left at low-resolution position 92 and PAL line 26. Each FS-UAE row
 This covers the entire FS-UAE raster, including the border. Rumiga's
 two extra columns and two extra rows have no counterpart. The test
 cannot detect differences below RGB565 precision or in host scaling.
+
+## Game replays with WinUAE
+
+The [builder](../scripts/winuae/build_reference.py) exports
+[WinUAE 07491870](https://github.com/tonioni/WinUAE/tree/07491870b61a20a4b6febf977dacbc2bec25437e)
+into `target/winuae/src` and instruments the Unix port. The native executable
+runs headless with SDL dummy drivers. This exercises the WinUAE CPU, chipset
+and Denise renderer on macOS. The Windows frontend is outside this test.
+
+Use Python 3.12+, Git, CMake, Ninja, a 64-bit little-endian host and Rust.
+Tested with Xcode and Homebrew SDL3, pkg-config, libpng and libmpeg2 on Apple
+Silicon. The default build fetches the commit. Pass `--repo /path/to/WinUAE`
+to export it from an existing Git repository without changing its checkout.
+Move the generated `src` and `build` directories aside before rebuilding.
+The runner checks the hash of the builder, both probe files and the executable.
+
+Use the [private game disks](#private-pal-game-boots-with-fs-uae) and the
+[ROM variables](#private-tests) above. ROM and disk SHA-256 values are
+checked before use. Super Stardust needs [additional disks](#super-stardust-first-playable-level)
+as each swap enters the selected prefix.
+
+```sh
+python3 -B scripts/winuae/build_reference.py
+python3 -B scripts/winuae/test_reference.py
+RUMIGA_TEST_WINUAE=1 python3 -B scripts/winuae/test_reference.py
+python3 -B scripts/winuae/run.py --game turrican2 --fields 32
+python3 -B scripts/winuae/run.py --game stardust --fields 32
+python3 -B scripts/winuae/run.py --game turrican2 --fields 900 --pixels
+python3 -B scripts/winuae/run.py --game stardust --fields 1460 --pixels
+```
+
+The optional private test pins WinUAE hashes for 32 CPU fields and 65 pixel
+fields on both machines. The [runner](../scripts/winuae/run.py) always
+captures afresh. Omitting `--fields` replays the full 4,250 or 8,100 fields.
+CPU traces use 116 bytes per dispatch and field marker on each side.
+Reserve tens of GiB for full runs. Pixel mode uses 860,292 bytes per field
+plus a CSV. Files remain under `target/winuae/<game>/{cpu,pixels}`. Reruns
+replace the previous pair for that game and mode. Add `--check` to require
+exact execution or RGB565 equality. Diagnostic mode reports differences
+and fails on invalid captures.
+
+The [WinUAE adapter](../scripts/winuae/probe.inc) samples IR in
+`m68k_run_1_ce` and IRC in `m68k_run_2ce` before dispatch. It validates
+the live PAL machine settings at hardware field rollover in `vsync_do`.
+The [shared probe](../scripts/uae/probe.inc) records the boundary before
+applying disk and input events for the next field. WinUAE's `newcpu.cpp`
+adds a random wait at hard boot. With `rndseed=34952`, the first xorshift
+value in `main.cpp` has its low 15 bits clear, giving a zero wait.
+The comparator preserves the resulting beam position and interrupt state.
+
+The raster hook runs after redraw in `vsync_handler_render`, before
+`framewait` and host scaling. Broadcast overscan with hires, line doubling
+and centering disabled gives a 756- or 760-column buffer. The shared
+752 × 572 window starts at (2, 2), PAL line 26. The probe checks the
+geometry and accepts only the first presentation for each completed
+hardware field. A missing field fails the run. No time shift is applied.
+
+WinUAE fills chip RAM with a power-on pattern by default. FS-UAE 3.2.35 and
+Rumiga clear it. The runner sets `memory_pattern=false` so that all three
+start from the same contents. With the pattern, Kickstart reads `$FFFFFFFF`
+at address 4 instead of zero and takes another path on both machines.
+
+| 32 fields from reset | A500, Turrican II | A1200, Super Stardust |
+| --- | ---: | ---: |
+| Matching instruction addresses | 459,457 | 432,441 |
+| First PC split | None | `$F803AA` / `$F803B8` |
+| First pixel difference | Field 17 | Field 10 |
+
+WinUAE starts at VPOS 1 and Rumiga at VPOS 0 on both machines. Two further
+differences remain:
+
+- `CMPI.W #$1111,(A1)` reads the empty address `$F00000`. WinUAE returns
+  zero for unmapped reads by code in ROM (`dummy_get_safe` in `memory.cpp`).
+  FS-UAE and Rumiga return the last word on the bus.
+- The A1200 ROM checksum loop at `$F800E0` takes about 45% more clocks in
+  WinUAE. The A500 delay loop costs the same in both. WinUAE's `rom_is_slow`
+  is already off for this machine. The cause is unknown, and no hardware
+  measurement shows which UAE version is right.
+
+The first 900 fields of Turrican II match in 636 fields and the first 1,460
+of Super Stardust in 1,041. Clearing RAM did not change these counts.
+These measurements cover boot prefixes only.
 
 ## Local A500 capture
 
