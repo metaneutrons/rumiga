@@ -40,7 +40,8 @@ RGB565 pixel in that control run. Later gameplay remains untested.
 The core emulates all four [Paula channels](evidence/README.md#paula-sound)
 including modulation through `ADKCON`, and renders them as 44.1 kHz stereo.
 In both level replays every sample and volume change matches FS-UAE.
-The desktop frontend does not play this sound yet.
+The desktop frontend plays the sound on the default output device. Building
+it on Linux needs the ALSA development files (`libasound2-dev` on Debian).
 
 To repeat the runs, see the [private media and reference setup](evidence/README.md#private-pal-game-boots-with-fs-uae).
 The repository includes the input recordings and expected hashes. Supply

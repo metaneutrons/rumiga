@@ -42,6 +42,7 @@ missing_const_for_fn = "allow"
 suboptimal_flops = "allow"
 
 [workspace.dependencies]
+cpal = "=0.18.2"
 crc32fast = "=1.5.6"
 rmp-serde = "=1.3.1"
 serde_bytes = "=0.11.19"
