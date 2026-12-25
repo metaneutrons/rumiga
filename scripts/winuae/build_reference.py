@@ -30,24 +30,16 @@ def verify_build():
         raise ValueError("Missing or stale WinUAE build. Run scripts/winuae/build_reference.py")
 
 
-def tool(name):
-    path = shutil.which(name)
-    if path is None:
-        raise ValueError(f"Install {name} first")
-    return path
-
-
 # The nosec and nosemgrep notes below cover argument lists without a shell.
 # They contain constants and the paths that the local user passed in.
 def snapshot(repo, source):
-    git_path = tool("git")
     if repo is None:
         repo = OUT / "upstream"
-        subprocess.run([git_path, "init", "-q", repo], check=True)  # nosec B603
-        subprocess.run([git_path, "-C", repo, "fetch", "--no-tags", "--depth=1",  # nosec B603
+        subprocess.run(["git", "init", "-q", repo], check=True)  # nosec B603 B607
+        subprocess.run(["git", "-C", repo, "fetch", "--no-tags", "--depth=1",  # nosec B603 B607
                         UPSTREAM, REVISION], check=True)
     source.mkdir()
-    with subprocess.Popen([git_path, "-C", repo, "archive", REVISION],  # nosec B603
+    with subprocess.Popen(["git", "-C", repo, "archive", REVISION],  # nosec B603 B607
                           stdout=subprocess.PIPE) as git:
         with tarfile.open(fileobj=git.stdout, mode="r|") as archive:
             archive.extractall(source, filter="data")
@@ -84,8 +76,7 @@ def instrument(source):
 def configure(source):
     disabled = ("QT_UI", "INTEGRATED_QT_UI", "NATIVE_HARDDRIVES", "PRINTER_EMULATION",
                 "LUA", "UAENET_PCAP", "FFMPEG", "CHD")
-    cmake = tool("cmake")
-    args = [cmake, "-G", "Ninja", "-S", source, "-B", BINARY.parent,
+    args = ["cmake", "-G", "Ninja", "-S", source, "-B", BINARY.parent,
             "-DCMAKE_BUILD_TYPE=Release", *(f"-DWINUAE_UNIX_WITH_{key}=OFF" for key in disabled)]
     if sys.platform == "darwin":
         version = subprocess.check_output(  # nosec B603
@@ -93,7 +84,7 @@ def configure(source):
         args.append("-DCMAKE_OSX_DEPLOYMENT_TARGET=" + ".".join(version.split(".")[:2]))
     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
     subprocess.run(args, check=True)  # nosec B603
-    subprocess.run([cmake, "--build", BINARY.parent, "--target", "winuae_unix",  # nosec B603
+    subprocess.run(["cmake", "--build", BINARY.parent, "--target", "winuae_unix",  # nosec B603 B607
                     "-j", "6"], check=True)
     STAMP.write_text(fingerprint() + "\n")
 
