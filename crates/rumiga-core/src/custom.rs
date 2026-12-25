@@ -255,6 +255,8 @@ pub(crate) const fn palette_read_mode(aga: bool, bplcon2: u16) -> bool {
 pub const BPLCON3: u16 = 0x106;
 /// Bitplane control register 4 (AGA).
 pub const BPLCON4: u16 = 0x10C;
+/// Collision control for bitplanes 7 and 8 (AGA, write).
+pub const CLXCON2: u16 = 0x10E;
 /// Bitplane modulo (odd planes).
 pub const BPL1MOD: u16 = 0x108;
 /// Bitplane modulo (even planes).

@@ -8,7 +8,7 @@ use crate::{
     copper::{CopperAction, CopperExecState},
     custom,
     playfield::{BitplaneDma, BitplaneLine, PaletteWrite},
-    sprites::SpriteEngine,
+    sprites::{SpriteEngine, SpritePixel},
 };
 
 // End of the last complete line simulated ahead of the renderer.
@@ -402,6 +402,11 @@ impl CustomBus<'_> {
             return;
         }
         self.memory.custom_regs[usize::from(offset / 2)] = value;
+        if matches!(offset, custom::CLXCON | custom::CLXCON2) {
+            // WinUAE 07491870 delays a Copper MOVE to Denise as well.
+            self.write_at_slot(line, h + 1, offset, value);
+            return;
+        }
         if offset == custom::BPLCON0 {
             self.chipset.external_sync(value, u64::from(h));
             // BPLCON_DENISE_DELAY adds one slot for a Copper MOVE.
@@ -409,6 +414,24 @@ impl CustomBus<'_> {
             return;
         }
         self.write_at_slot(line, h, offset, value);
+    }
+
+    // WinUAE 07491870 custom.cpp CLXDAT draws up to the beam before
+    // sampling the latch. Earlier pixels also keep the previous masks.
+    pub(crate) fn detect_collisions(&mut self, line: &mut BitplaneLine, h: u16) {
+        let first = self.chipset.video_standard().first_visible_line();
+        if !self.memory.timed_sprite_dma() || self.chipset.vpos < first {
+            return;
+        }
+        let mut pixels = [SpritePixel::default(); crate::playfield::DISPLAY_WIDTH as usize];
+        if self.chipset.dmaen(custom::DMA_SPRITE) {
+            for i in 0..crate::sprites::NUM_SPRITES {
+                self.sprites
+                    .overlay(i, line, self.playfield, self.chipset.aga, &mut pixels);
+            }
+        }
+        self.playfield
+            .collide_until(line, h, &pixels, self.chipset.aga);
     }
 
     pub(crate) fn write_at_slot(
@@ -422,6 +445,9 @@ impl CustomBus<'_> {
             || self.chipset.aga && matches!(offset, custom::BPLCON3 | custom::BPLCON4)
         {
             line.record_display(h, self.playfield, offset, value);
+        }
+        if matches!(offset, custom::CLXCON | custom::CLXCON2) {
+            self.detect_collisions(line, h);
         }
         // FS-UAE 3.2.35 record_color_change2 records the bus position
         // for both CPU and Copper. The latch changes now, but pixels

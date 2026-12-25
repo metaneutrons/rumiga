@@ -219,8 +219,10 @@ fn superhires_resets_the_window_even_when_diw_stop_is_unreachable() {
     let pf = &mut m.playfield;
     pf.diwstrt = 0x2c71;
     pf.diwstop = 0x2cd1;
-    assert_eq!(pf.horizontal_window(true), (113, 465));
-    assert_eq!(pf.horizontal_window(true), (113, 465));
+    assert_eq!(pf.window_edges(true), (113, 465, false));
+    pf.horizontal_window(true);
+    assert_eq!(pf.window_edges(true), (113, 465, false));
+    pf.horizontal_window(true);
 }
 
 // HRM chapter 3, Extra Half Brite. AGA fine positions and palette

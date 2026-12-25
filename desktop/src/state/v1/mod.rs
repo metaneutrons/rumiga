@@ -32,7 +32,7 @@ use rumiga_core::events::SchedulerState;
 use rumiga_core::floppy::FloppyState;
 use rumiga_core::memory::MemoryState;
 use rumiga_core::memory::{CpuClock, CpuTiming, InstructionCache};
-use rumiga_core::playfield::PlayfieldState;
+use rumiga_core::playfield::{Collisions, PlayfieldState};
 use rumiga_core::replay::InputEvent;
 use rumiga_core::replay::RecordedInput;
 use rumiga_core::replay::RecorderState;
@@ -245,9 +245,9 @@ enum CopperExecStateV1 {
 }
 
 // The v1 tuple can omit trailing defaults only. Keep the original
-// palette-only layout when both the latch and the edge are clear.
+// palette-only layout when the latches, the edge and the collisions are clear.
 macro_rules! playfield_layout {
-    ($name:ident, $($derive:ident),+ ; $($latch:meta),*) => {
+    ($name:ident, $($derive:ident),+ ; $($latch:meta),* ; $($edge:meta),*) => {
         #[derive($($derive),+)]
         #[serde(remote = "PlayfieldState")]
         struct $name {
@@ -272,20 +272,33 @@ macro_rules! playfield_layout {
             diwhigh_written: bool,
             $(#[$latch])*
             horizontal_open: bool,
-            #[serde(default, skip_serializing_if = "is_default")]
+            $(#[$edge])*
             right_edge: [u16; 30],
+            #[serde(default, with = "CollisionsV1", skip_serializing_if = "is_default")]
+            collisions: Collisions,
         }
     };
 }
 
-playfield_layout!(PlayfieldStateV1, Serialize, Deserialize; serde(default, skip_serializing_if = "core::ops::Not::not"));
-playfield_layout!(PlayfieldWithEdge, Serialize;);
+playfield_layout!(PlayfieldStateV1, Serialize, Deserialize; serde(default, skip_serializing_if = "core::ops::Not::not"); serde(default, skip_serializing_if = "is_default"));
+playfield_layout!(PlayfieldWithEdge, Serialize;; serde(skip_serializing_if = "is_default"));
+playfield_layout!(PlayfieldWithCollisions, Serialize;;);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Collisions")]
+struct CollisionsV1 {
+    data: u16,
+    control: u16,
+    control2: u16,
+}
 
 fn serialize_playfield<S: serde::Serializer>(
     pf: &PlayfieldState,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    if !pf.horizontal_open && is_default(&pf.right_edge) {
+    if !is_default(&pf.collisions) {
+        PlayfieldWithCollisions::serialize(pf, serializer)
+    } else if !pf.horizontal_open && is_default(&pf.right_edge) {
         PlayfieldStateV1::serialize(pf, serializer)
     } else {
         PlayfieldWithEdge::serialize(pf, serializer)

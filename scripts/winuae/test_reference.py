@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import build_reference as build
+import collisions
 import run
 import record
 
@@ -74,6 +75,23 @@ class WinUAE(unittest.TestCase):
             x = (seed ^ (seed << 13)) & 0xffffffff
             x ^= x >> 17
             self.assertEqual((x ^ (x << 5)) & 0x7fff, 0)
+
+    def test_collision_reads_compare_values_only_at_the_same_clock(self):
+        path = self.root / "trace.bin"
+        rows = []
+        for opcode, clock, d0 in ((0x3010, 100, 0), (0x3010, 108, 0x8201), (0x4e71, 116, 0x8000)):
+            row = [0] * 29
+            row[3], row[5], row[13] = opcode, clock, d0
+            rows.append(record.ROW.pack(*row))
+        path.write_bytes(b"".join(rows))
+        reference = collisions.reads(path)
+        self.assertEqual(reference, [(100, 0x8201), (108, 0x8000)])
+        candidate = [(548, 0x8001), (600, 0xffff)]
+        self.assertEqual(collisions.differences(reference, candidate, (447, 448)),
+                         (1, [(0, 0x8201, 0x8001)]))
+        for invalid in ([], candidate[:1], [(0, 0), (0, 0)]):
+            with self.assertRaises(ValueError):
+                collisions.differences(reference, invalid, (447, 448))
 
     def test_never_accept_old_partial_or_failed_capture(self):
         disk = self.root / "input.adf"

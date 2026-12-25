@@ -26,6 +26,8 @@ pub(crate) struct SpritePixel {
     pub pair: u8,
     pub index: u8,
     pub odd_bank: bool,
+    /// Every opaque sprite at this position, for the collision detector.
+    pub channels: u8,
 }
 
 impl SpritePixel {
@@ -41,11 +43,15 @@ impl SpritePixel {
     // ascending channel order (sprite zero wins). A transparent channel
     // emits no pixel. Attached partners contribute two bits each.
     pub fn merge(&mut self, other: Self, attached: bool) {
-        if self.index == 0 || other.pair < self.pair {
+        let channels = self.channels | other.channels;
+        if other.index == 0 {
+            // A superhires sample that only the collision detector sees.
+        } else if self.index == 0 || other.pair < self.pair {
             *self = other;
         } else if attached && self.pair == other.pair {
             self.index |= other.index;
         }
+        self.channels = channels;
     }
 }
 
@@ -464,6 +470,31 @@ impl SpriteEngine {
         });
     }
 
+    /// Sample sprite resolution at the horizontal start. Resolve
+    /// bank and priority later, at each output pixel.
+    pub(crate) fn overlay(
+        &self,
+        sprite_idx: usize,
+        line: &crate::playfield::BitplaneLine,
+        pf: &crate::playfield::PlayfieldState,
+        aga: bool,
+        pixels: &mut [SpritePixel],
+    ) {
+        let start = Self::hstart(&self.sprites[sprite_idx]);
+        let h = if start < crate::playfield::DISPLAY_LEFT_HPOS {
+            start + crate::events::LINE_CLOCKS * 2
+        } else {
+            start
+        };
+        let mode = line.mixer_at(h, pf.mixer());
+        let raster = SpriteRaster::display(mode.bplcon0, mode.bplcon3, aga);
+        self.visit_pixels(sprite_idx, raster, pf.fmode, |x, pixel, attached| {
+            if let Some(dest) = pixels.get_mut(x) {
+                dest.merge(pixel, attached);
+            }
+        });
+    }
+
     // Leave palette lookup to the compositor. The same sprite can span
     // multiple CPU and Copper colour changes on one scanline.
     pub(crate) fn visit_pixels(
@@ -492,11 +523,11 @@ impl SpriteEngine {
         // superhires sprites to hires. Transparent samples also advance x.
         let mut next = hstart;
         for pixel_idx in 0..width {
-            if raster.resolution == 2 && pixel_idx & 2 != 0 {
-                continue;
-            }
+            let hidden = raster.resolution == 2 && pixel_idx & 2 != 0;
             let start = next;
-            next += repeat;
+            if !hidden {
+                next += repeat;
+            }
             let word_idx = pixel_idx / 16;
             let bit_in_word = 15 - (pixel_idx % 16);
             let a = (sprite.data_a[word_idx] >> bit_in_word) & 1;
@@ -505,8 +536,22 @@ impl SpriteEngine {
             if idx == 0 {
                 continue;
             }
+            // Lisa compares every superhires pixel, two per output pixel.
+            if raster.resolution == 2
+                && let Some(x) = (hstart + pixel_idx / 2).checked_sub(raster.left)
+            {
+                let sample = SpritePixel {
+                    channels: 1 << sprite_idx,
+                    ..SpritePixel::default()
+                };
+                pixel(x, sample, attached);
+            }
+            if hidden {
+                continue;
+            }
             let value = SpritePixel {
                 pair,
+                channels: u8::from(raster.resolution != 2) << sprite_idx,
                 odd_bank: odd || attached,
                 index: base + ((idx as u8) << if attached && odd { 2 } else { 0 }),
             };

@@ -290,7 +290,18 @@ impl<'a> CpuBus<'a> {
             })
     }
 
+    // Without a timed raster the latch holds whole lines only.
+    fn latch_untimed_collisions(&mut self, addr: u32) {
+        if !self.devices.memory.timed_sprite_dma()
+            && self.custom_offset(addr) == Some(custom::CLXDAT)
+        {
+            self.devices.memory.custom_regs[usize::from(custom::CLXDAT / 2)] =
+                self.devices.playfield.collisions.take();
+        }
+    }
+
     fn load_word(&mut self, addr: u32) -> u16 {
+        self.latch_untimed_collisions(addr);
         self.palette_read(addr)
             .unwrap_or_else(|| self.devices.memory.read_word(addr))
     }
@@ -325,6 +336,15 @@ impl<'a> CpuBus<'a> {
                 let status = self.devices.blitter.status(self.devices.chipset.dmacon);
                 self.devices.chipset.dmacon = status;
                 self.devices.memory.custom_regs[index] = status;
+            }
+            custom::CLXDAT => {
+                self.advance_to(data_clock);
+                let h = u16::try_from(hpos).expect("one instruction");
+                // WinUAE 07491870, PAL A500 and A1200. The latch lags the
+                // color output by one colour clock.
+                self.devices
+                    .detect_collisions(self.line, h.saturating_sub(1));
+                self.devices.memory.custom_regs[index] = self.devices.playfield.collisions.take();
             }
             custom::INTREQR => {
                 self.advance_to(data_clock);
@@ -425,6 +445,14 @@ impl<'a> CpuBus<'a> {
                 | custom::BPLCON3
                 | custom::BPLCON4
                 | custom::COLOR00..=custom::COLOR31 => {
+                    let h =
+                        u16::try_from(self.line_clock(strobe / 2) / 2).expect("one instruction");
+                    self.devices.memory.reg_write_log.pop();
+                    self.devices.write_at_slot(self.line, h, offset, value);
+                }
+                custom::CLXCON | custom::CLXCON2 => {
+                    // The masks apply to the pixels fetched up to here.
+                    self.advance_to(strobe / 2);
                     let h =
                         u16::try_from(self.line_clock(strobe / 2) / 2).expect("one instruction");
                     self.devices.memory.reg_write_log.pop();
@@ -545,6 +573,7 @@ impl<'a> CpuBus<'a> {
                         | custom::BPLCON1
                         | custom::BPLCON2
                         | custom::BPLCON3
+                        | custom::CLXCON
                         | custom::COLOR00..=custom::COLOR31
                 )
             {
@@ -1030,6 +1059,7 @@ impl AddressBus for CpuBus<'_> {
         if let Some(color) = self.palette_read(addr) {
             return color.to_be_bytes()[(addr & 1) as usize];
         }
+        self.latch_untimed_collisions(addr);
         self.devices.memory.read_byte(addr)
     }
 

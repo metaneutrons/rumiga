@@ -921,6 +921,10 @@ impl CustomBus<'_> {
             }
             custom::BPLCON3 if self.chipset.aga => self.playfield.bplcon3 = value,
             custom::BPLCON4 if self.chipset.aga => self.playfield.bplcon4 = value,
+            custom::CLXCON => self.playfield.collisions.write(offset, value),
+            custom::CLXCON2 if self.chipset.aga => {
+                self.playfield.collisions.write(offset, value);
+            }
             custom::FMODE => self.playfield.fmode = value,
             custom::DIWSTRT | custom::DIWSTOP | custom::DIWHIGH => {
                 self.playfield.write_window(offset, value);
@@ -1246,6 +1250,12 @@ impl Emulator {
             digest.write_u16(1);
             digest.write_u16(u16::from(self.playfield.horizontal_open));
             digest.write_u16_slice(&self.playfield.right_edge);
+        }
+        let collisions = self.playfield.collisions;
+        if collisions != playfield::Collisions::default() {
+            digest.write_u16(collisions.data);
+            digest.write_u16(collisions.control);
+            digest.write_u16(collisions.control2);
         }
         // Pending input is machine state. Without it two runs that differ only in a
         // queued keystroke would be reported as identical, which would make the

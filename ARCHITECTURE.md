@@ -102,6 +102,12 @@ positions use 35 ns units before sampling at hires resolution. The last
 sources, including half-bright and sprite-bank selection, in the existing
 30-word field. The line's transient control table stays in the core.
 
+The [collision detector](crates/rumiga-core/src/playfield/collision.rs) shares
+the renderer's walk along the line. Reading `CLXDAT` or writing `CLXCON` first
+evaluates the pixels up to the beam. The renderer evaluates the rest of the
+line. Desktop v1 stores the masks and pending bits as an optional last field,
+so older snapshots still load. CPUs without a timed raster see whole lines.
+
 [Timing tests](crates/rumiga-core/tests/cia_timing.rs) exercise CPU writes
 on either side of a fetch, Copper pointer collisions, DMA restart and
 changes to DDFSTOP and BPL1MOD. [Raster tests](crates/rumiga-core/src/emulator/scanline/raster_tests.rs)
