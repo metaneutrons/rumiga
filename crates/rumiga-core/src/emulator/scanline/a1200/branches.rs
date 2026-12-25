@@ -426,3 +426,38 @@ fn a1200_immediate_register_add_and_subtract_overlap_the_branch_queue() {
         ],
     );
 }
+
+// MC68020 User's Manual, section 8.2, worst case. It assumes no cache hits,
+// no overlap and three-clock bus cycles, so overlap can only shorten a pass.
+// With C clear ADD 4+3, BCC.B 9 and DBF 9 clocks. With C set BCC.B takes
+// 5 clocks and ADDQ adds 3. UAE's ROM accesses have no wait states either.
+#[test]
+fn a1200_rom_checksum_loop_stays_within_the_manual_worst_case() {
+    const LOOP: usize = 5;
+    for start in [0x100, 0x102] {
+        for (seed, expect_carry) in [(0x7a00, false), (0x7aff, true)] {
+            let mut machine = rom_machine(
+                start,
+                &[
+                    0x41f9, 0xf8, 0, 0x7203, seed, // LEA $F80000,A0 / MOVEQ
+                    0xda98, 0x6402, 0x5285, 0x51c9, 0xfff8, // Kickstart 3.1 $F800E0
+                    0x4e72, 0x2700,
+                ],
+            );
+            let first = 0x00f8_0000 + start + 2 * u32::try_from(LOOP).unwrap();
+            rom_durations(&mut machine, 3);
+            let mut carried = false;
+            for pass in 0..3 {
+                assert_eq!(machine.cpu.pc, first, "start ${start:X}, pass {pass}");
+                let mut clocks = rom_durations(&mut machine, 2).iter().sum::<u32>();
+                let carry = machine.cpu.pc == first + 4;
+                let rest = if carry { 2 } else { 1 };
+                clocks += rom_durations(&mut machine, rest).iter().sum::<u32>();
+                let limit = if carry { 24 } else { 25 };
+                assert!(clocks <= limit, "start ${start:X}: {clocks} > {limit}");
+                carried |= carry;
+            }
+            assert_eq!(carried, expect_carry);
+        }
+    }
+}

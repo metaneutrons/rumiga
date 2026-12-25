@@ -1368,9 +1368,26 @@ differences remain:
   zero for unmapped reads by code in ROM (`dummy_get_safe` in `memory.cpp`).
   FS-UAE and Rumiga return the last word on the bus.
 - The A1200 ROM checksum loop at `$F800E0` takes about 45% more clocks in
-  WinUAE. The A500 delay loop costs the same in both. WinUAE's `rom_is_slow`
-  is already off for this machine. The cause is unknown, and no hardware
-  measurement shows which UAE version is right.
+  WinUAE. The A500 delay loop costs the same in both.
+
+FS-UAE 3.2.35 carries the 68020 code of WinUAE 3.3.0. WinUAE 3.4.1 Beta 1
+(`6cac97f4`, 2017) replaced its prefetch accounting. Its source marks the
+two extra clocks for consecutive prefetches as "maybe". WinUAE's
+`rom_is_slow` is off for this machine and does not cause the difference.
+The [MC68020 User's Manual](https://www.nxp.com/docs/en/data-sheet/MC68020UM.pdf),
+section 8.2, gives a third reference. Its worst case has no cache hits,
+no overlap and three-clock bus cycles, as in both UAE versions.
+
+| CPU clocks per pass | Manual, worst case | FS-UAE and Rumiga | WinUAE |
+| --- | ---: | ---: | ---: |
+| Carry clear, `BCC.B` taken | 25 | 20 to 22 | 32 to 36 |
+| Carry set, `ADDQ.L` executed | 24 | 22 to 24 | 24 |
+
+WinUAE exceeds the bound only when the branch is taken. Both paths make six
+bus accesses, so ROM wait states cannot explain that gap. Rumiga therefore
+keeps the FS-UAE timing. A [regression test](../crates/rumiga-core/src/emulator/scanline/a1200/branches.rs)
+checks the bound. The manual does not give the wait states of the A1200 ROM.
+Absolute speed still needs a measurement on hardware.
 
 The first 900 fields of Turrican II match in 636 fields and the first 1,460
 of Super Stardust in 1,041. Clearing RAM did not change these counts.
