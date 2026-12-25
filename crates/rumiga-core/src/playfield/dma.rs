@@ -179,6 +179,8 @@ pub struct BitplaneLine {
     pub(super) len: usize,
     seen: u8,
     pub(super) modes: Option<super::mixer::Timeline>,
+    /// Output pixels already checked for collisions.
+    pub(crate) collided: u16,
 }
 
 impl BitplaneLine {
@@ -197,6 +199,7 @@ impl BitplaneLine {
             len: 0,
             seen: 0,
             modes: None,
+            collided: 0,
         }
     }
 

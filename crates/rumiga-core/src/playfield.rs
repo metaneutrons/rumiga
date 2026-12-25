@@ -80,11 +80,13 @@ impl PaletteWrite {
     }
 }
 
+mod collision;
 mod dma;
 mod mixer;
 mod shifter;
 #[cfg(test)]
 mod shifter_tests;
+pub use collision::Collisions;
 pub(crate) use dma::{BitplaneDma, BitplaneLine};
 
 /// Playfield state holding all registers and data needed for bitplane rendering.
@@ -128,6 +130,8 @@ pub struct PlayfieldState {
     pub horizontal_open: bool,
     /// Pending right-edge color sources, including EHB and Lisa bank selection.
     pub right_edge: [u16; EDGE_PIXELS],
+    /// Comparator masks and the pending `CLXDAT` bits.
+    pub collisions: Collisions,
 }
 
 impl PlayfieldState {
@@ -154,6 +158,7 @@ impl PlayfieldState {
             color_aga: [0; 256],
             right_edge: [0; EDGE_PIXELS],
             horizontal_open: false,
+            collisions: Collisions::new(),
         }
     }
 
@@ -281,19 +286,23 @@ impl PlayfieldState {
     // FS-UAE 3.2.35 custom.cpp decide_diw and finish_decisions.
     // The last half clock reaches 455. An unmatched DIWSTOP leaves the
     // comparator waiting for a stop when the next line starts.
-    pub(crate) fn horizontal_window(&mut self, aga: bool) -> (u16, u16) {
+    pub(crate) fn horizontal_window(&mut self, aga: bool) {
+        (_, _, self.horizontal_open) = self.window_edges(aga);
+    }
+
+    fn window_edges(&self, aga: bool) -> (u16, u16, bool) {
         const LAST: u16 = crate::events::LINE_CLOCKS * 2 + 1;
         let (start, stop, _, _) = self.display_window();
         let left = if self.horizontal_open { 0 } else { start };
         // HARD_DDF_LIMITS_DISABLED forces a stop at end of line in SHRES.
-        self.horizontal_open = left <= LAST && stop > LAST && self.resolution(aga) != 2;
+        let open = left <= LAST && stop > LAST && self.resolution(aga) != 2;
         if left > LAST {
-            (0, 0)
-        } else if self.horizontal_open {
+            (0, 0, open)
+        } else if open {
             // drawing.h max_diwlastword.
-            (left, 0x1d4)
+            (left, 0x1d4, open)
         } else {
-            (left, stop)
+            (left, stop, open)
         }
     }
 
@@ -305,25 +314,11 @@ impl PlayfieldState {
         sprites: &[crate::sprites::SpritePixel],
         aga: bool,
     ) {
-        let carried = self.horizontal_open;
-        let (left, right) = self.horizontal_window(aga);
-        // Lisa 2.1 DIWHIGH, H1/H0 are 70/35 ns. Compare before
-        // downsampling to the hires framebuffer.
-        let fine = if aga && self.diwhigh_written {
-            self.diwhigh
-        } else {
-            0
-        };
-        let hstart = left * 4 + if carried { 0 } else { (fine >> 3) & 3 };
-        let hstop = right * 4 + ((fine >> 11) & 3);
-        let default = self.mixer();
+        let mut beam = collision::Beam::new(self, fetched, aga);
+        self.horizontal_window(aga);
         let bg_color = self.rgb(0);
 
-        // custom.cpp calcsprite, isbrdblank and issprbrd. A sprite can
-        // start at BPL1DAT, one lores position ahead of bitplane data.
-        let data_start = fetched.first_load.unwrap_or(0) * 2;
         let num_planes = fetched.planes;
-        let mut shifter = shifter::Shifter::default();
 
         let mut hold_r = ((bg_color >> 16) & 0xFF) as u8;
         let mut hold_g = ((bg_color >> 8) & 0xFF) as u8;
@@ -339,23 +334,23 @@ impl PlayfieldState {
                 self.apply_palette_write(*write);
                 writes = rest;
             }
-            let beam = DISPLAY_LEFT_HPOS * 4 + px * 2;
-            let inside = num_planes != 0 && (hstart..hstop).contains(&beam);
-            let mode = fetched.mixer_at(raster_hpos, default);
-            let extended = aga && mode.bplcon0 & 1 != 0;
-            let blank = extended && mode.bplcon3 & 0x20 != 0;
-            let border_sprites = extended && !blank && mode.bplcon3 & 2 != 0;
+            let sample = beam.at(fetched, px);
+            let sprite = sprites.get(usize::from(px));
+            if px >= fetched.collided {
+                let channels = sprite.map_or(0, |s| s.channels);
+                self.collisions.sample(&sample, channels);
+            }
+            let dual = sample.dual();
+            let collision::Sample {
+                mode,
+                inside,
+                blank,
+                index: color_index,
+                ..
+            } = sample;
             let ham = mode.bplcon0 & 0x0800 != 0;
-            let color_index = if inside && raster_hpos < fetched.output_end {
-                shifter.index(fetched, px)
-            } else {
-                0
-            };
-            let dual = mode.bplcon0 & 0x0400 != 0;
-            let sprite = sprites.get(usize::from(px)).filter(|s| {
-                s.index != 0
-                    && (border_sprites || (inside && raster_hpos >= data_start))
-                    && mode.sprite_visible(color_index, s.pair, dual)
+            let sprite = sprite.filter(|s| {
+                s.index != 0 && sample.sprites && mode.sprite_visible(color_index, s.pair, dual)
             });
 
             // Keep decoding HAM underneath sprites to preserve the hold color.

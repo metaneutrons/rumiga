@@ -1414,6 +1414,45 @@ of Super Stardust in 1,041. Neither clearing RAM nor the rules for empty
 addresses changed these counts.
 These measurements cover boot prefixes only.
 
+### Sprite and playfield collisions
+
+A synthetic ROM checks `CLXDAT` without private media. It needs
+[vasm](http://sun.hasenbraten.de/vasm/) as `vasmm68k_mot` and the WinUAE build
+from above:
+
+```sh
+python3 -B scripts/winuae/collisions.py
+```
+
+The [ROM](../scripts/winuae/collisions.s) draws random sprites and bitplanes,
+sets random masks and reads `CLXDAT` 160 times in a row for each scenario. The
+Copper changes `CLXCON` within the line. A second run also writes it from the
+CPU, and on the A1200 adds `CLXCON2` and sprite resolutions up to superhires.
+The [runner](../scripts/winuae/collisions.py) compares values only where both
+emulators read at the same beam position.
+
+| 100 fields from reset | Reads at the same clock | Different |
+| --- | ---: | ---: |
+| A500, Copper | 14,777 of 15,040 | 1 |
+| A500, CPU and Copper | 14,400 of 14,720 | 0 |
+| A1200, Copper | 4,249 of 13,280 | 2 |
+| A1200, CPU and Copper | 4,543 of 13,440 | 0 |
+
+The three differences are all in bit 0, playfield against playfield, at the
+first read of a scenario. That read covers the setup code, which rewrites the
+display registers while the previous picture is still on screen. The cause has
+not been isolated. `--check` fails on these differences.
+
+Most A1200 reads fall on other clocks than in WinUAE, so they cannot be
+compared. Collisions on real hardware have not been measured.
+
+WinUAE runs with superhires output on the A1200. At lower resolutions it skips
+superhires sprite samples before it compares them. FS-UAE 3.2.35 evaluates
+collisions once per line and by default omits playfield against playfield,
+which makes it unsuitable as a reference here.
+[Regression tests](../crates/rumiga-core/src/emulator/scanline/collision_tests.rs)
+cover each bit, the masks, both chipsets and the position within the line.
+
 ## Local A500 capture
 
 The optional desktop embeds `web/out`. With [the toolchain](../TOOLCHAIN.md)

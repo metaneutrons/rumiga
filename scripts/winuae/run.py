@@ -58,7 +58,7 @@ def settings(machine, run):
             "blitter_cycle_exact=true")
 
 
-def capture(run, output, machine, disk, replay, pixels):
+def capture(run, output, machine, disk, replay, pixels, extra=()):
     shutil.copyfile(disk, run / "boot.adf")
     env = trace_env(replay, disk, run)
     env.update(HOME=str(run), XDG_CONFIG_HOME=str(run), XDG_DATA_HOME=str(run),
@@ -68,7 +68,7 @@ def capture(run, output, machine, disk, replay, pixels):
         env["RUMIGA_PIXELS"] = "1"
     trace = run / ("winuae-rgb565.bin" if pixels else "winuae-full.bin")
     env["RUMIGA_TRACE"] = str(trace)
-    options = settings(machine, run)
+    options = (*settings(machine, run), *extra)
     log = output / "winuae.log"
     with log.open("wb") as stream:
         try:

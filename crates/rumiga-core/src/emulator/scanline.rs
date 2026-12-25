@@ -9,7 +9,7 @@ use super::{
 };
 use crate::events::EventType;
 use crate::memory::{CpuBus, RESET_FETCH_CLOCKS};
-use crate::sprites::{SpritePixel, SpriteRaster};
+use crate::sprites::SpritePixel;
 use crate::{chipset::HPOS_MAX, custom, playfield, sprites::SpriteEngine};
 use m68k::{NoOpHleHandler, StepResult};
 
@@ -499,7 +499,6 @@ impl Emulator {
     ) {
         let chip_ram = self.memory.chip_ram();
         let timed = self.memory.timed_sprite_dma();
-        let initial = self.playfield.mixer();
         for i in 0..self.sprites.sprites.len() {
             let sprite = &self.sprites.sprites[i];
             let was_active = sprite.active;
@@ -517,22 +516,8 @@ impl Emulator {
             if !timed {
                 self.sprites.fetch_data(i, chip_ram, self.playfield.fmode);
             }
-            // Sample sprite resolution at the horizontal start. Resolve
-            // bank and priority later, at each output pixel.
-            let start = SpriteEngine::hstart(&self.sprites.sprites[i]);
-            let h = if start < playfield::DISPLAY_LEFT_HPOS {
-                start + crate::events::LINE_CLOCKS * 2
-            } else {
-                start
-            };
-            let mode = line.mixer_at(h, initial);
-            let raster = SpriteRaster::display(mode.bplcon0, mode.bplcon3, self.chipset.aga);
             self.sprites
-                .visit_pixels(i, raster, self.playfield.fmode, |x, pixel, attached| {
-                    if let Some(dest) = indices.get_mut(x) {
-                        dest.merge(pixel, attached);
-                    }
-                });
+                .overlay(i, line, &self.playfield, self.chipset.aga, indices);
             // Deactivate at vstop
             if !timed && was_active && vpos + 1 == SpriteEngine::vstop(&self.sprites.sprites[i]) {
                 self.sprites.sprites[i].active = false;
@@ -604,6 +589,9 @@ mod a1200;
 
 #[cfg(test)]
 mod palette;
+
+#[cfg(test)]
+mod collision_tests;
 
 #[cfg(test)]
 mod raster_tests;

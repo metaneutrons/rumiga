@@ -176,6 +176,7 @@ impl MachineState {
     fn validate_video(&self) -> Result<(), StateError> {
         if self.framebuffer.len() != emulator::FRAMEBUFFER_SIZE
             || !self.playfield.valid_right_edge()
+            || !self.playfield.collisions.valid()
             || self.chipset.hpos > crate::chipset::HPOS_MAX
             || self.chipset.vpos
                 > self

@@ -604,6 +604,34 @@ fn v1_preserves_pending_palette_indices_with_either_window_latch() {
     }
 }
 
+#[test]
+fn v1_restores_collisions_and_loads_images_without_them() {
+    let load = |machine: Emulator| {
+        let image = encode_state(machine.suspend().state()).unwrap();
+        (decode_state(&image).unwrap().resume(), image)
+    };
+    let (empty, image) = load(Emulator::new(MemoryConfig::a1200()));
+    assert_eq!(
+        empty.playfield.collisions,
+        rumiga_core::playfield::Collisions::default()
+    );
+    for edge in [0, 1] {
+        let mut machine = Emulator::new(MemoryConfig::a1200());
+        machine.playfield.right_edge[3] = edge;
+        machine.playfield.collisions.data = 0x4201;
+        machine.playfield.collisions.control = 0xf0c3;
+        machine.playfield.collisions.control2 = 0x0041;
+        let digest = machine.state_digest();
+        let (restored, larger) = load(machine);
+        assert!(larger.len() > image.len());
+        assert_eq!(restored.playfield.collisions.data, 0x4201);
+        assert_eq!(restored.state_digest(), digest);
+    }
+    let mut state = Emulator::new(MemoryConfig::a1200()).suspend().into_state();
+    state.playfield.collisions.data = 0x8000;
+    assert!(encode_state(&state).is_err());
+}
+
 // An AGA sprite wraps into the visible tail. The next line's Copper
 // changes the sprite bank while this row is still being displayed.
 #[test]
