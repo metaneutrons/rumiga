@@ -34,8 +34,9 @@ Use Python 3.12+, Rust, a 64-bit little-endian build host, a graphical session
 and the native dependencies for building FS-UAE. Tested on Apple Silicon with
 Xcode and Homebrew (including SDL2, gettext, GLib, libmpeg2 and pkg-config).
 Download the [FS-UAE 3.2.35 source release](https://github.com/FrodeSolheim/fs-uae/releases/download/v3.2.35/fs-uae-3.2.35.tar.xz).
-The build verifies its SHA-256, instruments both CPU loops, the field boundary and video output, and builds locally
-with JIT disabled. Run the build once, using the path to your archive.
+The build verifies its SHA-256, adds the [empty-address rules](#empty-addresses)
+of WinUAE, instruments both CPU loops, the field boundary and video output,
+and builds locally with JIT disabled. Run the build once, using the path to your archive.
 
 ```sh
 python3 -B scripts/fsuae/build.py /path/to/fs-uae-3.2.35.tar.xz
@@ -46,11 +47,12 @@ python3 -B scripts/fsuae/compare.py --check
 Recording opens a temporary window. Leave it untouched until it closes.
 The recorder verifies the effective configuration in `debug.uae`. Keep the
 ROM, both binary traces, settings and hashes private. Generated files stay
-under `target/uae/`. Rebuild in a fresh directory after changing the probe.
+under `target/uae/`. Rebuild in a fresh directory after changing the probe
+or the build script.
 Run `python3 -B scripts/fsuae/test_compare.py` to test the comparator without
 any private inputs.
 
-[The reference probe](../scripts/fsuae/probe.inc) and the
+[The shared reference probe](../scripts/uae/probe.inc) and the
 [Rust observer](../desktop/examples/uae_trace.rs) sample every CPU dispatch
 before execution and all 1,200 field boundaries. Allow about 3 GiB for
 the two traces. Each record contains 29 little-endian 32-bit words in the
@@ -158,17 +160,39 @@ The comparator also checks the input digest before starting Rumiga.
 The comparisons cover these input sequences at normal drive speed.
 They do not measure write timing, accelerated drives or pixel equality.
 
+### Empty addresses
+
+WinUAE returns zero when code in ROM reads an address that no device answers
+(`memory.cpp`, `dummy_get_safe`). Commit `bd181f51` from 2021 added the rule for
+the 68000, 68010 and the A1200's 68020. Its changelog says that the author only
+checked it quickly on real hardware. On a 68020 the Zorro II configuration window
+at `$E80000` reads `$FF` without a board (`expansion.cpp`,
+`expamem_init_clear_zero`), whoever executes.
+
+FS-UAE 3.2.35 predates both rules and returns the last bus word. Rumiga follows
+WinUAE. Kickstart 3.1 then takes other branches while it probes for hardware, so
+no list of exceptions could keep a strict comparison with unmodified FS-UAE.
+[The build script](../scripts/fsuae/build.py) therefore patches exactly these two
+places in `memory.cpp` and `expansion.cpp`. All pinned FS-UAE captures come from
+that build. Against unmodified FS-UAE, `--check` fails at the first such read, dispatch
+262,152 on the A500 and 429,175 on the A1200. The pixel captures of both level
+replays are byte-identical with and without the patch. The chip RAM comparisons
+were made before it and have not been repeated.
+
+For code in RAM the three emulators do not agree. WinUAE returns the prefetched
+word, FS-UAE and Rumiga the last bus word. No hardware measurement supports either.
+
 ### Reference choices
 
 - FS-UAE 3.2.35 `src/memory.cpp` maps custom banks at `C0–D7` and `DE–DF`
   where slow RAM is absent. Its `dummy_get_safe` and `src/newcpu.cpp`
   `mem_access_delay_*` routines use the last CPU transfer for floating reads
   on this configuration. The first failing register probe was at `$C3F01C`.
-  An unclaimed read at `$F00000` returned `$6604` instead of Rumiga's `$FFFF`.
+  Code in ROM follows the [WinUAE rule](#empty-addresses) instead.
 - Source inspection of WinUAE `ab97b12f2be269bda443e1fe1faa374669be711a`,
-  `memory.cpp`, confirms the mirrors. Its `dummy_get_safe` differs for ROM
-  execution and instruction prefetch. The [bus regressions](../crates/rumiga-core/tests/a500_bus.rs)
-  follow the executable FS-UAE reference. No WinUAE run is implied.
+  `memory.cpp`, confirms the mirrors. For code in RAM its `dummy_get_safe`
+  returns the prefetched word, not the last transfer. There the
+  [bus regressions](../crates/rumiga-core/tests/a500_bus.rs) follow FS-UAE.
 - [CIA and bus timing tests](../crates/rumiga-core/tests/cia_timing.rs)
   use synthetic reset vectors and small 68000 programs. The reference is
   FS-UAE 3.2.35 `src/cia.cpp` (`cia_wait_pre/post`, `CIA_calctimers`,
@@ -441,8 +465,8 @@ remain unverified. The level replay below tests gameplay separately.
 
 | Run | Matching dispatches | Matching field lengths | First disk checkpoint |
 | --- | ---: | ---: | ---: |
-| Standard | 9,928,710 | 1,200 / 1,200 | Field 237 |
-| Extended | 17,427,278 | 2,400 / 2,400 | Field 237 |
+| Standard | 9,928,717 | 1,200 / 1,200 | Field 237 |
+| Extended | 17,427,285 | 2,400 / 2,400 | Field 237 |
 
 Neither run has unavailable opcodes. At every field boundary the
 cumulative dispatch count, interrupt registers, raw DMACON, Copper
@@ -488,21 +512,19 @@ uses the same instruction paths for ROM and Chip RAM. A cache miss
 in Chip RAM requires a bus grant. The interpreter still reads live instruction bytes.
 Stale cached code after self-modification is outside this comparison.
 
-Dispatch 429,175 used to differ in SR (`$2700` / `$2708`, FS-UAE first)
-after `CMPI.W #$1111,(A1)` at `$F80100`. A separate 12-field probe in
-FS-UAE `memory.cpp` (`dummy_wget`) recorded `$6604` from the data bus at
-`$F00000` and `$57C8` at a later read of the same address. Its trace
-matched the pinned prefix. Rumiga previously returned `$FFFF`. Stepping
-the same Kickstart in Rumiga now gives `$6604` and `$57C8` in the bus
-latch after the reads at `$F80100` and `$F80E5A`, respectively.
+`CMPI.W #$1111,(A1)` at `$F80100` reads the empty address `$F00000`.
+Unmodified FS-UAE returns the last bus word, `$6604`. The reference build and
+Rumiga return zero because the instruction runs from ROM. SR at dispatch
+429,175 is `$2709`, as in WinUAE. See [empty addresses](#empty-addresses).
 
 On the stock A1200, `get_word_ce020_prefetch` exposes the upper half of the
 following aligned longword. `get_long_ce020_prefetch` keeps the sample
 from the first extension word. The [memory bus](../crates/rumiga-core/src/memory.rs)
 uses the instruction-stream callbacks and looks ahead only in RAM and
-ROM. Synthetic ROMs on FS-UAE verified both instruction alignments, byte
-lanes, odd word reads, repeated words in long reads and both empty PCMCIA
-windows. The same comparison now gives SR `$2700` on both machines.
+ROM. Synthetic ROMs on unmodified FS-UAE verified both instruction alignments,
+byte lanes, odd word reads, repeated words in long reads and both empty PCMCIA
+windows. The [bus tests](../crates/rumiga-core/src/emulator/scanline/a1200/bus.rs)
+now run these programs from Chip RAM, where the bus word still applies.
 
 Dispatch 429,177 used to be seven base clocks early after the write to
 `$DA8000` at `$F8010A`. An instrumented FS-UAE 3.2.35 run in
@@ -953,7 +975,7 @@ python3 -B scripts/fsuae/record.py --game stardust --level
 python3 -B scripts/fsuae/compare.py --game stardust --level --check
 ```
 
-The 8,100-field cold start matched FS-UAE at all 283,978,316
+The 8,100-field cold start matched FS-UAE at all 283,978,323
 dispatches and all field boundaries with zero final drift. This
 includes opcode words, PC, SR, address and data registers, VPOS,
 interrupt registers, DMA control, Copper pointers and relative
@@ -1293,6 +1315,104 @@ top left at low-resolution position 92 and PAL line 26. Each FS-UAE row
 This covers the entire FS-UAE raster, including the border. Rumiga's
 two extra columns and two extra rows have no counterpart. The test
 cannot detect differences below RGB565 precision or in host scaling.
+
+## Game replays with WinUAE
+
+The [builder](../scripts/winuae/build_reference.py) exports
+[WinUAE 07491870](https://github.com/tonioni/WinUAE/tree/07491870b61a20a4b6febf977dacbc2bec25437e)
+into `target/winuae/src` and instruments the Unix port. The native executable
+runs headless with SDL dummy drivers. This exercises the WinUAE CPU, chipset
+and Denise renderer on macOS. The Windows frontend is outside this test.
+
+Use Python 3.12+, Git, CMake, Ninja, a 64-bit little-endian host and Rust.
+Tested with Xcode and Homebrew SDL3, pkg-config, libpng and libmpeg2 on Apple
+Silicon. The default build fetches the commit. Pass `--repo /path/to/WinUAE`
+to export it from an existing Git repository without changing its checkout.
+Move the generated `src` and `build` directories aside before rebuilding.
+The runner checks the hash of the builder, both probe files and the executable.
+
+Use the [private game disks](#private-pal-game-boots-with-fs-uae) and the
+[ROM variables](#private-tests) above. ROM and disk SHA-256 values are
+checked before use. Super Stardust needs [additional disks](#super-stardust-first-playable-level)
+as each swap enters the selected prefix.
+
+```sh
+python3 -B scripts/winuae/build_reference.py
+python3 -B scripts/winuae/test_reference.py
+RUMIGA_TEST_WINUAE=1 python3 -B scripts/winuae/test_reference.py
+python3 -B scripts/winuae/run.py --game turrican2 --fields 32
+python3 -B scripts/winuae/run.py --game stardust --fields 32
+python3 -B scripts/winuae/run.py --game turrican2 --fields 900 --pixels
+python3 -B scripts/winuae/run.py --game stardust --fields 1460 --pixels
+```
+
+The optional private test pins WinUAE hashes for 32 CPU fields and 65 pixel
+fields on both machines. The [runner](../scripts/winuae/run.py) always
+captures afresh. Omitting `--fields` replays the full 4,250 or 8,100 fields.
+CPU traces use 116 bytes per dispatch and field marker on each side.
+Reserve tens of GiB for full runs. Pixel mode uses 860,292 bytes per field
+plus a CSV. Files remain under `target/winuae/<game>/{cpu,pixels}`. Reruns
+replace the previous pair for that game and mode. Add `--check` to require
+exact execution or RGB565 equality. Diagnostic mode reports differences
+and fails on invalid captures.
+
+The [WinUAE adapter](../scripts/winuae/probe.inc) samples IR in
+`m68k_run_1_ce` and IRC in `m68k_run_2ce` before dispatch. It validates
+the live PAL machine settings at hardware field rollover in `vsync_do`.
+The [shared probe](../scripts/uae/probe.inc) records the boundary before
+applying disk and input events for the next field. WinUAE's `newcpu.cpp`
+adds a random wait at hard boot. With `rndseed=34952`, the first xorshift
+value in `main.cpp` has its low 15 bits clear, giving a zero wait.
+The comparator preserves the resulting beam position and interrupt state.
+
+The raster hook runs after redraw in `vsync_handler_render`, before
+`framewait` and host scaling. Broadcast overscan with hires, line doubling
+and centering disabled gives a 756- or 760-column buffer. The shared
+752 × 572 window starts at (2, 2), PAL line 26. The probe checks the
+geometry and accepts only the first presentation for each completed
+hardware field. A missing field fails the run. No time shift is applied.
+
+WinUAE fills chip RAM with a power-on pattern by default. FS-UAE 3.2.35 and
+Rumiga clear it. The runner sets `memory_pattern=false` so that all three
+start from the same contents. With the pattern, Kickstart reads `$FFFFFFFF`
+at address 4 instead of zero and takes another path on both machines.
+
+| 32 fields from reset | A500, Turrican II | A1200, Super Stardust |
+| --- | ---: | ---: |
+| Matching instruction addresses | 459,457 | 1,248,693 |
+| First PC split | None | None |
+| First pixel difference | Field 17 | Field 10 |
+
+WinUAE starts at VPOS 1 and Rumiga at VPOS 0 on both machines. The A1200 ROM
+checksum loop at `$F800E0` takes about 45% more clocks in WinUAE. The A500 delay
+loop costs the same in both. Reads from [empty addresses](#empty-addresses) agree.
+Over 200 fields the A1200 executes the same 1,639,234 instructions until an
+interrupt arrives at a different point in field 41. The A500 follows the same
+path for 1,271,408 instructions, up to field 85.
+
+FS-UAE 3.2.35 carries the 68020 code of WinUAE 3.3.0. WinUAE 3.4.1 Beta 1
+(`6cac97f4`, 2017) replaced its prefetch accounting. Its source marks the
+two extra clocks for consecutive prefetches as "maybe". WinUAE's
+`rom_is_slow` is off for this machine and does not cause the difference.
+The [MC68020 User's Manual](https://www.nxp.com/docs/en/data-sheet/MC68020UM.pdf),
+section 8.2, gives a third reference. Its worst case has no cache hits,
+no overlap and three-clock bus cycles, as in both UAE versions.
+
+| CPU clocks per pass | Manual, worst case | FS-UAE and Rumiga | WinUAE |
+| --- | ---: | ---: | ---: |
+| Carry clear, `BCC.B` taken | 25 | 20 to 22 | 32 to 36 |
+| Carry set, `ADDQ.L` executed | 24 | 22 to 24 | 24 |
+
+WinUAE exceeds the bound only when the branch is taken. Both paths make six
+bus accesses, so ROM wait states cannot explain that gap. Rumiga therefore
+keeps the FS-UAE timing. A [regression test](../crates/rumiga-core/src/emulator/scanline/a1200/branches.rs)
+checks the bound. The manual does not give the wait states of the A1200 ROM.
+Absolute speed still needs a measurement on hardware.
+
+The first 900 fields of Turrican II match in 636 fields and the first 1,460
+of Super Stardust in 1,041. Neither clearing RAM nor the rules for empty
+addresses changed these counts.
+These measurements cover boot prefixes only.
 
 ## Local A500 capture
 

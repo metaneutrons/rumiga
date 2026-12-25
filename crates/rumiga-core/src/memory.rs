@@ -189,6 +189,8 @@ pub struct AmigaMemory {
     config: MemoryConfig,
     // Last 68000 transfer or the A1200 instruction prefetch bus sample.
     pub(crate) data_bus: u16,
+    // Whether the current instruction runs from ROM. Set before each step.
+    rom_code: bool,
     pub(crate) instruction_cache: InstructionCache,
     /// Amiga chip RAM buffer.
     pub chip_ram: Vec<u8>,
@@ -313,6 +315,7 @@ impl MemoryState {
         AmigaMemory {
             config: self.config,
             data_bus: self.data_bus,
+            rom_code: false,
             instruction_cache,
             chip_ram: self.chip_ram,
             slow_ram: self.slow_ram,
@@ -389,6 +392,7 @@ impl AmigaMemory {
         Self {
             config,
             data_bus: u16::MAX,
+            rom_code: false,
             instruction_cache: InstructionCache::default(),
             chip_ram,
             slow_ram,
@@ -710,8 +714,17 @@ impl AmigaMemory {
         self.config.stock_020()
     }
 
+    pub(crate) fn begin_instruction(&mut self, pc: u32) {
+        let pc = pc & EC020_ADDRESS_MASK;
+        self.rom_code = (self.overlay && pc < self.config.rom_size)
+            || (0x00E0_0000..0x00E8_0000).contains(&pc)
+            || (self.rom_base()..ROM_END).contains(&pc);
+    }
+
     // FS-UAE 3.2.35 memory.cpp dummy_get_safe. A word samples both
     // lanes before the latch changes. The stock A1200 uses a 24-bit bus.
+    // Code in ROM reads zero as in WinUAE 07491870 (bd181f51, checked
+    // briefly on hardware by its author). FS-UAE predates that rule.
     fn floating_byte(&self, addr: u32) -> u8 {
         if self.stock_020()
             || (!self.config.gayle_cia_decode
@@ -720,6 +733,9 @@ impl AmigaMemory {
                     m68k::CpuType::M68000 | m68k::CpuType::M68010
                 ))
         {
+            if self.rom_code {
+                return 0;
+            }
             self.data_bus.to_be_bytes()[(addr & 1) as usize]
         } else {
             0xff
@@ -868,7 +884,11 @@ impl AmigaMemory {
             return *byte;
         }
 
-        // Includes the Zorro II configuration window when no board responds.
+        // WinUAE 07491870 expansion.cpp expamem_init_clear_zero. Without a
+        // board, a 68020 reads ones from the Zorro II configuration window.
+        if self.stock_020() && (0x00E8_0000..0x00E9_0000).contains(&addr) {
+            return 0xff;
+        }
         self.floating_byte(addr)
     }
 

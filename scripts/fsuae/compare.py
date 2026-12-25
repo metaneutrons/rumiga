@@ -9,8 +9,8 @@ from itertools import zip_longest
 from record import (A1200, GAMES, PIXEL_HEIGHT, PIXEL_WIDTH, ROOT, ROW,
                     digest, field_count, profile, reference_name, trace_env)
 
-REFERENCE_SHA256 = "f23001269799a9bf2d424e8e13c2d7d0b4fdc844c2fee2c930c19f2911e308fe"
-WORKBENCH_SHA256 = "7055bfa4599c571daeb4c268891f5396f32bf386c697bc2a1827b1d8aa2403f1"
+REFERENCE_SHA256 = "fc1402bb3a91372f3c408f1b469892e4965672dd4d2e9df0b5c4bc939ff5d125"
+WORKBENCH_SHA256 = "b528233bd289b2e34b599f7ed91de8f45b2f71390eb93da89a154dcb34aae103"
 MISSING = 0xffffffff
 # FS-UAE caches BBUSY and BZERO on DMACONR reads. All other bits must agree.
 CACHED_BLITTER = 0x6000
@@ -55,9 +55,9 @@ def compare_timing(frames_a, frames_b, origin_a, origin_b, check_fields):
         raise SystemExit(f"field timing differs: {matches}/{fields} matching lengths, drift {drift:+}")
 
 
-def compare_samples(frames_a, frames_b, origin_a, origin_b, check_fields):
+def compare_samples(frames_a, frames_b, origin_a, origin_b, check_fields, reference_label):
     fields = len(frames_a)
-    print("Frame samples: first difference, matching count, final FS-UAE / Rumiga")
+    print(f"Frame samples: first difference, matching count, final {reference_label} / Rumiga")
     for k in (1, 5, 7, 8, 9, 10, 11, 12):
         offset_a, offset_b = (origin_a, origin_b) if k == 5 else (0, 0)
         mismatches = [a[0] for a, b in zip(frames_a, frames_b, strict=True)
@@ -117,7 +117,8 @@ def checkpoint_field(path, sequence, fields):
     return None
 
 
-def compare(reference, candidate, *, fields, check_fields=False, checkpoint=None):
+def compare(reference, candidate, *, fields, check_fields=False, checkpoint=None,
+            reference_label="FS-UAE"):
     frames_a, frames_b = [], []
     left, right = dispatches(reference, frames_a, fields), dispatches(candidate, frames_b, fields)
     first = {}
@@ -133,21 +134,21 @@ def compare(reference, candidate, *, fields, check_fields=False, checkpoint=None
         compare_dispatch(i, a, b, origin_a, origin_b, first)
         if "PC" in first:
             print(f"PC split at field {len(frames_a) + 1} line {a[6]} / "
-                  f"field {len(frames_b) + 1} line {b[6]} (FS-UAE / Rumiga).")
+                  f"field {len(frames_b) + 1} line {b[6]} ({reference_label} / Rumiga).")
         else:
             matched += 1
     print(f"Matching PCs: {matched:,}. Unavailable opcodes: {unknown}.")
-    print("First differences by dispatch (zero-based), FS-UAE / Rumiga")
+    print(f"First differences by dispatch (zero-based), {reference_label} / Rumiga")
     for field, (index, x, y) in first.items():
         print(f"  {field:<24} {index:>9}  {x:08x} / {y:08x}")
     if checkpoint:
         a, b = (checkpoint_field(path, checkpoint, fields) for path in (reference, candidate))
-        print(f"PC sequence at ${checkpoint[0]:06X}, first field (FS-UAE / Rumiga): "
+        print(f"PC sequence at ${checkpoint[0]:06X}, first field ({reference_label} / Rumiga): "
               f"{a or 'missing'} / {b or 'missing'}")
         if check_fields and (a is None or b is None):
             raise SystemExit("missing game checkpoint")
     compare_timing(frames_a, frames_b, origin_a, origin_b, check_fields)
-    compare_samples(frames_a, frames_b, origin_a, origin_b, check_fields)
+    compare_samples(frames_a, frames_b, origin_a, origin_b, check_fields, reference_label)
     compare_dma(frames_a, frames_b, check_fields)
     if check_fields:
         check_execution(first)
@@ -198,7 +199,7 @@ def report_pixels(label, deltas):
           f"Differing pixels: {changes:,}/{total:,} ({share}).")
 
 
-def pixel_summary(path, fields, check, first_action=None):
+def pixel_summary(path, fields, check, first_action=None, reference_label="FS-UAE"):
     deltas = []
     first = None
     with path.open(newline="") as stream:
@@ -214,7 +215,7 @@ def pixel_summary(path, fields, check, first_action=None):
     if first:
         print(f"First RGB565 difference at field {first['field']}, "
               f"x={first['first_x']}, y={first['first_y']}, VPOS={first['vpos']}. "
-              f"FS-UAE {first['fsuae_rgb565']} / Rumiga {first['rumiga_rgb565']}.")
+              f"{reference_label} {first['reference_rgb565']} / Rumiga {first['rumiga_rgb565']}.")
     report_pixels("Cold boot through end of replay", deltas)
     if first_action is not None:
         report_pixels(f"Level input through end (fields {first_action}–{fields})",
@@ -222,6 +223,16 @@ def pixel_summary(path, fields, check, first_action=None):
     print(f"Details: {path}")
     if check and first:
         raise SystemExit(f"RGB565 differs in {fields - deltas.count(0):,} fields")
+
+
+def run_candidate(candidate, machine, disk, env, pixel_reference):
+    with candidate.open("wb") as stream:
+        subprocess.run(["cargo", "run", "--release", "--locked", "-p", "rumiga-desktop",
+                        "--no-default-features", "--example", "uae_trace", "--",
+                        *(["--pixels", pixel_reference] if pixel_reference else []),
+                        *(["--a1200"] if machine == A1200 else []), machine.rom,
+                        *([disk] if disk else [])],
+                       cwd=ROOT, stdout=stream, check=True, env=env)
 
 
 def main():
@@ -235,13 +246,7 @@ def main():
         parser.error(str(error))
     reference = check_reference(parser, args, output)
     candidate = output / ("pixel-differences.csv" if args.pixels else "rumiga-full.bin")
-    with candidate.open("wb") as stream:
-        subprocess.run(["cargo", "run", "--release", "--locked", "-p", "rumiga-desktop",
-                        "--no-default-features", "--example", "uae_trace", "--",
-                        *(["--pixels", reference] if args.pixels else []),
-                        *(["--a1200"] if args.machine == A1200 else []), args.machine.rom,
-                        *([args.disk] if args.disk else [])],
-                       cwd=ROOT, stdout=stream, check=True, env=env)
+    run_candidate(candidate, args.machine, args.disk, env, reference if args.pixels else None)
     if args.pixels:
         if args.fetch_control:
             print("FS-UAE fetch control (per-cycle bitplane updates)")

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Fabian Schmieder
 
-//! Compare the complete double-height FS-UAE PAL raster before host scaling.
+//! Compare the complete double-height UAE PAL raster before host scaling.
 
 use rumiga_core::playfield::{DISPLAY_HEIGHT, DISPLAY_LEFT_HPOS, DISPLAY_WIDTH};
 use std::io::{self, Read, Write};
@@ -47,7 +47,7 @@ impl<R: Read> Reference<R> {
         let (lines, _) = self.raster.as_chunks::<{ WIDTH * 2 }>();
         for (y, line) in lines.iter().enumerate() {
             // Check both physical lines. Rumiga stores each PAL line once
-            // and has two more columns at the right edge than FS-UAE.
+            // and has two more columns at the right edge than the reference raster.
             let start = (y / 2) * STRIDE;
             let row = &screen[start..start + WIDTH];
             let (words, _) = line.as_chunks::<2>();
@@ -62,7 +62,7 @@ impl<R: Read> Reference<R> {
         if field == 1 {
             writeln!(
                 out,
-                "field,differing_pixels,first_x,first_y,vpos,fsuae_rgb565,rumiga_rgb565"
+                "field,differing_pixels,first_x,first_y,vpos,reference_rgb565,rumiga_rgb565"
             )?;
         }
         if let Some((x, y, expected, actual)) = first {
@@ -78,7 +78,7 @@ impl<R: Read> Reference<R> {
 
     pub(super) fn finish(mut self) -> io::Result<()> {
         if self.stream.read(&mut [0])? != 0 {
-            return Err(io::Error::other("trailing data in FS-UAE pixel reference"));
+            return Err(io::Error::other("trailing data in UAE pixel reference"));
         }
         Ok(())
     }

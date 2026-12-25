@@ -8,8 +8,10 @@ line using the palette changes recorded for it.
 
 On the A500 the CPU bus retains the last word transferred, including
 prefetches. Byte transfers drive both lanes. An unclaimed read samples this
-value. Installed slow RAM shadows the corresponding custom register mirrors,
-and an active Zorro board takes precedence over a floating slot.
+value, or zero if the instruction runs from ROM. A stock A1200 follows the same
+rule, except that its empty Zorro configuration window reads `$FF`. Installed
+slow RAM shadows the corresponding custom register mirrors, and an active Zorro
+board takes precedence over a floating slot.
 
 The CPU runs against a scanline budget. Each PAL line advances raster time
 by 454 CPU clocks. An instruction can finish beyond that boundary. The

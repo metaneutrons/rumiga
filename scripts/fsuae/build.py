@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Build a local FS-UAE reference from a verified upstream tarball. No install."""
+"""Build a local FS-UAE reference from a verified upstream tarball. No install.
+
+The build adds WinUAE's rules for reads from empty address space."""
 import argparse
 import hashlib
 import os
@@ -10,6 +12,7 @@ import sys
 import tarfile
 
 HERE = Path(__file__).resolve().parent
+PROBES = {"rumiga-common.inc": HERE.parent / "uae/probe.inc", "rumiga.inc": HERE / "probe.inc"}
 OUT = HERE.parents[1] / "target/uae"
 VERSION = "3.2.35"
 SHA256 = "f3d3cb8d3df34b0b0125c45a5a3e187ff71050be5dc8455cc4505c0380269117"
@@ -33,6 +36,19 @@ def enable_fetch_control(custom):
                  "if (vpos < current_maxvpos ())")
 
 
+def apply_rom_open_bus(memory, expansion):
+    # WinUAE 07491870 memory.cpp dummy_get_safe and expansion.cpp
+    # expamem_init_clear_zero. FS-UAE 3.2.35 predates both rules.
+    condition = ("\tif ((currprefs.cpu_model <= 68010) || (currprefs.cpu_model == 68020 && "
+                 "(currprefs.chipset_mask & CSMASK_AGA) && currprefs.address_space_24)) {\n")
+    replace_once(memory, condition + "\t\tif (size == 4) {", condition +
+                 "\t\tif (get_mem_bank(m68k_getpc()).flags & ABFLAG_ROM)\n\t\t\treturn 0;\n"
+                 "\t\tif (size == 4) {")
+    replace_once(expansion, "{\n\tmap_banks(&dummy_bank, 0xe8, 1, 0);",
+                 "{\n\texpamem_init_clear ();\n\texpamem_bank_current = NULL;\n"
+                 "\tmap_banks(currprefs.cpu_model < 68020 ? &dummy_bank : &expamem_bank, 0xe8, 1, 0);")
+
+
 def build_root(output, fetch_control):
     return output / "fetch-control" if fetch_control else output
 
@@ -51,8 +67,10 @@ def build(archive, *, fetch_control=False):
         release.extractall(root, filter="data")
     if fetch_control:
         enable_fetch_control(source / "src/custom.cpp")
+    apply_rom_open_bus(source / "src/memory.cpp", source / "src/expansion.cpp")
     cpu = source / "src/newcpu.cpp"
-    shutil.copyfile(HERE / "probe.inc", source / "src/rumiga.inc")
+    for name, probe in PROBES.items():
+        shutil.copyfile(probe, source / "src" / name)
     insert(cpu, "#ifndef CPUEMU_11\n\nstatic void m68k_run_1 (void)", '#include "rumiga.inc"\n')
     insert(cpu, "r->opcode = r->ir;\n\n#if DEBUG_CD32CDTVIO", "rumiga_dispatch();\n                ")
     # m68k_run_2ce takes its opcode from IRC, unlike the 68000 IR.

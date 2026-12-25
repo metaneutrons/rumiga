@@ -313,6 +313,7 @@ impl Emulator {
         remaining: u32,
     ) -> (u32, u16) {
         let mut cpu_clock = self.cpu_clock;
+        self.memory.begin_instruction(self.cpu.pc);
         let (cpu, devices) = self.split_bus();
         // STOP empties the queue, but waking starts with exception
         // entry. There is no initial opcode refill to discount.

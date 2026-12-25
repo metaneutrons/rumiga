@@ -9,7 +9,7 @@ import struct
 import subprocess
 import tempfile
 
-from build import HERE, OUT, VERSION, build_root
+from build import HERE, OUT, PROBES, VERSION, build_root
 
 ROOT = HERE.parents[1]
 ROM = Path(os.environ.get("RUMIGA_A500_KICK13_ROM", ROOT / "assets/kick.a500.34.005.rom")).resolve()
@@ -35,27 +35,28 @@ class Replay:
 
 
 WORKBENCH_REPLAY = Replay(HERE / "workbench13.input", 4000,
-                          "1855ed38de55ecb972a14d20848ad42390b586ea4dd92f536a5163f30b2d21e9")
+                          "a3ece3f196015f3783bc8a3e1245538edecadf18e30cfc33a7786e99189081f5")
 TURRICAN_REPLAY = Replay(HERE / "turrican2.input", 2500,
-                         "96da556b350aa02b364bd6243a653559319b64f1542d65080613d8508dfbe3f1",
+                         "72926ef70016a30a453ad768a35eee7755e54acda4c72281596260e8fe96c57d",
                          (0x20DD4, 0x20DDC, 0x22218, 0x2221E, 0x22222))
 TURRICAN_LEVEL = Replay(HERE / "turrican2-level.input", 4250,
-                        "11ec9297b9882c15e7f9e900e4a9b07e2c68a80f72d00b1f9ed3af09898639b3",
+                        "a7e42790df27734d4dc8dc91b88018c4306f471dbcd892bbb155059de01dde1c",
                         (0x331E, 0x3326, 0x3328, 0x332C, 0x3330),
                         flag="--level", first_level_action=4151,
                         pixel_sha256="c6efdee18619b93381f074cb0917b2618834ba222d3aa8dc6aeecbd5bf1351b9",
                         fetch_control_sha256="11233dd4decf1c6278e7f9d337109937eb358baee5bbf9ee5bd8066783b832e2")
 STARDUST_EXTENDED = Replay(None, 2400,
-                           "7b1c33c8cc56cd1fba8e1ad92273552ce7675b3438e8673db873e9021c409319",
+                           "dcd5b3817f2ef6e05b0b1df22860f5c4ffc44b292dbc1542c9df488c2f6528cc",
                            flag="--extended")
 STARDUST_LEVEL = Replay(HERE / "stardust-level.input", 8100,
-                        "ab0b955297415e598504c5abb471c8a51174d4af16d35f1fa66f76d57838d668",
+                        "c2dd9dcc82df8ef3944429a4d938ff90915f3c6c31b8ef683a6c547d24fb63c6",
                         (0x435F6, 0x435FE, 0x43600, 0x43608, 0x43C32),
                         flag="--level", first_level_action=7951,
                         pixel_sha256="d6c929d909d4ee28568b9b5db61428676908bc371e1fd8be450ad5366d6813c7",
                         fetch_control_sha256="722df3e0a84cdd3a274f4af70dba5f555a12a5b253377aabb0cfe8854bf69039",
                         swaps=((1300, 0), (1364, 6), (2130, 0),
                                (2192, 1), (5200, 0), (5260, 2)))
+GAME_LEVELS = {"turrican2": TURRICAN_LEVEL, "stardust": STARDUST_LEVEL}
 STARDUST_DISKS = {
     2: "2e4f1fbca9dd194882870e8cea88be4bb5c4d3ad7d38218acf9ad24287b010c2",
     6: "326de9523dead5065bddfbaee51181582444c9ce6c6cbd6d2c5d4d08eba8da37",
@@ -89,13 +90,23 @@ class Game:
 GAMES = {
     "turrican2": Game(A500, "RUMIGA_TURRICAN2_ADF",
                       "2c0e3e52e1302497ed8d8a082cbe28607f5fedb71601c446d58c44da26e97494",
-                      "6e752132fcc03788606a1f2208b56aa688acf47b92bf548b164f154039fd217c",
+                      "304af0bd99450afd4780b473dec9551db52d314fd018ef8862408de8b56040a7",
                       (0x407F8, 0x407FC, 0x407FE, 0x40800, 0x40806)),
     "stardust": Game(A1200, "RUMIGA_SUPER_STARDUST_ADF",
                      "e7e9ae05d4084da986794c4b8de7a2443be044a017864ff4f23fed51f8e2aed5",
-                     "5c9a9b5cc8c726a0484e4a11747281d953ad8829a2c826267a9ad17bdabfdb2f",
+                     "05711f3ae891b5bd6dd57b87a82ff25cdbf02c15ffff67c2e903f87515cc5c6d",
                      (0x70646, 0x7064A, 0x7064E, 0x70650, 0x70654)),
 }
+
+
+def game_disk(name):
+    game = GAMES[name]
+    disk = Path(os.environ.get(game.disk_env, ROOT / f"assets/{name}.adf")).resolve()
+    if not disk.is_file() or disk.stat().st_size != ADF_SIZE:
+        raise ValueError(f"Set {game.disk_env} to a private {ADF_SIZE}-byte first disk ADF")
+    if digest(disk) != game.disk_sha256:
+        raise ValueError(f"Unexpected {name} disk 1, expected SHA-256 {game.disk_sha256}")
+    return disk
 
 
 def field_count(replay):
@@ -107,6 +118,8 @@ def swap_images(replay, disk, run):
         return {}
     images = {0: "", 1: "boot.adf" if run else str(disk)}
     for number, expected in STARDUST_DISKS.items():
+        if not any(disk_id == number for _, disk_id in replay.swaps):
+            continue
         key = f"RUMIGA_SUPER_STARDUST_DISK{number}_ADF"
         name = f"disk{number}.adf"
         source = Path(os.environ.get(key, disk.with_name(name))).resolve()
@@ -170,17 +183,16 @@ def profile(parser):
             parser.error("--game cannot be used with Workbench")
         game = GAMES[args.game]
         args.machine = game.machine
-        args.disk = Path(os.environ.get(game.disk_env, ROOT / f"assets/{args.game}.adf")).resolve()
-        if not args.disk.is_file() or args.disk.stat().st_size != ADF_SIZE:
-            parser.error(f"Set {game.disk_env} to a private {ADF_SIZE}-byte first disk ADF")
-        if digest(args.disk) != game.disk_sha256:
-            parser.error(f"Unexpected {args.game} disk 1, expected SHA-256 {game.disk_sha256}")
+        try:
+            args.disk = game_disk(args.game)
+        except ValueError as error:
+            parser.error(str(error))
         destination = OUT / "game-boots" / args.game
         if args.extended:
             args.replay = STARDUST_EXTENDED
             return args, destination / "extended"
         if args.level:
-            args.replay = STARDUST_LEVEL if args.game == "stardust" else TURRICAN_LEVEL
+            args.replay = GAME_LEVELS[args.game]
             level = destination / "level"
             if args.fetch_control:
                 return args, level / "pixels-fetch-control"
@@ -256,28 +268,28 @@ def check_settings(run, output, drive, machine):
             raise ValueError(f"Reference did not apply {option}")
 
 
-def check_trace(trace, fields):
+def check_trace(trace, fields, label="FS-UAE"):
     if trace.stat().st_size < ROW.size:
-        raise ValueError("Empty FS-UAE trace")
+        raise ValueError(f"Empty {label} trace")
     with trace.open("rb") as stream:
         stream.seek(-ROW.size, os.SEEK_END)
         frame, count = ROW.unpack(stream.read(ROW.size))[:2]
     if frame != fields or not count or trace.stat().st_size != (count + fields) * ROW.size:
-        raise ValueError("Incomplete FS-UAE trace")
+        raise ValueError(f"Incomplete {label} trace")
 
 
 def reference_name(pixels):
     return "fsuae-rgb565.bin" if pixels else "fsuae-full.bin"
 
 
-def check_pixels(trace, fields):
+def check_pixels(trace, fields, label="FS-UAE"):
     if trace.stat().st_size != fields * PIXEL_FIELD_BYTES:
-        raise ValueError("Incorrect FS-UAE pixel trace size")
+        raise ValueError(f"Incorrect {label} pixel trace size")
     with trace.open("rb") as stream:
         for index in range(fields):
             stream.seek(index * PIXEL_FIELD_BYTES)
             if int.from_bytes(stream.read(4), "little") != index + 1:
-                raise ValueError(f"Nonconsecutive FS-UAE pixel field {index + 1}")
+                raise ValueError(f"Nonconsecutive {label} pixel field {index + 1}")
 
 
 def record(output, machine, disk, replay=None, *, pixels=False, fetch_control=False):
@@ -285,10 +297,10 @@ def record(output, machine, disk, replay=None, *, pixels=False, fetch_control=Fa
     if not machine.rom.is_file() or machine.rom.stat().st_size != machine.rom_size:
         raise ValueError(f"Expected a private {machine.rom_size}-byte {machine.model} ROM at {machine.rom}")
     executable = reference_binary(fetch_control=fetch_control)
-    probe = executable.parent / "src/rumiga.inc"
-    if (machine == A1200 or replay == TURRICAN_LEVEL) and (
-            not probe.is_file() or digest(probe) != digest(HERE / "probe.inc")):
-        raise ValueError("Rebuild FS-UAE with the current probe")
+    for name, probe in PROBES.items():
+        installed = executable.parent / "src" / name
+        if not installed.is_file() or digest(installed) != digest(probe):
+            raise ValueError("Rebuild FS-UAE with the current probe")
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output) as directory:
         run = Path(directory)

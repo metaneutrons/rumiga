@@ -252,6 +252,24 @@ class Pixels(unittest.TestCase):
                 self.assertEqual(len(args.replay.pixel_sha256), 64)
                 self.assertNotEqual(args.replay.pixel_sha256, args.replay.trace_sha256)
 
+    def test_open_bus_patch_only_adds_the_rom_and_autoconfig_rules(self):
+        condition = ("\tif ((currprefs.cpu_model <= 68010) || (currprefs.cpu_model == 68020 && "
+                     "(currprefs.chipset_mask & CSMASK_AGA) && currprefs.address_space_24)) {\n")
+        with tempfile.TemporaryDirectory() as directory:
+            memory, expansion = Path(directory) / "memory.cpp", Path(directory) / "expansion.cpp"
+            memory.write_text(condition + "\t\tif (size == 4) {\n")
+            expansion.write_text("{\n\tmap_banks(&dummy_bank, 0xe8, 1, 0);\n}\n")
+            build.apply_rom_open_bus(memory, expansion)
+            self.assertEqual(memory.read_text(), condition +
+                             "\t\tif (get_mem_bank(m68k_getpc()).flags & ABFLAG_ROM)\n"
+                             "\t\t\treturn 0;\n\t\tif (size == 4) {\n")
+            self.assertEqual(expansion.read_text(),
+                             "{\n\texpamem_init_clear ();\n\texpamem_bank_current = NULL;\n"
+                             "\tmap_banks(currprefs.cpu_model < 68020 ? &dummy_bank : "
+                             "&expamem_bank, 0xe8, 1, 0);\n}\n")
+            with self.assertRaises(ValueError):
+                build.apply_rom_open_bus(memory, expansion)
+
     def test_fetch_control_only_changes_the_cycle_exact_fetch_guard(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "custom.cpp"
@@ -336,7 +354,7 @@ class Pixels(unittest.TestCase):
     def test_strict_check_reports_a_single_changed_pixel_and_requires_all_fields(self):
         with tempfile.TemporaryDirectory() as directory, redirect_stdout(io.StringIO()) as log:
             path = Path(directory) / "diff.csv"
-            first = ("field,differing_pixels,first_x,first_y,vpos,fsuae_rgb565,rumiga_rgb565\n"
+            first = ("field,differing_pixels,first_x,first_y,vpos,reference_rgb565,rumiga_rgb565\n"
                      "1,0,,,,,\n")
             path.write_text(first)
             compare.pixel_summary(path, 1, True)

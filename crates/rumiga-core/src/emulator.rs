@@ -733,6 +733,7 @@ impl Emulator {
     /// Execute a single CPU instruction (for debugging/tracing).
     pub fn step_instruction(&mut self) {
         self.write_trace_line();
+        self.memory.begin_instruction(self.cpu.pc);
         let mut handler = NoOpHleHandler;
         let _ = self
             .cpu
