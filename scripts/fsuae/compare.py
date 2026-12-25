@@ -9,8 +9,8 @@ from itertools import zip_longest
 from record import (A1200, GAMES, PIXEL_HEIGHT, PIXEL_WIDTH, ROOT, ROW,
                     digest, field_count, profile, reference_name, trace_env)
 
-REFERENCE_SHA256 = "f23001269799a9bf2d424e8e13c2d7d0b4fdc844c2fee2c930c19f2911e308fe"
-WORKBENCH_SHA256 = "7055bfa4599c571daeb4c268891f5396f32bf386c697bc2a1827b1d8aa2403f1"
+REFERENCE_SHA256 = "fc1402bb3a91372f3c408f1b469892e4965672dd4d2e9df0b5c4bc939ff5d125"
+WORKBENCH_SHA256 = "b528233bd289b2e34b599f7ed91de8f45b2f71390eb93da89a154dcb34aae103"
 MISSING = 0xffffffff
 # FS-UAE caches BBUSY and BZERO on DMACONR reads. All other bits must agree.
 CACHED_BLITTER = 0x6000

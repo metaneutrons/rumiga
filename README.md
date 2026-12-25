@@ -15,7 +15,7 @@ at the same relative clock in these recorded runs.
 | Game and test configuration | Input in the first level | PAL fields | Matching instruction starts |
 | --- | --- | ---: | ---: |
 | [Turrican II](evidence/README.md#turrican-ii-first-playable-level) · A500, Kickstart 1.3 | Move right and fire | 4,250 | 53,684,693 |
-| [Super Stardust](evidence/README.md#super-stardust-first-playable-level) · A1200, Kickstart 3.1 | Press and release fire | 8,100 | 283,978,316 |
+| [Super Stardust](evidence/README.md#super-stardust-first-playable-level) · A1200, Kickstart 3.1 | Press and release fire | 8,100 | 283,978,323 |
 
 The [Turrican II replay](scripts/fsuae/turrican2-level.input) keeps disk 1
 in DF0. The [Super Stardust replay](scripts/fsuae/stardust-level.input)
@@ -24,7 +24,8 @@ routine. After release both skip it in field 7,973.
 
 The comparison checks the PC, opcode, CPU registers, timing, interrupts,
 DMA control and Copper pointers. Separate checks found identical chip RAM
-at 15 points in Turrican II and 14 in Super Stardust.
+at 15 points in Turrican II and 14 in Super Stardust. They predate the rules
+for empty addresses described below.
 
 The [RGB565 comparison](evidence/README.md#game-pixels-against-fs-uae)
 matches all 100 fields of the recorded Turrican II level input and all 150
@@ -42,7 +43,8 @@ your own ROMs and disk images.
 
 The [WinUAE comparison](evidence/README.md#game-replays-with-winuae) runs
 the same recordings against a separate native build. Both machines already
-differ from WinUAE at reset. The FS-UAE results above apply to FS-UAE 3.2.35.
+differ from WinUAE at reset. The FS-UAE results above apply to FS-UAE 3.2.35
+with [WinUAE's rules for empty addresses](evidence/README.md#empty-addresses).
 
 ## Run a first experiment
 

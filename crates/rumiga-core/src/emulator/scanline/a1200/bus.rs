@@ -3,8 +3,11 @@
 
 use super::*;
 
+type Load = fn(u32, &[u16]) -> Emulator;
+
 // FS-UAE 3.2.35 `CPUEMU_21`, A1200 PAL. These MOVE instructions
 // sample the undriven bus first at even addresses and then at odd ones.
+// Code in ROM reads zero, WinUAE 07491870 memory.cpp dummy_get_safe.
 #[test]
 fn a1200_open_bus_follows_instruction_alignment_and_byte_lanes() {
     for (start, high, low, expected) in [
@@ -21,36 +24,38 @@ fn a1200_open_bus_follows_instruction_alignment_and_byte_lanes() {
             [0x3410, 0x3410, 0x1810, 0x1810_1810, 0x1a, 2, 0x027e],
         ),
     ] {
-        let mut machine = rom_machine(
-            start,
-            &[
-                0x207c, high, low, // MOVEA.L #address,A0
-                0x3010, 0x3210, 0x3410, // MOVE.W (A0),D0/D1/D2
-                0x2610, 0x1810, // MOVE.L (A0),D3 / MOVE.B (A0),D4
-                0x5288, 0x1a10, 0x3c10, // ADDQ.L #1,A0 / MOVE.B and MOVE.W
-                0x7e02, 0x4e72, 0x2700,
-            ],
-        );
-        machine.run_scanline();
-        assert_eq!(&machine.cpu.dar[..7], &expected);
+        let words = [
+            0x207c, high, low, // MOVEA.L #address,A0
+            0x3010, 0x3210, 0x3410, // MOVE.W (A0),D0/D1/D2
+            0x2610, 0x1810, // MOVE.L (A0),D3 / MOVE.B (A0),D4
+            0x5288, 0x1a10, 0x3c10, // ADDQ.L #1,A0 / MOVE.B and MOVE.W
+            0x7e02, 0x4e72, 0x2700,
+        ];
+        for (load, expected) in [(ram_machine as Load, expected), (rom_machine, [0; 7])] {
+            let mut machine = load(start, &words);
+            machine.run_scanline();
+            assert_eq!(machine.cpu.dar[7], 2);
+            assert_eq!(&machine.cpu.dar[..7], &expected);
+        }
     }
 }
 
 #[test]
 fn a1200_open_bus_compare_uses_the_prefetched_word() {
     for (start, sample) in [(0x100, 0x7201), (0x102, 0x6602)] {
-        let mut machine = rom_machine(
-            start,
-            &[
-                0x207c, 0x00f0, 0x0000, // MOVEA.L #$F00000,A0
-                0x0c50, 0x1234, // CMPI.W #$1234,(A0)
-                0x6602, 0x7201, 0x7401, 0x4e72, 0x2700,
-            ],
-        );
-        machine.step_instruction();
-        machine.step_instruction();
-        assert_eq!(machine.memory.data_bus, sample);
-        assert_eq!(machine.cpu.get_sr(), 0x2700);
+        let words = [
+            0x207c, 0x00f0, 0x0000, // MOVEA.L #$F00000,A0
+            0x0c50, 0x1234, // CMPI.W #$1234,(A0)
+            0x6602, 0x7201, 0x7401, 0x4e72, 0x2700,
+        ];
+        // From ROM, 0 - $1234 borrows.
+        for (load, flags) in [(ram_machine as Load, 0x2700), (rom_machine, 0x2709)] {
+            let mut machine = load(start, &words);
+            machine.step_instruction();
+            machine.step_instruction();
+            assert_eq!(machine.memory.data_bus, sample);
+            assert_eq!(machine.cpu.get_sr(), flags);
+        }
     }
 }
 
@@ -58,15 +63,33 @@ fn a1200_open_bus_compare_uses_the_prefetched_word() {
 // first extension word even when the second crosses a longword.
 #[test]
 fn a1200_open_bus_long_extension_preserves_first_sample() {
-    let mut machine = rom_machine(
-        0x100,
-        &[
-            0x3039, 0x00f0, 0x0000, 0x3239, 0x00f0, 0x0000, 0x3439, 0x00f0, 0x0000, 0x7601, 0x4e72,
-            0x2700,
-        ],
-    );
-    machine.run_scanline();
-    assert_eq!(&machine.cpu.dar[..3], &[0, 0x3439, 0]);
+    let words = [
+        0x3039, 0x00f0, 0x0000, 0x3239, 0x00f0, 0x0000, 0x3439, 0x00f0, 0x0000, 0x7601, 0x4e72,
+        0x2700,
+    ];
+    for (load, expected) in [(ram_machine as Load, [0, 0x3439, 0]), (rom_machine, [0; 3])] {
+        let mut machine = load(0x100, &words);
+        machine.run_scanline();
+        assert_eq!(machine.cpu.dar[3], 1);
+        assert_eq!(&machine.cpu.dar[..3], &expected);
+    }
+}
+
+// WinUAE 07491870 expansion.cpp expamem_init_clear_zero. The empty
+// configuration window reads ones on a 68020, whoever executes.
+#[test]
+fn a1200_empty_autoconfig_window_reads_ones() {
+    let words = [
+        0x3039, 0x00e8, 0x0000, 0x1239, 0x00e8, 0xffff, 0x3439, 0x00e9, 0x0000, 0x7601, 0x4e72,
+        0x2700,
+    ];
+    for load in [ram_machine as Load, rom_machine] {
+        let mut machine = load(0x100, &words);
+        machine.run_scanline();
+        assert_eq!(machine.cpu.dar[3], 1);
+        assert_eq!(&machine.cpu.dar[..2], &[0xffff, 0xff]);
+        assert_ne!(machine.cpu.dar[2], 0xffff);
+    }
 }
 
 // FS-UAE 3.2.35 `CPUEMU_21`, PAL A1200. Both alignments hit refresh
@@ -272,19 +295,22 @@ fn a1200_rom_data_reads_use_the_bus_even_with_instruction_cache_enabled() {
 
 // FS-UAE 3.2.35 cia.cpp clock_wget, rtc=none. The $DC page
 // floats even though the adjacent Gayle registers drive zero.
+// From ROM it reads zero, WinUAE 07491870 cia.cpp clock_bget.
 #[test]
 fn a1200_empty_clock_port_samples_the_prefetch_bus() {
     for (start, value, ticks) in [(0x100, 0x7201, [7, 8]), (0x102, 0x6602, [5, 12])] {
-        let mut machine = rom_machine(
-            start,
-            &[
-                0x207c, 0xdc, 0x1c, // MOVEA.L #$DC001C,A0
-                0x3010, 0x7201, 0x6602, 0x7401, 0x7601, 0x4e72, 0x2700,
-            ],
-        );
-        let actual = rom_durations(&mut machine, 2);
+        let words = [
+            0x207c, 0xdc, 0x1c, // MOVEA.L #$DC001C,A0
+            0x3010, 0x7201, 0x6602, 0x7401, 0x7601, 0x4e72, 0x2700,
+        ];
+        let mut machine = ram_machine(start, &words);
+        machine.step_instruction();
+        machine.step_instruction();
         assert_eq!(machine.cpu.dar[0], value);
-        assert_eq!(actual, ticks);
+        let mut machine = rom_machine(start, &words);
+        machine.cpu.dar[0] = 0xffff;
+        assert_eq!(rom_durations(&mut machine, 2), ticks);
+        assert_eq!(machine.cpu.dar[0], 0);
     }
 }
 

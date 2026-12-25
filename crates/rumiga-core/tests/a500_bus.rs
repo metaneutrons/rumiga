@@ -4,7 +4,8 @@
 //! FS-UAE 3.2.35, A500/512K PAL OCS, accuracy 1, empty expansion slots.
 //! `src/memory.cpp` (`map_banks`, `dummy_get_safe`) and `src/newcpu.cpp`
 //! (`mem_access_delay_*`). `WinUAE` ab97b12f agrees on the custom banks.
-//! Its ROM open-bus policy differs. See evidence/README.md.
+//! Code in ROM reads zero from empty space, `WinUAE` 07491870
+//! `memory.cpp` `dummy_get_safe`. See evidence/README.md.
 
 use m68k::AddressBus;
 use rumiga_core::{
@@ -98,6 +99,34 @@ fn prefetch_drives_an_unclaimed_data_read() {
     e.cpu.full_prefetch(&mut e.memory);
     e.step_instruction();
     assert_eq!(e.cpu.dar[0], 0x7403);
+}
+
+// The overlay, the $E0 mirror and the ROM itself count as ROM code.
+// The same instruction in Chip RAM samples the prefetched word.
+#[test]
+fn rom_code_reads_zero_from_empty_space() {
+    let program = [0x30, 0x10, 0x74, 0x03, 0x4e, 0x71]; // MOVE.W (A0),D0
+    let mut rom = vec![0; 256 * 1024];
+    rom[0x100..0x106].copy_from_slice(&program);
+    for (pc, overlay, expected) in [
+        (0x00_0100, true, 0),
+        (0xe0_0100, false, 0),
+        (0xfc_0100, false, 0),
+        (0x00_0100, false, 0x7403),
+    ] {
+        for address in [0x20_0000, 0xe8_0000, 0xf0_0000] {
+            let mut machine = Emulator::new(MemoryConfig::a500());
+            machine.load_rom(&rom);
+            machine.memory.chip_ram[0x100..0x106].copy_from_slice(&program);
+            machine.memory.overlay = overlay;
+            machine.cpu.pc = pc;
+            machine.cpu.dar[0] = 0xffff;
+            machine.cpu.dar[8] = address;
+            machine.cpu.full_prefetch(&mut machine.memory);
+            machine.step_instruction();
+            assert_eq!(machine.cpu.dar[0], expected, "${pc:X} ${address:X}");
+        }
+    }
 }
 
 // An empty slot reflects the word actually fetched, including the byte

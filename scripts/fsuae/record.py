@@ -35,21 +35,21 @@ class Replay:
 
 
 WORKBENCH_REPLAY = Replay(HERE / "workbench13.input", 4000,
-                          "1855ed38de55ecb972a14d20848ad42390b586ea4dd92f536a5163f30b2d21e9")
+                          "a3ece3f196015f3783bc8a3e1245538edecadf18e30cfc33a7786e99189081f5")
 TURRICAN_REPLAY = Replay(HERE / "turrican2.input", 2500,
-                         "96da556b350aa02b364bd6243a653559319b64f1542d65080613d8508dfbe3f1",
+                         "72926ef70016a30a453ad768a35eee7755e54acda4c72281596260e8fe96c57d",
                          (0x20DD4, 0x20DDC, 0x22218, 0x2221E, 0x22222))
 TURRICAN_LEVEL = Replay(HERE / "turrican2-level.input", 4250,
-                        "11ec9297b9882c15e7f9e900e4a9b07e2c68a80f72d00b1f9ed3af09898639b3",
+                        "a7e42790df27734d4dc8dc91b88018c4306f471dbcd892bbb155059de01dde1c",
                         (0x331E, 0x3326, 0x3328, 0x332C, 0x3330),
                         flag="--level", first_level_action=4151,
                         pixel_sha256="c6efdee18619b93381f074cb0917b2618834ba222d3aa8dc6aeecbd5bf1351b9",
                         fetch_control_sha256="11233dd4decf1c6278e7f9d337109937eb358baee5bbf9ee5bd8066783b832e2")
 STARDUST_EXTENDED = Replay(None, 2400,
-                           "7b1c33c8cc56cd1fba8e1ad92273552ce7675b3438e8673db873e9021c409319",
+                           "dcd5b3817f2ef6e05b0b1df22860f5c4ffc44b292dbc1542c9df488c2f6528cc",
                            flag="--extended")
 STARDUST_LEVEL = Replay(HERE / "stardust-level.input", 8100,
-                        "ab0b955297415e598504c5abb471c8a51174d4af16d35f1fa66f76d57838d668",
+                        "c2dd9dcc82df8ef3944429a4d938ff90915f3c6c31b8ef683a6c547d24fb63c6",
                         (0x435F6, 0x435FE, 0x43600, 0x43608, 0x43C32),
                         flag="--level", first_level_action=7951,
                         pixel_sha256="d6c929d909d4ee28568b9b5db61428676908bc371e1fd8be450ad5366d6813c7",
@@ -90,11 +90,11 @@ class Game:
 GAMES = {
     "turrican2": Game(A500, "RUMIGA_TURRICAN2_ADF",
                       "2c0e3e52e1302497ed8d8a082cbe28607f5fedb71601c446d58c44da26e97494",
-                      "6e752132fcc03788606a1f2208b56aa688acf47b92bf548b164f154039fd217c",
+                      "304af0bd99450afd4780b473dec9551db52d314fd018ef8862408de8b56040a7",
                       (0x407F8, 0x407FC, 0x407FE, 0x40800, 0x40806)),
     "stardust": Game(A1200, "RUMIGA_SUPER_STARDUST_ADF",
                      "e7e9ae05d4084da986794c4b8de7a2443be044a017864ff4f23fed51f8e2aed5",
-                     "5c9a9b5cc8c726a0484e4a11747281d953ad8829a2c826267a9ad17bdabfdb2f",
+                     "05711f3ae891b5bd6dd57b87a82ff25cdbf02c15ffff67c2e903f87515cc5c6d",
                      (0x70646, 0x7064A, 0x7064E, 0x70650, 0x70654)),
 }
 
