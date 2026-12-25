@@ -90,18 +90,14 @@ def random_programs(temp):
     replay = Replay(None, FIELDS, "")
     results = []
     for seed in SEEDS:
-        # Period attachment is left out here. FS-UAE repeats the interrupt of
-        # the last word at the end of that word, WinUAE 07491870 does not.
         for attach in (0x0f, 0xff):
             rom, actual, reference = (temp / name for name in ("rom", "actual", "reference"))
             assemble(seed, attach, rom)
             machine = replace(A500, rom=rom)
             candidate(machine, None, replay, actual)
             record(temp / "fsuae", machine, None, replay, audio=reference)
-            equal = report(f"FS-UAE, seed {seed:04X}, ADKCON {attach:02X}",
-                           reference, actual, ("sample", "AUDxVOL"))
-            if attach == 0x0f:
-                results.append(equal)
+            results.append(report(f"FS-UAE, seed {seed:04X}, ADKCON {attach:02X}",
+                                  reference, actual, ("sample", "AUDxVOL")))
         # WinUAE delays audio DMA differently, so only registers that no
         # DMA transfer touches stay comparable: those of channel 0.
         candidate(machine, disk, replay, actual)

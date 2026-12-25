@@ -145,15 +145,23 @@ impl AudioState {
         matches!(h, 13 | 15 | 17 | 19) && self.dma.grants & (1 << ((h - 13) / 2)) != 0
     }
 
-    /// Clock one slot. `adkcon` holds the attach bits.
-    pub(crate) fn tick_dma(&mut self, h: u16, ram: &[u8], intreq: u16, adkcon: u16) -> u16 {
+    /// Clock one slot. `adkcon` holds the attach bits, `fast` is explained
+    /// at [`Self::write_data`].
+    pub(crate) fn tick_dma(
+        &mut self,
+        h: u16,
+        ram: &[u8],
+        intreq: u16,
+        adkcon: u16,
+        fast: bool,
+    ) -> u16 {
         let (mut irq, mut changed) = self.advance_periods(intreq, adkcon);
         // A transfer starts on the arriving edge. Its bus reservation
         // remains visible to a CPU request for that same colour clock.
         let slot = h + 1;
         if self.owns_slot(slot) {
             let i = usize::from((slot - 13) / 2);
-            irq |= self.fetch_word(i, ram, intreq | irq, adkcon);
+            irq |= self.fetch_word(i, ram, intreq | irq, adkcon, fast);
             changed = true;
         }
         if changed {
@@ -196,7 +204,7 @@ impl AudioState {
                 if enabled {
                     self.dma.request(i, ch.len_counter == 1);
                 }
-                if core::mem::take(&mut ch.irq_pending) || !enabled {
+                if !enabled || core::mem::take(&mut ch.irq_pending) {
                     irq |= custom::INT_AUD0 << i;
                     self.dma.irq_delay[i] = crate::cia::PAULA_DELAY;
                 }
@@ -216,7 +224,7 @@ impl AudioState {
         (irq, changed)
     }
 
-    fn fetch_word(&mut self, i: usize, ram: &[u8], intreq: u16, adkcon: u16) -> u16 {
+    fn fetch_word(&mut self, i: usize, ram: &[u8], intreq: u16, adkcon: u16, fast: bool) -> u16 {
         let ch = &mut self.channels[i];
         let data = (ch.ptr as usize)
             .checked_rem(ram.len())
@@ -227,12 +235,23 @@ impl AudioState {
         } else {
             ch.ptr.wrapping_add(2)
         };
-        self.write_data(i, data, intreq, adkcon)
+        self.write_data(i, data, intreq, adkcon, fast)
     }
 
     /// A new `AUDxDAT` word from the CPU, the Copper or DMA. Paula cannot
     /// tell them apart. Returns the interrupt it raises.
-    pub(crate) fn write_data(&mut self, i: usize, data: u16, intreq: u16, adkcon: u16) -> u16 {
+    ///
+    /// `fast` selects UAE's rule for the 68020 and faster processors. They
+    /// can answer the interrupt of a very short word before it ends, which
+    /// would raise another one. Such a word therefore ends at once.
+    pub(crate) fn write_data(
+        &mut self,
+        i: usize,
+        data: u16,
+        intreq: u16,
+        adkcon: u16,
+        fast: bool,
+    ) -> u16 {
         let irq = custom::INT_AUD0 << i;
         let idle = self.channels[i].phase == AudioPhase::Idle;
         let requested = self.accept_word(i, data, adkcon);
@@ -243,6 +262,11 @@ impl AudioState {
         }
         self.dma.irq_delay[i] = crate::cia::PAULA_DELAY;
         self.start_word(i, adkcon);
+        let ch = &mut self.channels[i];
+        if fast && (1..10).contains(&ch.period) {
+            ch.sample_byte = self.dma.words[i].to_be_bytes()[1].cast_signed();
+            ch.phase = AudioPhase::Idle;
+        }
         irq
     }
 
@@ -357,7 +381,7 @@ mod tests {
             if h == 0 {
                 audio.hsync();
             }
-            let irq = audio.tick_dma(h, &[0, 0, 0x80, 0x11], 0, 0);
+            let irq = audio.tick_dma(h, &[0, 0, 0x80, 0x11], 0, 0, false);
             let edge = t + 1;
             let expected = if edge == 19 || edge == end {
                 custom::INT_AUD3
@@ -401,7 +425,7 @@ mod tests {
         audio.channels[0].dat = 0xff20;
         for h in 0..8 {
             assert_eq!(audio.channels[1].volume, 0, "slot {h}");
-            let irq = audio.tick_dma(h, &[], 0, 1);
+            let irq = audio.tick_dma(h, &[], 0, 1, false);
             assert_eq!(irq != 0, h == 7);
         }
         // The upper bits do not count and 0x7f means 64.
@@ -409,7 +433,7 @@ mod tests {
         assert_eq!(audio.channels[0].phase, AudioPhase::Playing(0x1234));
         audio.channels[0].dat = 0x7f;
         for h in 0..8 {
-            audio.tick_dma(h, &[], 0, 1);
+            audio.tick_dma(h, &[], 0, 1, false);
         }
         assert_eq!(audio.channels[1].volume, 64);
         // Neither level nor volume of the modulator reaches the output.
@@ -432,15 +456,29 @@ mod tests {
             audio.channels[2].dat = dat;
             for h in 0..4 {
                 assert_eq!(audio.dma.requests, 0);
-                audio.tick_dma(h, &[], 0, 0x40);
+                audio.tick_dma(h, &[], 0, 0x40, false);
             }
             assert_eq!(audio.channels[3].period, period);
             assert_eq!((audio.dma.requests, audio.dma.reloads), (4, 4));
             audio.dma.requests = 0;
             for h in 4..8 {
-                audio.tick_dma(h, &[], 0, 0x40);
+                audio.tick_dma(h, &[], 0, 0x40, false);
             }
             assert_eq!(audio.dma.requests, 0);
+        }
+    }
+
+    // WinUAE 07491870 audio_state_channel2, setirq 21 and 31.
+    #[test]
+    fn a_finished_block_raises_one_interrupt_under_period_modulation() {
+        for (adkcon, expected) in [(0, 7), (0x40, 3), (0x44, 3)] {
+            let mut audio = playing(2, 0x1234);
+            audio.channels[2].dma_enabled = true;
+            audio.channels[2].irq_pending = true;
+            for h in 0..16 {
+                let irq = audio.tick_dma(h, &[], 0, adkcon, false);
+                assert_eq!(irq != 0, h == expected, "{adkcon:02x}, slot {h}");
+            }
         }
     }
 
@@ -449,12 +487,12 @@ mod tests {
         let mut audio = playing(3, 0x1234);
         audio.channels[3].dat = 0x40;
         for h in 0..8 {
-            audio.tick_dma(h, &[], 0, 0x88);
+            audio.tick_dma(h, &[], 0, 0x88, false);
         }
         assert!(
             audio.channels[..3]
                 .iter()
-                .all(|ch| (ch.volume, ch.period) == (0, 1))
+                .all(|ch| (ch.volume, ch.period) == (0, 0))
         );
         assert_eq!(audio.channels[3].phase, AudioPhase::Playing(0x1234));
     }
@@ -464,22 +502,41 @@ mod tests {
     fn manual_words_play_until_an_interrupt_stays_unanswered() {
         let mut audio = AudioState::new();
         audio.channels[1].period = 4;
-        assert_eq!(audio.write_data(1, 0x1122, custom::INT_AUD1, 0), 0);
+        assert_eq!(audio.write_data(1, 0x1122, custom::INT_AUD1, 0, false), 0);
         assert_eq!(audio.channels[1].phase, AudioPhase::Idle);
-        assert_eq!(audio.write_data(1, 0x3344, 0, 0), custom::INT_AUD1);
+        assert_eq!(audio.write_data(1, 0x3344, 0, 0, false), custom::INT_AUD1);
         // The next word waits for the end of the current one.
-        assert_eq!(audio.write_data(1, 0x5566, 0, 0), 0);
+        assert_eq!(audio.write_data(1, 0x5566, 0, 0, false), 0);
         let mut played = [0; 4];
         for (i, sample) in played.iter_mut().enumerate() {
             *sample = audio.channels[1].sample_byte;
             for h in 0..4 {
-                let irq = audio.tick_dma(h, &[], if i == 3 { custom::INT_AUD1 } else { 0 }, 0);
+                let irq =
+                    audio.tick_dma(h, &[], if i == 3 { custom::INT_AUD1 } else { 0 }, 0, false);
                 assert_eq!(irq != 0, i == 1 && h == 3);
             }
         }
         assert_eq!(played, [0x33, 0x44, 0x55, 0x66]);
         assert_eq!(audio.channels[1].phase, AudioPhase::Idle);
         assert_eq!(audio.channels[1].sample_byte, 0x66);
+    }
+
+    // UAE audio_state_channel2 state 0, for audio.device.
+    #[test]
+    fn a_short_manual_word_raises_one_interrupt_with_a_fast_cpu() {
+        for (period, fast, idle) in [
+            (9, true, true),
+            (9, false, false),
+            (10, true, false),
+            (0, true, false),
+        ] {
+            let mut audio = AudioState::new();
+            audio.channels[2].write_period(period);
+            assert_eq!(audio.write_data(2, 0x1234, 0, 0, fast), custom::INT_AUD2);
+            let ch = &audio.channels[2];
+            assert_eq!(ch.phase == AudioPhase::Idle, idle);
+            assert_eq!(ch.sample_byte, if idle { 0x34 } else { 0x12 });
+        }
     }
 
     // WinUAE 07491870 loadper. Confirmed by scripts/winuae/paula.py.
@@ -490,7 +547,7 @@ mod tests {
         audio.note_levels(0);
         for h in 0..4 {
             assert_eq!(audio.log.edges.last().unwrap().level.output_volume, 0);
-            audio.tick_dma(h, &[], 0, 0);
+            audio.tick_dma(h, &[], 0, 0, false);
         }
         assert_eq!(audio.log.edges.last().unwrap().level.output_volume, 64);
         assert_eq!(audio.log.edges.last().unwrap().level.sample, 0x34);
@@ -510,9 +567,9 @@ mod tests {
             ch.ptr = 4;
             ch.ptr_reload = 10;
             audio.dma.request(0, reload);
-            audio.write_data(0, 0, 0, 0);
+            audio.write_data(0, 0, 0, 0, false);
             audio.hsync();
-            audio.tick_dma(12, &[0; 16], 0, 0);
+            audio.tick_dma(12, &[0; 16], 0, 0, false);
             assert_eq!(audio.channels[0].ptr, if reload { 10 } else { 6 });
         }
     }
@@ -565,12 +622,12 @@ mod tests {
         audio.hsync();
         assert!(audio.owns_slot(13));
         for h in 0..15 {
-            assert_eq!(audio.tick_dma(h, &[1, 2], 0, 0), 0);
+            assert_eq!(audio.tick_dma(h, &[1, 2], 0, 0, false), 0);
         }
         assert_eq!(audio.channels[0].dat, 0x0102);
-        assert_eq!(audio.tick_dma(15, &[1, 2], 0, 0), custom::INT_AUD0);
+        assert_eq!(audio.tick_dma(15, &[1, 2], 0, 0, false), custom::INT_AUD0);
         for h in 16..34 {
-            assert_eq!(audio.tick_dma(h, &[1, 2], custom::INT_AUD0, 0), 0);
+            assert_eq!(audio.tick_dma(h, &[1, 2], custom::INT_AUD0, 0, false), 0);
         }
         assert_eq!(audio.channels[0].phase, AudioPhase::Idle);
     }

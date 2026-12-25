@@ -1062,9 +1062,13 @@ impl CustomBus<'_> {
                     custom::AUD0VOL => ch.write_volume(value),
                     custom::AUD0DAT => {
                         let adkcon = self.attach_bits();
-                        self.chipset.intreq |=
-                            self.audio
-                                .write_data(channel, value, self.chipset.intreq, adkcon);
+                        self.chipset.intreq |= self.audio.write_data(
+                            channel,
+                            value,
+                            self.chipset.intreq,
+                            adkcon,
+                            !self.memory.timed_cpu_bus(),
+                        );
                     }
                     _ => {}
                 }

@@ -311,6 +311,7 @@ impl CustomBus<'_> {
                     self.memory.chip_ram(),
                     self.chipset.intreq | requests,
                     adkcon,
+                    !self.memory.timed_cpu_bus(),
                 );
             }
             if disk && clock.is_multiple_of(2) && self.floppy.disk_slot(h) {

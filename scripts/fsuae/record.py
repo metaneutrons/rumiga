@@ -49,7 +49,7 @@ STARDUST_EXTENDED = Replay(None, 2400,
                            "dcd5b3817f2ef6e05b0b1df22860f5c4ffc44b292dbc1542c9df488c2f6528cc",
                            flag="--extended")
 STARDUST_LEVEL = Replay(HERE / "stardust-level.input", 8100,
-                        "c2dd9dcc82df8ef3944429a4d938ff90915f3c6c31b8ef683a6c547d24fb63c6",
+                        "2c3510750562901fba8e514a2c5702f25a9afe8a82aff97675c8c1385e5d9e05",
                         (0x435F6, 0x435FE, 0x43600, 0x43608, 0x43C32),
                         flag="--level", first_level_action=7951,
                         pixel_sha256="d6c929d909d4ee28568b9b5db61428676908bc371e1fd8be450ad5366d6813c7",

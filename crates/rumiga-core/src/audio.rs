@@ -71,7 +71,7 @@ impl Default for AudioChannel {
         Self {
             ptr: 0,
             len: 0,
-            period: 1,
+            period: 0,
             volume: 0,
             dat: 0,
             phase: AudioPhase::Idle,

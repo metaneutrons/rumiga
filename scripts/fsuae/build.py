@@ -53,6 +53,20 @@ def apply_rom_open_bus(memory, expansion):
                  "\tmap_banks(currprefs.cpu_model < 68020 ? &dummy_bank : &expamem_bank, 0xe8, 1, 0);")
 
 
+def apply_paula_rules(source):
+    # WinUAE 07491870 audio.cpp AUDxPER and audio_state_channel2. A zero period
+    # counts 65,536 colour clocks, not UINT_MAX cycles. A period modulator raises
+    # one interrupt per block, not a second one at the end of the same word.
+    replace_once(source, "\tif (per == 0)\n\t\tper = PERIOD_MAX - 1;",
+                 "\tif (per == 0)\n\t\tper = 65536 * CYCLE_UNIT;")
+    replace_once(source, "\t\t\tif (cdp->intreq2 && audap)\n\t\t\t\tsetirq (nr, 21);",
+                 "\t\t\tif (cdp->intreq2 && audap) {\n\t\t\t\tsetirq (nr, 21);\n"
+                 "\t\t\t\tcdp->intreq2 = 0;\n\t\t\t}")
+    replace_once(source, "\t\tcdp->intreq2 = 0;\n\t\tcdp->pbufldl = true;\n\t\tcdp->state = 2;",
+                 "\t\tif (chan_ena && napnav)\n\t\t\tcdp->intreq2 = 0;\n"
+                 "\t\tcdp->pbufldl = true;\n\t\tcdp->state = 2;")
+
+
 def build_root(output, fetch_control):
     return output / "fetch-control" if fetch_control else output
 
@@ -72,6 +86,7 @@ def build(archive, *, fetch_control=False):
     if fetch_control:
         enable_fetch_control(source / "src/custom.cpp")
     apply_rom_open_bus(source / "src/memory.cpp", source / "src/expansion.cpp")
+    apply_paula_rules(source / "src/audio.cpp")
     cpu = source / "src/newcpu.cpp"
     for name, probe in PROBES.items():
         shutil.copyfile(probe, source / "src" / name)

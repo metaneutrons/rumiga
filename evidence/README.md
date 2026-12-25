@@ -34,8 +34,8 @@ Use Python 3.12+, Rust, a 64-bit little-endian build host, a graphical session
 and the native dependencies for building FS-UAE. Tested on Apple Silicon with
 Xcode and Homebrew (including SDL2, gettext, GLib, libmpeg2 and pkg-config).
 Download the [FS-UAE 3.2.35 source release](https://github.com/FrodeSolheim/fs-uae/releases/download/v3.2.35/fs-uae-3.2.35.tar.xz).
-The build verifies its SHA-256, adds the [empty-address rules](#empty-addresses)
-of WinUAE, instruments both CPU loops, the field boundary and video output,
+The build verifies its SHA-256, adds the [empty-address](#empty-addresses) and
+[Paula rules](#paula-sound) of WinUAE, instruments both CPU loops, the field boundary and video output,
 and builds locally with JIT disabled. Run the build once, using the path to your archive.
 
 ```sh
@@ -172,7 +172,7 @@ at `$E80000` reads `$FF` without a board (`expansion.cpp`,
 FS-UAE 3.2.35 predates both rules and returns the last bus word. Rumiga follows
 WinUAE. Kickstart 3.1 then takes other branches while it probes for hardware, so
 no list of exceptions could keep a strict comparison with unmodified FS-UAE.
-[The build script](../scripts/fsuae/build.py) therefore patches exactly these two
+[The build script](../scripts/fsuae/build.py) therefore patches these two
 places in `memory.cpp` and `expansion.cpp`. All pinned FS-UAE captures come from
 that build. Against unmodified FS-UAE, `--check` fails at the first such read, dispatch
 262,152 on the A500 and 429,175 on the A1200. The pixel captures of both level
@@ -1460,7 +1460,7 @@ whenever the sample or volume of a Paula channel changes. Rumiga writes the
 same rows. The [runner](../scripts/winuae/paula.py) compares them:
 
 ```sh
-python3 -B scripts/winuae/paula.py
+python3 -B scripts/winuae/paula.py --check
 python3 -B scripts/winuae/paula.py --game turrican2 --level --check
 python3 -B scripts/winuae/paula.py --game stardust --level --check
 ```
@@ -1485,12 +1485,24 @@ interrupts and modulation, each with three seeds.
 | Volume modulation, seed 1234 | 94,098 | 0 |
 | Volume modulation, seed 4321 | 165,777 | 0 |
 | Volume modulation, seed BEEF | 124,650 | 0 |
+| Volume and period modulation, seed 1234 | 50,027 | 0 |
+| Volume and period modulation, seed 4321 | 96,296 | 0 |
+| Volume and period modulation, seed BEEF | 79,795 | 0 |
 
-With period modulation the programs drift apart. FS-UAE 3.2.35 raises the
-interrupt at the end of a sample block in the middle of the last word and again
-at its end. WinUAE `07491870` clears the request after the first one, and Rumiga
-follows WinUAE. With the FS-UAE rule patched into Rumiga, all three programs
-matched in every change. This patch is not part of the repository.
+FS-UAE 3.2.35 differs from WinUAE `07491870` in two rules, where Rumiga follows
+WinUAE. [The build script](../scripts/fsuae/build.py) patches both into
+`audio.cpp`:
+
+- `AUDxPER = 0` counts 65,536 colour clocks. FS-UAE uses `UINT_MAX - 1` cycles,
+  about 8.4 million colour clocks.
+- With period modulation the end of a sample block raises one interrupt. FS-UAE
+  raises it in the middle of the last word and again at its end.
+
+Against FS-UAE without this patch, the strict Super Stardust level comparison
+fails in field 503. Rumiga then has the `AUD2` request bit set earlier, because
+the program plays a word with period 0. CPU execution and sound were identical.
+The pinned hash of that trace changed with the patch, the other pinned CPU and
+fetch-control captures did not.
 
 `AUDxVOL` takes effect when the period counter reloads, as in WinUAE. FS-UAE
 applies it at once. Channel 0 receives no modulation, and there all 2,599
