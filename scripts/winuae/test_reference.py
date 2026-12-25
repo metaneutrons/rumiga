@@ -4,7 +4,7 @@ from contextlib import redirect_stdout
 import io
 import os
 from pathlib import Path
-import subprocess
+import subprocess  # nosec B404
 import tempfile
 import unittest
 from unittest.mock import patch

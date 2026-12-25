@@ -4,7 +4,7 @@ import argparse
 from dataclasses import replace
 from pathlib import Path
 import shutil
-import subprocess
+import subprocess  # nosec B404
 import sys
 import tempfile
 
@@ -72,7 +72,10 @@ def capture(run, output, machine, disk, replay, pixels):
     log = output / "winuae.log"
     with log.open("wb") as stream:
         try:
-            subprocess.run([BINARY, *(arg for option in options for arg in ("-s", option))],
+            # BINARY is the verified local build. No shell, options come from settings().
+            # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit, python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args
+            subprocess.run([BINARY, *(arg for option in options  # nosec B603
+                                      for arg in ("-s", option))],
                            cwd=run, env=env, stdin=subprocess.DEVNULL, stdout=stream,
                            stderr=subprocess.STDOUT, check=True, timeout=60 + replay.fields)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
