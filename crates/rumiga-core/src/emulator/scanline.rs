@@ -95,10 +95,10 @@ impl CustomBus<'_> {
         if clocks.end > CYCLES_PER_LINE {
             sync |= self.disk_sync_until(line, clocks.end, crate::events::LINE_CLOCKS);
         }
-        // dmal_func drains the disk FIFO on the grant edge. A 68020
+        // dmal_func drains the disk FIFO on the grant edge. An
         // instruction can retire on that edge, before the next DMA step.
         // disk_slot excludes words already drained in this scanline.
-        if self.chipset.aga && self.floppy.has_grants() && clocks.end.is_multiple_of(2) {
+        if self.floppy.has_grants() && clocks.end.is_multiple_of(2) {
             let slot = u16::try_from((clocks.end % CYCLES_PER_LINE) / 2).expect("horizontal slot");
             if self.floppy.disk_slot(slot) {
                 self.floppy.drain_word(self.memory.chip_ram_mut());

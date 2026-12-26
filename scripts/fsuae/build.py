@@ -67,6 +67,14 @@ def apply_paula_rules(source):
                  "\t\tcdp->pbufldl = true;\n\t\tcdp->state = 2;")
 
 
+def disable_expansion_clock(source):
+    # FS-UAE overrides rtc=none on an A500 with extra memory. Its clock
+    # returns the time of the host, which would differ on every run.
+    replace_once(source, "\t\tif (p->bogomem_size || p->chipmem_size > 0x80000 || p->fastmem_size)\n"
+                 "\t\t\tp->cs_rtc = 1;\n\t\tp->cs_ciatodbug = true;\n\t\tbreak;\n"
+                 "\tcase CP_A500P:", "\t\tp->cs_ciatodbug = true;\n\t\tbreak;\n\tcase CP_A500P:")
+
+
 def build_root(output, fetch_control):
     return output / "fetch-control" if fetch_control else output
 
@@ -87,6 +95,7 @@ def build(archive, *, fetch_control=False):
         enable_fetch_control(source / "src/custom.cpp")
     apply_rom_open_bus(source / "src/memory.cpp", source / "src/expansion.cpp")
     apply_paula_rules(source / "src/audio.cpp")
+    disable_expansion_clock(source / "src/cfgfile.cpp")
     cpu = source / "src/newcpu.cpp"
     for name, probe in PROBES.items():
         shutil.copyfile(probe, source / "src" / name)

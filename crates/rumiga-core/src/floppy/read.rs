@@ -205,12 +205,6 @@ impl FloppyController {
         self.owns_slot(h) && h + 2 * u16::from(self.fifo_len) >= 13
     }
 
-    // FS-UAE 3.2.35 dmal_func -> DSKDATR raises DSKBLK at the start
-    // of the final FIFO slot, before a simultaneous CPU data sample.
-    pub(crate) fn completes_read_at(&self, h: u16) -> bool {
-        self.disk_slot(h) && self.dsk_length == 0 && self.fifo_len == 1
-    }
-
     pub(crate) fn drain_word(&mut self, ram: &mut [u8]) {
         if let Some(address) = (self.dskpt as usize).checked_rem(ram.len())
             && let Some(dst) = ram.get_mut(address..address + 2)
@@ -301,15 +295,12 @@ mod tests {
         assert!(!disk.disk_slot(7));
         assert!(disk.disk_slot(9) && disk.disk_slot(11));
         assert_eq!(disk.dsk_length, 0);
-        assert!(!disk.completes_read_at(9));
         let mut ram = [0; 4];
         disk.drain_word(&mut ram);
         assert_eq!(ram, [0x55, 0x55, 0, 0]);
         assert_eq!(disk.take_interrupts(), 0);
         assert!(disk.owns_slot(9));
         assert!(!disk.disk_slot(9) && disk.disk_slot(11));
-        assert!(!disk.completes_read_at(10));
-        assert!(disk.completes_read_at(11));
         disk.drain_word(&mut ram);
         assert_eq!(ram, [0x55; 4]);
         assert_eq!(disk.dskpt, 4);

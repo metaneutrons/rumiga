@@ -103,23 +103,26 @@ fn a1200_cia_set_and_bit_change_count_all_strobes() {
 // FS-UAE dmal_func -> DSKDATR drains the FIFO at the leading
 // edge of each grant, including an instruction ending on that edge.
 #[test]
-fn a1200_last_disk_slot_is_visible_at_retirement() {
-    let mut m = Emulator::new(MemoryConfig::a1200());
-    m.mount_boot_floppy(0, alloc::vec![0; 901_120]);
-    let disk = &mut m.floppy;
-    disk.selected = 0xe;
-    disk.drives[0].motor = true;
-    disk.write_dsklen(0x8002, 0);
-    disk.write_dsklen(0x8002, 0);
-    for v in 0..2 {
-        disk.rotate(crate::events::LINE_CLOCKS, v, true, false);
-    }
-    assert_eq!(disk.dsk_length, 0);
-    let mut line = playfield::BitplaneLine::new();
-    let mut bus = m.split_bus().1;
-    for (from, to, expected) in [(0, 21, 0), (21, 22, custom::INT_DSKBLK), (22, 24, 0)] {
-        let irq = bus.advance_devices(&mut line, u64::from(from), from..to, [0; 2]);
-        assert_eq!(irq & custom::INT_DSKBLK, expected, "clock {to}");
+fn last_disk_slot_is_visible_at_retirement() {
+    for config in [MemoryConfig::a500(), MemoryConfig::a1200()] {
+        let mut m = Emulator::new(config);
+        m.mount_boot_floppy(0, alloc::vec![0; 901_120]);
+        let disk = &mut m.floppy;
+        disk.selected = 0xe;
+        disk.drives[0].motor = true;
+        disk.write_dsklen(0x8002, 0);
+        disk.write_dsklen(0x8002, 0);
+        for v in 0..2 {
+            disk.rotate(crate::events::LINE_CLOCKS, v, true, false);
+        }
+        assert_eq!(disk.dsk_length, 0);
+        let aga = m.chipset.aga;
+        let mut line = playfield::BitplaneLine::new();
+        let mut bus = m.split_bus().1;
+        for (from, to, expected) in [(0, 21, 0), (21, 22, custom::INT_DSKBLK), (22, 24, 0)] {
+            let irq = bus.advance_devices(&mut line, u64::from(from), from..to, [0; 2]);
+            assert_eq!(irq & custom::INT_DSKBLK, expected, "AGA {aga}, clock {to}");
+        }
     }
 }
 

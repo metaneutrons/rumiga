@@ -107,6 +107,7 @@ fn trace_frame(
 
 fn main() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
+    let slow_ram = args.next_if(|arg| arg == "--slow-ram").is_some();
     let reference = if args.next_if(|arg| arg == "--pixels").is_some() {
         let path = args
             .next()
@@ -115,11 +116,14 @@ fn main() -> io::Result<()> {
     } else {
         None
     };
-    let config = if args.next_if(|arg| arg == "--a1200").is_some() {
+    let mut config = if args.next_if(|arg| arg == "--a1200").is_some() {
         MemoryConfig::a1200()
     } else {
         MemoryConfig::a500()
     };
+    if slow_ram {
+        config.slow_ram_size = 512 * 1024;
+    }
     let rom = args.next().expect("expected Kickstart path");
     let mut machine = Emulator::new(config);
     machine.load_rom(&std::fs::read(rom)?);
