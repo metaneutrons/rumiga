@@ -116,6 +116,12 @@ changes, it appends the clock and the new level to a log. After a frame
 filtered 44.1 kHz stereo. Hosts that need no sound skip the call, and the next
 frame drops the log. Snapshots do not contain it.
 
+The [desktop adapter](crates/rumiga-platform-desktop/src/audio.rs) queues 50 ms
+of sound and resamples it to the rate of the device. Host and device clocks
+drift apart, so the adapter changes the speed by up to 0.5 percent to hold the
+queue level. The queue runs empty while the machine is suspended, and playback
+fades out and in again. Without a usable device the emulator runs silently.
+
 [Timing tests](crates/rumiga-core/tests/cia_timing.rs) exercise CPU writes
 on either side of a fetch, Copper pointer collisions, DMA restart and
 changes to DDFSTOP and BPL1MOD. [Raster tests](crates/rumiga-core/src/emulator/scanline/raster_tests.rs)

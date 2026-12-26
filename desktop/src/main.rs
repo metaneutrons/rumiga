@@ -33,8 +33,10 @@ use rumiga_core::replay::InputRecording;
 use rumiga_core::video::VideoStandard;
 use rumiga_core::{MachineController, MachineStatus};
 use rumiga_platform::Clock;
-use rumiga_platform::{CapabilityReport, FramePresentation, VideoOutput};
-use rumiga_platform_desktop::{DesktopBackend, DesktopClock, DesktopVideo, FileTraceSink};
+use rumiga_platform::{AudioOutput, CapabilityReport, FramePresentation, VideoOutput};
+use rumiga_platform_desktop::{
+    DesktopAudio, DesktopBackend, DesktopClock, DesktopVideo, FileTraceSink,
+};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
 use storage::{
@@ -900,6 +902,7 @@ const HEIGHT: usize = DISPLAY_HEIGHT as usize;
 const DEFAULT_SCALE: usize = 1;
 /// Window over which the reported frame rate is measured.
 const FPS_SAMPLE_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
+const MAX_FRAME_LAG: std::time::Duration = std::time::Duration::from_millis(100);
 
 const DEFAULT_CAPTURE_FRAMES: u64 = 300;
 const VERTICAL_STRETCH_FACTOR: usize = 2;
@@ -1436,9 +1439,16 @@ fn main() {
     // Check the platform contract before building anything on top of it. A version
     // disagreement should stop the shell here rather than surface later inside an
     // unrelated call.
+    // A frame capture runs unpaced and stays silent.
+    let mut audio = launch_args
+        .capture_path
+        .is_none()
+        .then(open_audio)
+        .flatten();
     let backend = DesktopBackend::new(
         u32::try_from(WIDTH).unwrap_or(u32::MAX),
         u32::try_from(HEIGHT).unwrap_or(u32::MAX),
+        audio.as_ref().map(DesktopAudio::capabilities),
     );
     let capabilities = backend.capabilities();
     if let Err(error) = capabilities.validate() {
@@ -1631,10 +1641,10 @@ fn main() {
     // non-zero count would mean the contract changed under the shell.
     let mut frames_dropped = 0_u64;
     let mut sample_started = clock.now();
+    let mut frame_due = sample_started;
+    let mut sound = Vec::new();
 
     while video.is_open() {
-        let frame_started = clock.now();
-
         // Check ESC to quit
         if window_handle.borrow().is_key_down(Key::Escape) {
             break;
@@ -1710,6 +1720,7 @@ fn main() {
             }
 
             emulator.run_frame();
+            play_frame(emulator, &mut audio, &mut sound);
             if let Err(e) = session.network.pump(emulator) {
                 eprintln!("Network backend error: {e}");
             }
@@ -1766,10 +1777,14 @@ fn main() {
             }
         }
 
-        // Pace to the emulated frame period. `pace` reports what the host actually
-        // spent, which is what the frame-rate measurement below uses.
-        let spent = clock.now().saturating_sub(frame_started);
-        clock.pace(frame_period.saturating_sub(spent));
+        // Pace to fixed due times, so that a late wake-up shortens the next wait
+        // and the sound queue keeps its level. After a long stall, start over.
+        frame_due += frame_period;
+        let now = clock.now();
+        if now.saturating_sub(frame_due) > MAX_FRAME_LAG {
+            frame_due = now;
+        }
+        clock.pace(frame_due.saturating_sub(now));
 
         let sample_elapsed = clock.now().saturating_sub(sample_started);
         if sample_elapsed >= FPS_SAMPLE_WINDOW {
@@ -1784,6 +1799,9 @@ fn main() {
         }
     }
 
+    if let Some(gaps) = audio.as_ref().map(DesktopAudio::gaps).filter(|&n| n > 0) {
+        eprintln!("Sound ran dry {gaps} times, including pauses.");
+    }
     if frames_dropped > 0 {
         eprintln!("Display refused {frames_dropped} frames under backpressure.");
     }
@@ -1792,6 +1810,31 @@ fn main() {
     {
         eprintln!("Failed to finalize session: {error}");
         process::exit(1);
+    }
+}
+
+/// Open the default sound device. The emulator also runs without one.
+fn open_audio() -> Option<DesktopAudio> {
+    DesktopAudio::open(rumiga_core::audio::OUTPUT_SAMPLE_RATE)
+        .inspect_err(|error| eprintln!("No sound: {error}"))
+        .ok()
+}
+
+/// Queue the sound of the last frame. A lost device is reopened once, and the
+/// session continues without sound if that fails.
+fn play_frame(
+    emulator: &mut Emulator,
+    audio: &mut Option<DesktopAudio>,
+    sound: &mut Vec<[i16; 2]>,
+) {
+    let Some(output) = audio else { return };
+    sound.clear();
+    emulator.render_audio(sound);
+    let [left, right] =
+        [0, 1].map(|side| sound.iter().map(|frame| frame[side]).collect::<Vec<_>>());
+    if let Err(error) = output.queue_samples(&left, &right) {
+        eprintln!("Sound device lost: {error}");
+        *audio = open_audio();
     }
 }
 

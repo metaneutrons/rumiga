@@ -66,9 +66,19 @@ packages = [
     { name = "toml", versions = ["0.8.23", "1.2.3+spec-1.1.0"] },
     { name = "toml_datetime", versions = ["0.6.11", "1.1.3+spec-1.1.0"] },
     { name = "toml_edit", versions = ["0.22.27", "0.25.22+spec-1.1.0"] },
-    { name = "windows-link", versions = ["0.2.1", "0.101.0"] },
     { name = "windows-sys", versions = ["0.52.0", "0.59.0", "0.61.2"] },
     { name = "winnow", versions = ["0.7.15", "1.0.5"] },
+]
+
+[[rust.duplicate_approvals]]
+id = "RUMIGA-DUP-004"
+owner = "Rumiga maintainers"
+reason = "cpal plays the desktop sound. Its Android dependency jni requires a second jni-sys and a third windows-link version."
+compensating_control = "The exact versions are locked. jni is not built for Linux, macOS or Windows."
+expires_on = "2027-02-15"
+packages = [
+    { name = "jni-sys", versions = ["0.3.1", "0.4.1"] },
+    { name = "windows-link", versions = ["0.2.1", "0.100.0", "0.101.0"] },
 ]
 
 [npm]

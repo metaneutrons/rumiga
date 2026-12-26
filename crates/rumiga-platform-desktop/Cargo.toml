@@ -12,6 +12,7 @@ categories.workspace = true
 publish = false
 
 [dependencies]
+cpal = { workspace = true }
 minifb = { workspace = true }
 rumiga-platform = { workspace = true }
 

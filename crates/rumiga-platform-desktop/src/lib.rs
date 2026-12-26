@@ -2,9 +2,11 @@
 // Copyright (C) 2025 Fabian Schmieder
 
 //! Desktop platform backend using minifb for video and basic keyboard input,
-//! plus the host file transport for core diagnostic records.
+//! cpal for sound, plus the host file transport for core diagnostic records.
 //!
 //! This backend is used for development and debugging on macOS/Linux/Windows.
+
+mod audio;
 
 use std::cell::RefCell;
 use std::fmt;
@@ -14,11 +16,12 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+pub use audio::DesktopAudio;
 use minifb::{Key, Scale, Window, WindowOptions};
 use rumiga_platform::{
-    CONTRACT_VERSION, CapabilityReport, Clock, FramePresentation, InputCapabilities, InputSource,
-    InputState, KeyEvent, PixelFormat, PlatformCapabilities, PlatformError, TraceSink,
-    VideoCapabilities, VideoOutput,
+    AudioCapabilities, CONTRACT_VERSION, CapabilityReport, Clock, FramePresentation,
+    InputCapabilities, InputSource, InputState, KeyEvent, PixelFormat, PlatformCapabilities,
+    PlatformError, TraceSink, VideoCapabilities, VideoOutput,
 };
 
 /// Convert an RGB565 pixel to u32 ARGB (`0xFF_RR_GG_BB`).
@@ -64,7 +67,8 @@ impl DesktopVideo {
             },
         )
         .ok()?;
-        window.set_target_fps(60);
+        // The shell paces frames. A second limit here would delay NTSC.
+        window.set_target_fps(0);
         Some(Self {
             window: Rc::new(RefCell::new(window)),
             buffer: vec![0; width * height],
@@ -135,15 +139,19 @@ impl VideoOutput for DesktopVideo {
 pub struct DesktopBackend {
     max_width: u32,
     max_height: u32,
+    audio: Option<AudioCapabilities>,
 }
 
 impl DesktopBackend {
     /// Describe a desktop backend presenting frames up to `max_width` by `max_height`.
+    ///
+    /// `audio` comes from an open [`DesktopAudio`], or is `None` without sound.
     #[must_use]
-    pub const fn new(max_width: u32, max_height: u32) -> Self {
+    pub const fn new(max_width: u32, max_height: u32, audio: Option<AudioCapabilities>) -> Self {
         Self {
             max_width,
             max_height,
+            audio,
         }
     }
 }
@@ -161,9 +169,7 @@ impl CapabilityReport for DesktopBackend {
                 // reading that zero as evidence of health.
                 reports_backpressure: false,
             }),
-            // This adapter implements no AudioOutput at all. Reporting None rather
-            // than plausible-looking numbers keeps the descriptor truthful.
-            audio: None,
+            audio: self.audio,
             input: InputCapabilities {
                 keyboard: true,
                 mouse: false,
