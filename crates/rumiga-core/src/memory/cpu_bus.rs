@@ -353,10 +353,6 @@ impl<'a> CpuBus<'a> {
             custom::INTREQR => {
                 self.advance_to(data_clock);
                 self.devices.memory.custom_regs[index] |= self.requests;
-                let slot = u16::try_from(hpos % u64::from(LINE_CLOCKS)).expect("line slot");
-                if self.devices.floppy.completes_read_at(slot) {
-                    self.devices.memory.custom_regs[index] |= custom::INT_DSKBLK;
-                }
             }
             custom::VPOSR | custom::VHPOSR => {
                 self.devices.memory.custom_regs[index] =
