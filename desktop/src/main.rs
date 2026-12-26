@@ -1510,12 +1510,12 @@ fn main() {
         media_store.upload_limit_bytes()
     );
 
-    let active_height = usize::from(emulator.active_height());
-    let initial_rect = resolve_viewport_rect(&display_config, None, emulator.video_standard());
+    let initial_rect = resolve_viewport_rect(&display_config, None, emulator.raster());
     let initial_height = presented_height(initial_rect, display_config.viewport.vertical_stretch);
     let initial_network_status = network_status_from_emulator(&launch_args.network, &emulator);
 
-    let frame_period = emulator.frame_period();
+    let mut frame_period = emulator.frame_period();
+    let mut weaver = Weaver::default();
     let controller = MachineController::from(emulator);
     let shared_state = Arc::new(Mutex::new(SharedState {
         lifecycle: controller.status(),
@@ -1719,7 +1719,9 @@ fn main() {
                 emulator.mouse_button(left, right);
             }
 
-            emulator.run_frame();
+            // LOF and BEAMCON0 change the length of a field.
+            frame_period = emulator.frame_period();
+            weaver.run_frame(emulator);
             play_frame(emulator, &mut audio, &mut sound);
             if let Err(e) = session.network.pump(emulator) {
                 eprintln!("Network backend error: {e}");
@@ -1733,11 +1735,11 @@ fn main() {
                 let s = shared_state.lock().unwrap();
                 s.display.clone()
             };
-            let frame = match prepare_capture_frame(
+            let mut frame = match prepare_capture_frame(
                 framebuffer,
                 &display_config,
                 Some(&emulator.playfield),
-                emulator.video_standard(),
+                emulator.raster(),
             ) {
                 Ok(frame) => frame,
                 Err(e) => {
@@ -1745,6 +1747,7 @@ fn main() {
                     break;
                 }
             };
+            weaver.weave(&mut frame, emulator.interlaced_row());
             last_y_start = frame.source_y_start;
             last_y_end = frame.source_y_end;
             last_presented_height = frame.height;
@@ -1763,7 +1766,7 @@ fn main() {
 
             {
                 let mut s = shared_state.lock().unwrap();
-                s.publish_frame(&frame, framebuffer, active_height);
+                s.publish_frame(&frame, framebuffer, usize::from(emulator.active_height()));
                 s.network_status = network_status;
             }
             emulator.clear_frame_ready();
@@ -2697,8 +2700,9 @@ fn capture_evidence(
     network_backend: &mut DesktopNetworkBackend,
     context: &CaptureEvidenceContext<'_>,
 ) -> Result<(), String> {
+    let mut weaver = Weaver::default();
     for _ in 0..context.args.capture_frames {
-        emulator.run_frame();
+        weaver.run_frame(emulator);
         network_backend.pump(emulator)?;
     }
     // Durability of the trace file is explicit, not a side effect of drop order.
@@ -2707,13 +2711,7 @@ fn capture_evidence(
 
     let hdf_snapshot =
         write_hdf_snapshot_if_requested(&emulator.memory.ide.borrow(), context.args)?;
-    let frame = prepare_capture_frame_for_kind(
-        emulator.framebuffer(),
-        context.display,
-        Some(&emulator.playfield),
-        &context.args.capture_kind,
-        emulator.video_standard(),
-    )?;
+    let frame = capture_picture(emulator, context, &weaver)?;
     let image_path = Path::new(context.capture_path);
     write_rgb565_png(image_path, &frame.pixels, frame.width, frame.height)?;
 
@@ -2747,6 +2745,53 @@ fn capture_evidence(
     );
     eprintln!("Capture manifest: {}", manifest_path.display());
     Ok(())
+}
+
+fn capture_picture(
+    emulator: &Emulator,
+    context: &CaptureEvidenceContext<'_>,
+    weaver: &Weaver,
+) -> Result<CaptureFrame, String> {
+    let mut frame = prepare_capture_frame_for_kind(
+        emulator.framebuffer(),
+        context.display,
+        Some(&emulator.playfield),
+        &context.args.capture_kind,
+        emulator.raster(),
+    )?;
+    weaver.weave(&mut frame, emulator.interlaced_row());
+    Ok(frame)
+}
+
+/// Keeps the previous field and adds its lines to an interlaced picture.
+#[derive(Default)]
+struct Weaver {
+    previous: Vec<u16>,
+}
+
+impl Weaver {
+    fn run_frame(&mut self, emulator: &mut Emulator) {
+        self.previous.clear();
+        self.previous.extend_from_slice(emulator.framebuffer());
+        emulator.run_frame();
+    }
+
+    // `row` is the row of each pair that the current field fills. Without
+    // line doubling there is only space for one field.
+    fn weave(&self, frame: &mut CaptureFrame, row: Option<usize>) {
+        let lines = frame.source_y_start..frame.source_y_end;
+        let Some(row) = row.filter(|_| frame.height == lines.len() * 2) else {
+            return;
+        };
+        let pairs = frame.pixels.chunks_exact_mut(frame.width * 2);
+        for (pair, y) in pairs.zip(lines) {
+            let start = (1 - row) * frame.width;
+            let source = y * WIDTH + frame.source_x_start;
+            if let Some(line) = self.previous.get(source..source + frame.width) {
+                pair[start..start + frame.width].copy_from_slice(line);
+            }
+        }
+    }
 }
 
 fn prepare_capture_frame(
@@ -2903,6 +2948,7 @@ fn write_capture_manifest(path: &Path, context: &CaptureManifestContext<'_>) -> 
     // `video_standard` stays a plain string because the compatibility report
     // renders it as a scalar. The derived timing goes in its own object.
     let standard = context.emulator.video_standard();
+    let raster = context.emulator.raster();
     let _ = writeln!(
         json,
         "  \"video_standard\": {},",
@@ -2911,10 +2957,10 @@ fn write_capture_manifest(path: &Path, context: &CaptureManifestContext<'_>) -> 
     let _ = writeln!(
         json,
         "  \"video_timing\": {{ \"scanlines\": {}, \"colour_clock_hz\": {}, \"frame_period_ns\": {}, \"active_height\": {} }},",
-        standard.scanlines(),
+        raster.scanlines(),
         standard.colour_clock_hz(),
-        standard.frame_period_nanos(),
-        standard.active_height()
+        context.emulator.frame_period().as_nanos(),
+        raster.active_height()
     );
     let _ = writeln!(
         json,
@@ -5158,6 +5204,26 @@ mod tests {
         assert_eq!(frame.width, WIDTH);
         assert_eq!(frame.height, HEIGHT * 2);
         assert_eq!(frame.pixels.len(), WIDTH * HEIGHT * 2);
+    }
+
+    #[test]
+    fn interlaced_pictures_combine_two_fields() {
+        let weaver = Weaver {
+            previous: vec![1; WIDTH * HEIGHT],
+        };
+        let mut display = display_config_from_launch_args(&default_test_args());
+        let field = vec![2u16; WIDTH * HEIGHT];
+        let rows = |display: &_, row| {
+            let mut frame =
+                prepare_capture_frame(&field, display, None, VideoStandard::Pal).unwrap();
+            weaver.weave(&mut frame, row);
+            [0, 1, 2, 3].map(|y| frame.pixels[y * frame.width])
+        };
+        assert_eq!(rows(&display, Some(0)), [2, 1, 2, 1]);
+        assert_eq!(rows(&display, Some(1)), [1, 2, 1, 2]);
+        assert_eq!(rows(&display, None), [2; 4]);
+        display.viewport.vertical_stretch = false;
+        assert_eq!(rows(&display, Some(0)), [2; 4]);
     }
 
     #[test]

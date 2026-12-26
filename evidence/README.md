@@ -235,9 +235,54 @@ it does not leave the intro in either emulator, so it has no pin.
   Denise from one continuous clock. Rumiga follows WinUAE, and the build script
   corrects this one term in FS-UAE. PAL lines all have the same length.
 
-NTSC on the A1200 is incomplete. Kickstart 3.1 writes `BEAMCON0` and thereby
-switches Alice to PAL lines in field 206. Rumiga ignores that write. Up to that
-field the first 3,176,219 dispatches match.
+On the A1200, Kickstart 3.1 writes `BEAMCON0` and thereby switches Alice to PAL
+lines in field 206. The machine keeps its NTSC crystal, its identification in
+`VPOSR` and its track length.
+
+| Profile | Dispatches | Fields |
+| --- | ---: | ---: |
+| `--game stardust` | 39,934,946 | 1,200 |
+| `--game stardust --extended` | 81,638,015 | 2,400 |
+
+On this machine disk 1 skips its intro in both emulators and asks for disk 6. The
+runs reach that prompt at most, so they need their own checkpoint and do not cover
+the game itself.
+
+### Interlace and raster switches
+
+[interlace.py](../scripts/fsuae/interlace.py) assembles a small ROM and runs it in
+FS-UAE and Rumiga. The ROM polls the beam and switches `LACE`, `LOF` through
+`VPOSW` and, in the two `switch` profiles, the raster through `BEAMCON0`. It needs
+`vasmm68k_mot` and both FS-UAE builds, but no private media.
+
+```sh
+python3 -B scripts/fsuae/interlace.py --check
+python3 -B scripts/fsuae/interlace.py --pixels --check
+```
+
+| Profile | Dispatches in 100 fields | Differing pixels |
+| --- | ---: | ---: |
+| `a500-pal` | 1,036,360 | 0 |
+| `a500-ntsc` | 877,758 | 0 |
+| `a1200-pal` | 2,869,107 | 0 |
+| `a1200-ntsc` | 2,427,453 | 0 |
+| `a1200-pal-switch` | 2,711,009 | 0 |
+| `a1200-ntsc-switch` | 2,516,721 | 0 |
+
+- `LOF` toggles with the vertical counter, two slots before the end of the field.
+  A `VPOSR` read in these slots returned the old value in Rumiga.
+- Alice applies the PAL bit of `BEAMCON0` at the next vertical sync. The switch
+  restarts line zero as a short line (`init_hz`). `LOLDIS` was only tested
+  together with a change of the PAL bit. FS-UAE ignores it otherwise, WinUAE and
+  Rumiga apply it from the next line.
+- In an interlaced picture only the rows of the current field are compared. The
+  probe makes FS-UAE redraw all rows, and it redraws those of the previous field
+  with colour changes from two fields earlier.
+- `MOVE.W (A2)+,0(A6,D0.W)` to a custom register took about five base clocks
+  longer in FS-UAE on the A1200. The ROM avoids this instruction. Its timing in
+  Rumiga is still open.
+
+Programmable sync (`VARBEAMEN`, bit 7 of `BEAMCON0`) is not emulated.
 
 ### Empty addresses
 

@@ -174,15 +174,18 @@ fn run_replay(
         .map(|path| std::fs::File::create(path).map(BufWriter::new))
         .transpose()?;
     let mut dispatches = 0;
+    let mut row = None;
     for frame in 1..=fields {
         if let Some(pixels) = &mut reference {
             machine.run_frame();
-            pixels.compare(
-                frame,
-                machine.video_standard().first_visible_line(),
-                machine.framebuffer(),
-                &mut out,
-            )?;
+            // The reference notices the end of interlace one field late.
+            row = machine.interlaced_row().or(row);
+            let picture = pixels::Picture {
+                first_line: machine.raster().first_visible_line(),
+                screen: machine.framebuffer(),
+                row,
+            };
+            pixels.compare(frame, &picture, &mut out)?;
         } else if audio.is_some() {
             machine.run_frame();
         } else {

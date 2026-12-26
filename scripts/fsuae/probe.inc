@@ -30,6 +30,7 @@ void rumiga_pixels(uint32_t frame)
         if (y < height) memcpy(raster[y], b.bufmem + y * b.rowbytes, sizeof raster[y]);
         else memset(raster[y], 0, sizeof raster[y]);
     }
-    rumiga_rgb565(frame, raster[0], sizeof raster[0], bgra);
+    // Bit 31 marks a picture woven from two fields.
+    rumiga_rgb565(frame | uint32_t(interlace_seen > 0) << 31, raster[0], sizeof raster[0], bgra);
     notice_screen_contents_lost();
 }

@@ -200,7 +200,7 @@ impl SpriteEngine {
         {
             return None;
         }
-        let first = chips.video_standard().first_visible_line() - 1;
+        let first = chips.raster().first_visible_line() - 1;
         if chips.vpos < first || chips.last_field_line() {
             return None;
         }
@@ -268,7 +268,7 @@ impl SpriteEngine {
         let sprite = &mut self.sprites[reg / 4];
         let compare = |sprite: &mut SpriteState| {
             if chips.aga
-                && chips.vpos >= chips.video_standard().first_visible_line() - 1
+                && chips.vpos >= chips.raster().first_visible_line() - 1
                 && !chips.last_field_line()
             {
                 let (start, stop) = Self::dma_window(sprite, chips.aga);
@@ -325,10 +325,7 @@ impl SpriteEngine {
         self.fetch_dma_slot_with_reader(fetch, read_word, fmode);
         // FS-UAE do_sprites_1 calls sprstartstop after loading CTL.
         // VSTOP wins a tie. The VBLANK reload leaves DMA inactive.
-        if fetch.control
-            && fetch.second
-            && chips.vpos != chips.video_standard().first_visible_line() - 1
-        {
+        if fetch.control && fetch.second && chips.vpos != chips.raster().first_visible_line() - 1 {
             let sprite = &mut self.sprites[fetch.index];
             let (start, stop) = Self::dma_window(sprite, chips.aga);
             sprite.active = start == chips.vpos && stop != chips.vpos;

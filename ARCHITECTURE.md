@@ -135,6 +135,10 @@ line 21. The display window gates the picture inside this raster. Hidden
 lines can still advance bitplane pointers and apply modulos. Automatic
 desktop views use the visible intersection computed by the core.
 
+The framebuffer holds one field. `Emulator::interlaced_row` tells which row of
+each pair an interlaced field fills. The desktop keeps the previous field and
+combines both when it doubles lines.
+
 `step_instruction` is useful for CPU tests. It cannot certify machine timing.
 
 `rumiga-platform` defines the platform boundary. The stock core builds

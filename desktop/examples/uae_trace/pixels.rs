@@ -20,6 +20,13 @@ pub struct Reference<R> {
     raster: Vec<u8>,
 }
 
+/// A field and the row it fills in each pair of an interlaced picture.
+pub struct Picture<'a> {
+    pub first_line: u16,
+    pub screen: &'a [u16],
+    pub row: Option<usize>,
+}
+
 impl<R: Read> Reference<R> {
     pub(super) fn new(stream: R) -> Self {
         Self {
@@ -31,10 +38,12 @@ impl<R: Read> Reference<R> {
     pub(super) fn compare(
         &mut self,
         field: u32,
-        first_line: u16,
-        screen: &[u16],
+        picture: &Picture<'_>,
         out: &mut impl Write,
     ) -> io::Result<()> {
+        let &Picture {
+            first_line, screen, ..
+        } = picture;
         let height = RASTERS.iter().find(|raster| raster.0 == first_line);
         let Some(&(_, height)) = height else {
             return Err(io::Error::other("expected the native framebuffer"));
@@ -42,12 +51,7 @@ impl<R: Read> Reference<R> {
         if screen.len() != STRIDE * DISPLAY_HEIGHT as usize {
             return Err(io::Error::other("expected the native framebuffer"));
         }
-        let mut id = [0; 4];
-        self.stream.read_exact(&mut id)?;
-        if u32::from_le_bytes(id) != field {
-            return Err(io::Error::other(format!("expected pixel field {field}")));
-        }
-        self.stream.read_exact(&mut self.raster)?;
+        let row = self.read_field(field, picture.row)?;
         let mut count = 0;
         let mut first = None;
         let (lines, _) = self.raster.as_chunks::<{ WIDTH * 2 }>();
@@ -55,6 +59,10 @@ impl<R: Read> Reference<R> {
             // Check both physical lines. Rumiga stores each line once
             // and has two more columns at the right edge than the reference raster.
             let start = (y / 2) * STRIDE;
+            if row.is_some_and(|row| row != y % 2) {
+                // The reference redraws the other field with stale colour changes.
+                continue;
+            }
             let row = &screen[start..start + WIDTH];
             let (words, _) = line.as_chunks::<2>();
             for (x, (&bytes, &actual)) in words.iter().zip(row).enumerate() {
@@ -82,6 +90,20 @@ impl<R: Read> Reference<R> {
         }
     }
 
+    // Returns the row to compare in each pair, or None for both.
+    fn read_field(&mut self, field: u32, row: Option<usize>) -> io::Result<Option<usize>> {
+        let mut id = [0; 4];
+        self.stream.read_exact(&mut id)?;
+        let id = u32::from_le_bytes(id);
+        // The reference needs a few alternating fields before it weaves.
+        let row = row.filter(|_| id >> 31 != 0);
+        if id & !(1 << 31) != field || (id >> 31 != 0 && row.is_none()) {
+            return Err(io::Error::other(format!("expected pixel field {field}")));
+        }
+        self.stream.read_exact(&mut self.raster)?;
+        Ok(row)
+    }
+
     pub(super) fn finish(mut self) -> io::Result<()> {
         if self.stream.read(&mut [0])? != 0 {
             return Err(io::Error::other("trailing data in UAE pixel reference"));
@@ -93,6 +115,14 @@ impl<R: Read> Reference<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn progressive(first_line: u16, screen: &[u16]) -> Picture<'_> {
+        Picture {
+            first_line,
+            screen,
+            row: None,
+        }
+    }
 
     fn blank() -> (Vec<u8>, Vec<u16>) {
         let mut bytes = vec![0; 4 + WIDTH * HEIGHT * 2];
@@ -112,7 +142,7 @@ mod tests {
         let mut out = vec![];
         let mut reference = Reference::new(bytes.as_slice());
         reference
-            .compare(1, RASTERS[0].0, &screen, &mut out)
+            .compare(1, &progressive(RASTERS[0].0, &screen), &mut out)
             .unwrap();
         reference.finish().unwrap();
         assert!(out.ends_with(b"1,0,,,,,\n"));
@@ -122,9 +152,30 @@ mod tests {
         *bytes.last_mut().unwrap() = 0x80;
         let mut reference = Reference::new(bytes.as_slice());
         reference
-            .compare(1, RASTERS[0].0, &screen, &mut out)
+            .compare(1, &progressive(RASTERS[0].0, &screen), &mut out)
             .unwrap();
         assert!(out.ends_with(b"1,2,5,3,27,1235,1234\n"));
+    }
+
+    #[test]
+    fn interlaced_pictures_compare_the_rows_of_their_own_field() {
+        let (mut bytes, screen) = blank();
+        bytes[3] = 0x80;
+        // The first pixel of the second row.
+        bytes[4 + 2 * WIDTH] = 1;
+        for (row, end) in [(0, "1,0,,,,,\n"), (1, "1,1,0,1,26,0001,0000\n")] {
+            let mut out = vec![];
+            let picture = Picture {
+                row: Some(row),
+                ..progressive(26, &screen)
+            };
+            let mut reference = Reference::new(bytes.as_slice());
+            reference.compare(1, &picture, &mut out).unwrap();
+            assert!(out.ends_with(end.as_bytes()));
+        }
+        let mut reference = Reference::new(bytes.as_slice());
+        let picture = progressive(26, &screen);
+        assert!(reference.compare(1, &picture, &mut vec![]).is_err());
     }
 
     #[test]
@@ -133,11 +184,15 @@ mod tests {
         screen[241 * STRIDE] = 1;
         let mut out = vec![];
         let mut reference = Reference::new(bytes.as_slice());
-        reference.compare(1, 21, &screen, &mut out).unwrap();
+        reference
+            .compare(1, &progressive(21, &screen), &mut out)
+            .unwrap();
         assert!(out.ends_with(b"1,0,,,,,\n"));
         screen[240 * STRIDE] = 1;
         let mut reference = Reference::new(bytes.as_slice());
-        reference.compare(1, 21, &screen, &mut out).unwrap();
+        reference
+            .compare(1, &progressive(21, &screen), &mut out)
+            .unwrap();
         assert!(out.ends_with(b"1,2,0,480,261,0000,0001\n"));
     }
 
@@ -146,18 +201,27 @@ mod tests {
         let (mut bytes, screen) = blank();
         let mut out = vec![];
         let mut reference = Reference::new(bytes.as_slice());
-        assert!(reference.compare(1, 22, &screen, &mut out).is_err());
         assert!(
             reference
-                .compare(2, RASTERS[0].0, &screen, &mut out)
+                .compare(1, &progressive(22, &screen), &mut out)
+                .is_err()
+        );
+        assert!(
+            reference
+                .compare(2, &progressive(RASTERS[0].0, &screen), &mut out)
                 .is_err()
         );
         bytes.pop();
         let mut short = Reference::new(bytes.as_slice());
-        assert!(short.compare(1, RASTERS[0].0, &screen, &mut out).is_err());
+        assert!(
+            short
+                .compare(1, &progressive(RASTERS[0].0, &screen), &mut out)
+                .is_err()
+        );
         bytes.extend([0, 0]);
         let mut long = Reference::new(bytes.as_slice());
-        long.compare(1, RASTERS[0].0, &screen, &mut out).unwrap();
+        long.compare(1, &progressive(RASTERS[0].0, &screen), &mut out)
+            .unwrap();
         assert!(long.finish().is_err());
     }
 }

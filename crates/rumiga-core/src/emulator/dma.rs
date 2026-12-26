@@ -441,7 +441,7 @@ impl CustomBus<'_> {
     // WinUAE 07491870 custom.cpp CLXDAT draws up to the beam before
     // sampling the latch. Earlier pixels also keep the previous masks.
     pub(crate) fn detect_collisions(&mut self, line: &mut BitplaneLine, h: u16) {
-        let first = self.chipset.video_standard().first_visible_line();
+        let first = self.chipset.raster().first_visible_line();
         if !self.memory.timed_sprite_dma() || self.chipset.vpos < first {
             return;
         }

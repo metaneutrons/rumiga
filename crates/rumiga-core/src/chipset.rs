@@ -42,8 +42,12 @@ crate::state::device_state! {
         pub hpos: u16,
         /// Color palette registers.
         pub color: [u16; PALETTE_SIZE],
-        /// Video standard that fixes the beam geometry.
+        /// Video standard of the machine: its crystal and Agnus revision.
         video_standard: VideoStandard,
+        /// Beam geometry in use. Alice can select it with BEAMCON0.
+        raster: VideoStandard,
+        /// Last BEAMCON0 value. PAL applies from the next vertical sync.
+        beamcon0: u16,
         /// AGA identification registers (Alice and Lisa).
         pub(crate) aga: bool,
         /// CPU tick of delivery and changed INTENA / INTREQ bits. Paula
@@ -55,6 +59,13 @@ crate::state::device_state! {
 const IPL_DELAY_TICKS: u64 = crate::cia::PAULA_DELAY as u64 * 2;
 
 impl ChipsetState {
+    // Only Alice has a BEAMCON0 register.
+    pub(crate) fn valid_raster(&self) -> bool {
+        self.aga
+            || (self.raster == self.video_standard
+                && self.beamcon0 == self.video_standard.beamcon0())
+    }
+
     pub(crate) fn valid_ipl(&self, now: u64, stock_020: bool) -> bool {
         let [latest, older] = self.ipl_writes;
         let valid = |(until, enable, request): (u64, u16, u16)| {
@@ -79,9 +90,8 @@ impl Default for CustomChipState {
 impl CustomChipState {
     /// Create a new chip state with all registers zeroed.
     ///
-    /// The video standard fixes where the beam wraps and what `VPOSR` and
-    /// `BEAMCON0` report, so it belongs to the chip state rather than to the
-    /// caller of each read.
+    /// The video standard fixes what `VPOSR` reports and where the beam wraps
+    /// until software selects another raster with `BEAMCON0`.
     #[must_use]
     pub const fn new(video_standard: VideoStandard) -> Self {
         Self {
@@ -97,15 +107,48 @@ impl CustomChipState {
             hpos: 0,
             color: [0; PALETTE_SIZE],
             video_standard,
+            raster: video_standard,
+            beamcon0: video_standard.beamcon0(),
             aga: false,
             ipl_writes: [(0, 0, 0); 2],
         }
     }
 
-    /// Video standard that fixes the beam geometry.
+    /// Video standard of the machine: its crystal and Agnus revision.
     #[must_use]
     pub const fn video_standard(&self) -> VideoStandard {
         self.video_standard
+    }
+
+    /// Beam geometry in use.
+    #[must_use]
+    pub const fn raster(&self) -> VideoStandard {
+        self.raster
+    }
+
+    // Keep the historical digest for short lines and the reset raster.
+    pub(crate) fn write_raster_digest(&self, digest: &mut crate::digest::StateDigest) {
+        let line = [self.long_line, self.lol, self.previous_long].map(u16::from);
+        if line != [0; 3] {
+            digest.write_u16(2);
+            digest.write_u16_slice(&line);
+        }
+        if self.raster != self.video_standard || self.beamcon0 != self.video_standard.beamcon0() {
+            digest.write_u16(3);
+            digest.write_u16(self.raster.digest_tag());
+            digest.write_u16(self.beamcon0);
+        }
+    }
+
+    // FS-UAE 3.2.35 custom.cpp, vsync_handler_post and init_hz. The line
+    // counter and LOL have already advanced into line zero.
+    pub(crate) fn latch_raster(&mut self) {
+        let previous = self.raster;
+        if self.aga {
+            self.raster = VideoStandard::from_beamcon0(self.beamcon0);
+        }
+        // The switch restarts line zero, always as a short line.
+        self.long_line &= self.raster == previous;
     }
 
     /// Value the chipset reports in `VPOSR`.
@@ -139,8 +182,8 @@ impl CustomChipState {
             self.sync_latch = None;
         } else if self.sync_latch.is_none() {
             self.sync_latch = Some((
-                self.beam_sample(custom::VPOSR, colour_clocks),
-                self.beam_sample(custom::VHPOSR, colour_clocks),
+                self.beam_sample(custom::VPOSR, colour_clocks, value & 4 != 0),
+                self.beam_sample(custom::VHPOSR, colour_clocks, value & 4 != 0),
             ));
         }
     }
@@ -148,17 +191,21 @@ impl CustomChipState {
     // FS-UAE custom.cpp, HPOS_SHIFT and VPOS_INC_DELAY. The CPU sees
     // horizontal position one colour clock ahead of the shifted beam.
     // The vertical counter advances when the shifted position reaches 1.
-    pub(crate) fn beam_sample(&self, offset: u16, colour_clocks: u64) -> u16 {
+    pub(crate) fn beam_sample(&self, offset: u16, colour_clocks: u64, lace: bool) -> u16 {
         if let Some((high, low)) = self.sync_latch {
             return if offset == custom::VPOSR { high } else { low };
         }
         let shifted = colour_clocks + 3;
-        let lines = u64::from(self.video_standard.field_last_line(self.long_field)) + 1;
-        let v = (u64::from(self.vpos) + self.locate(shifted - 1).0) % lines;
+        let lines = u64::from(self.raster.field_last_line(self.long_field)) + 1;
+        let advanced = self.locate(shifted - 1).0;
+        let v = (u64::from(self.vpos) + advanced) % lines;
         let v = u16::try_from(v).expect("field fits in u16");
         if offset == custom::VPOSR {
+            // LOF toggles with the vertical counter, LOL at HSYNC.
             let lol = self.lol != self.lol_after(self.locate(colour_clocks).0);
-            (self.vposr() & !1) ^ (u16::from(self.aga && lol) << 7) | ((v >> 8) & 1)
+            let lof = lace && advanced >= u64::from(self.lines_to_vsync());
+            (self.vposr() & !1) ^ (u16::from(self.aga && lol) << 7 | u16::from(lof) << 15)
+                | ((v >> 8) & 1)
         } else {
             (v << 8) | self.locate(shifted + 1).1
         }
@@ -191,7 +238,7 @@ impl CustomChipState {
         let lines = if self.vpos == 0 {
             0
         } else {
-            self.video_standard
+            self.raster
                 .field_last_line(self.long_field)
                 .saturating_sub(self.vpos)
                 + 1
@@ -272,13 +319,18 @@ impl CustomChipState {
 
     // FS-UAE 3.2.35 and WinUAE 07491870 custom.cpp, islinetoggle. An NTSC
     // Agnus adds one colour clock to every second line (LOL), across fields.
+    // LOLDIS keeps all lines short.
     const fn toggles_lines(&self) -> bool {
-        matches!(self.video_standard, VideoStandard::Ntsc)
+        matches!(self.raster, VideoStandard::Ntsc) && self.beamcon0 & custom::BEAMCON0_LOLDIS == 0
     }
 
     /// LOL in the line that starts `ahead` lines after the current one.
     const fn lol_after(&self, ahead: u64) -> bool {
-        self.lol ^ (self.toggles_lines() && ahead % 2 == 1)
+        if self.toggles_lines() {
+            self.lol ^ (ahead % 2 == 1)
+        } else {
+            self.lol && ahead == 0
+        }
     }
 
     /// Colour clocks in the line that starts `ahead` lines after the current one.
@@ -325,14 +377,14 @@ impl CustomChipState {
 
     /// Lines from the start of the current one to the next vertical sync.
     pub(crate) fn lines_to_vsync(&self) -> u16 {
-        self.video_standard
+        self.raster
             .field_last_line(self.long_field)
             .saturating_sub(self.vpos)
             + 1
     }
 
     pub(crate) fn last_field_line(&self) -> bool {
-        self.vpos >= self.video_standard.field_last_line(self.long_field)
+        self.vpos >= self.raster.field_last_line(self.long_field)
     }
 
     pub(crate) fn advance_scanline(&mut self) -> bool {
@@ -365,7 +417,7 @@ impl CustomChipState {
             custom::VHPOSR => self
                 .sync_latch
                 .map_or((self.vpos << 8) | (self.hpos & 0xff), |(_, low)| low),
-            custom::BEAMCON0 => self.video_standard.beamcon0(),
+            custom::BEAMCON0 => self.beamcon0,
             custom::INTENAR => self.intena,
             custom::INTREQR => self.intreq,
             o if (custom::COLOR00..=custom::COLOR31).contains(&o) => {
@@ -387,6 +439,7 @@ impl CustomChipState {
                     self.lol = self.toggles_lines() && value & 0x80 != 0;
                 }
             }
+            custom::BEAMCON0 if self.aga => self.beamcon0 = value,
             custom::DMACON => {
                 apply_set_clear(&mut self.dmacon, value);
                 self.dmacon &= custom::DMA_CONTROL_MASK;
@@ -502,6 +555,62 @@ mod tests {
         assert!(state.long_line);
     }
 
+    // FS-UAE 3.2.35 init_hz and WinUAE 07491870 islinetoggle.
+    #[test]
+    fn beamcon0_selects_the_raster_at_the_next_vertical_sync() {
+        let mut state = CustomChipState::new(VideoStandard::Ntsc);
+        state.aga = true;
+        while !state.advance_scanline() {}
+        assert_eq!(state.vpos, 0);
+        let vposr = state.vposr() & !0x80;
+        state.write_register(custom::BEAMCON0, custom::BEAMCON0_PAL);
+        assert_eq!(state.raster(), VideoStandard::Ntsc);
+        let mut lines = 1;
+        while !state.advance_scanline() {
+            lines += 1;
+        }
+        assert_eq!(lines, 262);
+        state.long_line = true;
+        state.latch_raster();
+        assert_eq!(state.raster(), VideoStandard::Pal);
+        assert_eq!(state.line_slots(0), 227, "the switch restarts the line");
+        assert_eq!(state.span(312), 312 * 227);
+        // The identification bits belong to the chip.
+        state.advance_scanline();
+        assert_eq!(state.vposr(), vposr);
+
+        state.write_register(custom::BEAMCON0, custom::BEAMCON0_LOLDIS);
+        state.latch_raster();
+        assert_eq!(state.raster(), VideoStandard::Ntsc);
+        assert_eq!(state.span(262), 262 * 227, "LOLDIS");
+    }
+
+    #[test]
+    fn an_ocs_agnus_has_no_beamcon0() {
+        let mut state = CustomChipState::new(VideoStandard::Pal);
+        state.write_register(custom::BEAMCON0, 0);
+        state.latch_raster();
+        assert_eq!(state.raster(), VideoStandard::Pal);
+        assert_eq!(state.read_register(custom::BEAMCON0), custom::BEAMCON0_PAL);
+    }
+
+    // FS-UAE 3.2.35 VPOSR. LOF toggles two slots before the end of the field,
+    // together with the vertical counter.
+    #[test]
+    fn a_read_at_the_end_of_an_interlaced_field_has_the_next_lof() {
+        let mut state = CustomChipState::new(VideoStandard::Pal);
+        state.vpos = 311;
+        for (clock, lace, value) in [
+            (224, true, 0x0001),
+            (225, true, 0x8000),
+            (227, true, 0x8000),
+            (225, false, 0x0000),
+        ] {
+            let vposr = state.beam_sample(custom::VPOSR, clock, lace);
+            assert_eq!(vposr, value, "{clock} {lace}");
+        }
+    }
+
     // FS-UAE 3.2.35 VHPOSR reads three slots ahead and wraps at maxhpos.
     #[test]
     fn beam_readback_reaches_227_on_a_long_line() {
@@ -516,7 +625,11 @@ mod tests {
             (true, 226, 0x6502),
         ] {
             (state.long_line, state.lol) = (long, long);
-            assert_eq!(state.beam_sample(custom::VHPOSR, h), expected, "{long} {h}");
+            assert_eq!(
+                state.beam_sample(custom::VHPOSR, h, false),
+                expected,
+                "{long} {h}"
+            );
         }
     }
 
@@ -536,9 +649,9 @@ mod tests {
     fn a_read_after_hsync_sees_the_toggled_lol() {
         let mut state = CustomChipState::new(VideoStandard::Ntsc);
         state.aga = true;
-        assert_eq!(state.beam_sample(custom::VPOSR, 226), 0x3300);
-        assert_eq!(state.beam_sample(custom::VPOSR, 227), 0x3380);
-        assert_eq!(state.beam_sample(custom::VPOSR, 227 + 228), 0x3300);
+        assert_eq!(state.beam_sample(custom::VPOSR, 226, false), 0x3300);
+        assert_eq!(state.beam_sample(custom::VPOSR, 227, false), 0x3380);
+        assert_eq!(state.beam_sample(custom::VPOSR, 227 + 228, false), 0x3300);
     }
 
     // FS-UAE 3.2.35 VPOSW and set_hpos. graphics.library clears LOL in

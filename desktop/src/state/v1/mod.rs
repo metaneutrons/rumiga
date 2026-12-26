@@ -170,6 +170,15 @@ struct ChipsetStateV1 {
     lol: bool,
     #[serde(default)]
     previous_long: bool,
+    #[serde(default, with = "VideoStandardV1")]
+    raster: VideoStandard,
+    #[serde(default = "pal_beamcon0")]
+    beamcon0: u16,
+}
+
+// Images without the register come from a machine with a fixed raster.
+fn pal_beamcon0() -> u16 {
+    VideoStandard::Pal.beamcon0()
 }
 
 #[derive(Serialize, Deserialize)]

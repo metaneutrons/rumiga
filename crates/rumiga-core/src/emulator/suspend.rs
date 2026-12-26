@@ -139,6 +139,7 @@ impl SuspendedMachine {
             trace_limit: self.state.trace_limit,
             trace_count: self.state.trace_count,
             frame_ready: self.state.frame_ready,
+            shown_field: None,
             total_cycles: self.state.total_cycles,
             cpu_lead: self.state.cpu_lead,
             cpu_clock: self.state.cpu_timing.clock,

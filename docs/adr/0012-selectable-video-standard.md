@@ -135,4 +135,8 @@ worth its cost.
 ## Supersession
 
 None. This closes the video standard entry that ADR-0011 left open. Agnus revision
-identification, interlace, and long/short frame alternation remain unmodelled.
+identification remains unmodelled.
+
+The standard fixes the crystal and the identification of the machine. The raster can
+differ from it, because software can select the other one through `BEAMCON0` on an
+A1200. Presenters use the raster of the finished field.
