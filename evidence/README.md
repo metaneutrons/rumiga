@@ -1518,6 +1518,32 @@ These comparisons end at the converter. Filters and resampling follow the
 coefficients in WinUAE and have only been checked with synthetic levels.
 Real hardware has not been measured.
 
+### A1200 hard disk boot
+
+`hdf.py` boots a private image on the A1200's IDE port in both emulators.
+Each gets a copy, the original stays unchanged. Use the ROM revision that
+the installed Workbench expects.
+
+```sh
+python3 -B scripts/winuae/hdf.py --hdf /path/to/disk.hdf --rom /path/to/kick.rom --check
+```
+
+WinUAE serves IDE requests from a host thread, so the instruction streams cannot
+be compared. `--check` requires the same screen in the last field and
+the same set of written sectors. Written contents may differ in timestamps.
+
+A drive reports its own geometry. The RDB on the disk describes logical
+cylinders and may exceed what the ATA registers can address. Rumiga uses
+RDB values of up to 16 heads and 255 sectors per track and otherwise
+reports 16 heads and 63 sectors. WinUAE derives the geometry from the image size.
+With 256 sectors per track in IDENTIFY, the `scsi.device` of Kickstart 40.068
+resets the drive in an endless loop. INITIALIZE DRIVE PARAMETERS takes
+a sector count of zero as 256.
+
+Commands that reach past the last sector end with IDNF and transfer nothing.
+WinUAE shortens a transfer that starts inside the disk. The
+[IDE tests](../crates/rumiga-core/src/ide.rs) cover these rules.
+
 ## Local A500 capture
 
 The optional desktop embeds `web/out`. With [the toolchain](../TOOLCHAIN.md)

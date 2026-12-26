@@ -230,7 +230,7 @@ def run_candidate(candidate, machine, disk, env, pixel_reference):
         subprocess.run(["cargo", "run", "--release", "--locked", "-p", "rumiga-desktop",
                         "--no-default-features", "--example", "uae_trace", "--",
                         *(["--pixels", pixel_reference] if pixel_reference else []),
-                        *(["--a1200"] if machine == A1200 else []), machine.rom,
+                        *(["--a1200"] if machine.model == A1200.model else []), machine.rom,
                         *([disk] if disk else [])],
                        cwd=ROOT, stdout=stream, check=True, env=env)
 

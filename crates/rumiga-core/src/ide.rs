@@ -312,6 +312,13 @@ impl AtaController {
         self.status &= !IDE_STATUS_ERR;
         self.error = 0x01;
 
+        let addresses_sectors =
+            matches!(cmd, 0x20 | 0x21 | 0x30 | 0x31 | 0x40 | 0x41 | 0xC4 | 0xC5);
+        if addresses_sectors && !self.sectors_exist(self.current_lba(), self.sector_count()) {
+            self.fail_sector_not_found();
+            return;
+        }
+
         match cmd {
             0xEC => {
                 // Identify Device
@@ -325,11 +332,7 @@ impl AtaController {
             0x20 | 0x21 | 0xC4 => {
                 // Read Sectors / Read Multiple
                 let lba = self.current_lba();
-                let count = if self.nsector == 0 {
-                    256
-                } else {
-                    self.nsector as u32
-                };
+                let count = self.sector_count();
 
                 self.data_buffer = vec![0; (count * 512) as usize];
                 if let Some(ref data) = self.disk_data {
@@ -350,11 +353,7 @@ impl AtaController {
             }
             0x30 | 0x31 | 0xC5 => {
                 // Write Sectors / Write Multiple
-                let count = if self.nsector == 0 {
-                    256
-                } else {
-                    self.nsector as u32
-                };
+                let count = self.sector_count();
 
                 self.data_buffer = vec![0; (count * 512) as usize];
                 self.status &= !IDE_STATUS_BSY;
@@ -365,7 +364,7 @@ impl AtaController {
             0x91 => {
                 // Initialize Drive Parameters
                 self.heads = (self.select & 0x0F) + 1;
-                self.sectors_per_track = u16::from(self.nsector);
+                self.sectors_per_track = self.sector_count() as u16;
                 self.status &= !IDE_STATUS_BSY;
                 self.status |= IDE_STATUS_DRDY;
                 self.data_direction = DataDirection::None;
@@ -499,13 +498,15 @@ impl AtaController {
 
             let lba = self.current_lba();
             let count = (self.data_buffer.len() / 512) as u32;
+            // The guest can change the address registers during the transfer.
+            if !self.sectors_exist(lba, count) {
+                self.fail_sector_not_found();
+                return;
+            }
 
             if let Some(ref mut data) = self.disk_data {
                 let start_offset = (lba as usize) * 512;
                 let end_offset = start_offset + (count as usize) * 512;
-                if end_offset > data.len() {
-                    data.resize(end_offset, 0);
-                }
                 data[start_offset..end_offset].copy_from_slice(&self.data_buffer);
                 self.hdf_dirty = true;
             }
@@ -516,6 +517,29 @@ impl AtaController {
         } else if self.data_index.is_multiple_of(512) {
             self.pending_irq = true;
         }
+    }
+
+    /// Sector count register, where zero stands for 256.
+    fn sector_count(&self) -> u32 {
+        if self.nsector == 0 {
+            256
+        } else {
+            u32::from(self.nsector)
+        }
+    }
+
+    fn sectors_exist(&self, lba: u32, count: u32) -> bool {
+        lba.checked_add(count)
+            .is_some_and(|end| end <= self.total_sectors())
+    }
+
+    /// End the command with ID not found (IDNF), without transferring data.
+    fn fail_sector_not_found(&mut self) {
+        self.status &= !(IDE_STATUS_BSY | IDE_STATUS_DRQ);
+        self.status |= IDE_STATUS_DRDY | IDE_STATUS_ERR;
+        self.error = 0x10;
+        self.data_direction = DataDirection::None;
+        self.pending_irq = true;
     }
 
     /// Calculate active LBA address from taskfile registers.
@@ -640,6 +664,10 @@ const ATA_SECTOR_SIZE: usize = 512;
 const IDE_FALLBACK_HEADS: u8 = 16;
 const IDE_FALLBACK_SECTORS_PER_TRACK: u16 = 63;
 const IDE_FALLBACK_MAX_CYLINDERS: u16 = 16_383;
+/// The drive/head register selects one of 16 heads.
+const ATA_MAX_HEADS: u32 = 16;
+/// The sector number register counts from one.
+const ATA_MAX_SECTORS_PER_TRACK: u32 = 255;
 const RDB_SCAN_BLOCKS: usize = 16;
 const RDB_MAX_CHECKSUM_BYTES: usize = 65_536;
 const RDB_CHECKSUM_LONGWORDS_OFFSET: usize = 4;
@@ -754,13 +782,16 @@ fn rdb_checksum_valid(block: &[u8]) -> bool {
     sum == 0
 }
 
+/// Whether an ATA drive could report this geometry. An RDB describes logical
+/// cylinders and may exceed the limits. The Kickstart 3.1 `scsi.device` (40.68)
+/// resets the drive forever if IDENTIFY returns 256 sectors per track.
 #[must_use]
 fn rdb_geometry_supported(geometry: &RdbGeometry) -> bool {
     geometry.checksum_valid
         && geometry.cylinders > 0
         && geometry.cylinders <= u32::from(IDE_FALLBACK_MAX_CYLINDERS)
-        && (1..=u32::from(u8::MAX)).contains(&geometry.heads)
-        && (1..=u32::from(u16::MAX)).contains(&geometry.sectors_per_track)
+        && (1..=ATA_MAX_HEADS).contains(&geometry.heads)
+        && (1..=ATA_MAX_SECTORS_PER_TRACK).contains(&geometry.sectors_per_track)
         && geometry.block_size_bytes == ATA_SECTOR_SIZE as u32
 }
 
@@ -849,15 +880,21 @@ mod tests {
     }
 
     #[test]
-    fn rdb_geometry_accepts_256_sectors_per_track_from_large_amiga_hdfs() {
-        let mut controller = AtaController::new();
-        controller.insert_disk(rdb_hdf(4, 4, 256));
+    fn rdb_geometry_beyond_the_ata_limits_falls_back_to_ide_geometry() {
+        for (cylinders, heads, sectors, source) in [
+            (4, 16, 255, HdfGeometrySource::Rdb),
+            (4, 4, 256, HdfGeometrySource::IdeFallback),
+            (4, 17, 63, HdfGeometrySource::IdeFallback),
+        ] {
+            let mut controller = AtaController::new();
+            controller.insert_disk(rdb_hdf(cylinders, heads, sectors));
+            assert_eq!(controller.geometry_source, source, "{heads}/{sectors}");
+            assert!(controller.rdb_geometry.checksum_valid);
 
-        assert_eq!(controller.geometry_source, HdfGeometrySource::Rdb);
-        assert_eq!(controller.cylinders, 4);
-        assert_eq!(controller.heads, 4);
-        assert_eq!(controller.sectors_per_track, 256);
-        assert!(controller.rdb_geometry.usable);
+            controller.write_command(0xEC);
+            assert!(identify_word(&controller, 3) <= 16);
+            assert!(identify_word(&controller, 6) <= 255);
+        }
     }
 
     #[test]
@@ -1006,6 +1043,71 @@ mod tests {
         // Word 1 is 0x0001, so offset 514 is 0x00, 515 is 0x01
         assert_eq!(written_disk[514], 0);
         assert_eq!(written_disk[515], 1);
+    }
+
+    #[test]
+    fn initialize_parameters_takes_zero_sectors_as_256() {
+        let mut controller = AtaController::new();
+        controller.insert_disk(rdb_hdf(8, 4, 256));
+
+        controller.select = 0xA0 | 3;
+        controller.nsector = 0;
+        controller.write_command(0x91);
+
+        assert_eq!(controller.heads, 4);
+        assert_eq!(controller.sectors_per_track, 256);
+        controller.lcyl = 1;
+        controller.select = 0xA0 | 2;
+        controller.sector = 5;
+        assert_eq!(controller.current_lba(), (4 + 2) * 256 + 4);
+        controller.write_command(0xEC);
+        assert_eq!(identify_word(&controller, 56), 256);
+    }
+
+    #[test]
+    fn commands_past_the_last_sector_fail_without_changing_the_disk() {
+        for command in [0x20, 0x21, 0x30, 0x31, 0x40, 0x41, 0xC4, 0xC5] {
+            for (sector, count) in [(10, 1), (9, 2)] {
+                let mut controller = AtaController::new();
+                controller.insert_disk(vec![0; 10 * 512]);
+                controller.select = 0xE0;
+                controller.sector = sector;
+                controller.nsector = count;
+                controller.write_command(command);
+
+                assert_eq!(
+                    controller.status & (IDE_STATUS_BSY | IDE_STATUS_DRQ | IDE_STATUS_ERR),
+                    IDE_STATUS_ERR,
+                    "{command:02X}"
+                );
+                assert_eq!(controller.error, 0x10);
+                assert!(controller.pending_irq);
+                assert_eq!(controller.data_direction, DataDirection::None);
+                for _ in 0..256 * usize::from(count) {
+                    controller.write_data_word(0xFFFF);
+                }
+                assert_eq!(controller.disk_data, Some(vec![0; 10 * 512]));
+                assert!(!controller.hdf_dirty);
+            }
+        }
+    }
+
+    #[test]
+    fn write_moved_past_the_end_during_the_transfer_fails() {
+        let mut controller = AtaController::new();
+        controller.insert_disk(vec![0; 10 * 512]);
+        controller.select = 0xE0;
+        controller.sector = 9;
+        controller.nsector = 1;
+        controller.write_command(0x30);
+        controller.sector = 10;
+        for _ in 0..256 {
+            controller.write_data_word(0xFFFF);
+        }
+
+        assert_eq!(controller.status & IDE_STATUS_ERR, IDE_STATUS_ERR);
+        assert_eq!(controller.disk_data, Some(vec![0; 10 * 512]));
+        assert!(!controller.hdf_dirty);
     }
 
     #[test]

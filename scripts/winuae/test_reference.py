@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import build_reference as build
 import collisions
+import hdf
 import run
 import record
 
@@ -43,6 +44,18 @@ class WinUAE(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "stale"):
                     build.verify_build()
                 path.write_bytes(old)
+
+    def test_hdf_reports_written_sectors_and_rejects_a_new_size(self):
+        before, after = self.root / "before.hdf", self.root / "after.hdf"
+        data = bytearray(hdf.CHUNK + 2 * hdf.SECTOR)
+        before.write_bytes(data)
+        data[hdf.SECTOR] = data[-1] = 1
+        after.write_bytes(data)
+        self.assertEqual(list(hdf.changed_sectors(before, after)),
+                         [1, len(data) // hdf.SECTOR - 1])
+        after.write_bytes(data + bytes(hdf.SECTOR))
+        with self.assertRaisesRegex(ValueError, "size"):
+            hdf.changed_sectors(before, after)
 
     def test_prefix_excludes_terminal_events_and_future_swaps(self):
         level = run.GAME_LEVELS["stardust"]

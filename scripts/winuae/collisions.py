@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 from build_reference import HERE, OUT, verify_build
-from run import A500, A1200, capture
+from run import A500, A1200, Extra, capture
 from record import ROOT, Replay, trace_env
 
 FIELDS = 100
@@ -62,7 +62,7 @@ def run(machine, writes):
         disk.write_bytes(bytes(901120))
         machine = replace(machine, rom=rom)
         # WinUAE skips superhires sprite samples unless it also draws them.
-        extra = ("gfx_resolution=superhires",) if name == "A1200" else ()
+        extra = Extra(("gfx_resolution=superhires",) if name == "A1200" else ())
         reference = reads(capture(temp, output, machine, disk, Replay(None, FIELDS, ""),
                                   False, extra))
         trace = temp / "rumiga.bin"
