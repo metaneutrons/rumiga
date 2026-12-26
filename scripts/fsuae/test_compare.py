@@ -73,6 +73,27 @@ class BootProfile(unittest.TestCase):
                             with patch("sys.argv", argv + [flag]), self.assertRaises(SystemExit):
                                 record.profile(argparse.ArgumentParser())
 
+    def test_slow_ram_is_a_separate_a500_recording(self):
+        with tempfile.TemporaryDirectory() as directory:
+            disk = Path(directory).resolve() / "boot.adf"
+            disk.write_bytes(bytes(record.ADF_SIZE))
+            environment = {game.disk_env: str(disk) for game in record.GAMES.values()}
+            with (patch.dict(os.environ, environment), patch.object(record, "ADF", disk),
+                  patch.object(record, "game_disk", return_value=disk)):
+                for flag, sha in compare.SLOW_RAM_SHA256.items():
+                    with patch("sys.argv", ["record.py", *flag.split()]):
+                        stock, plain = record.profile(argparse.ArgumentParser())
+                    with patch("sys.argv", ["record.py", *flag.split(), "--slow-ram"]):
+                        args, output = record.profile(argparse.ArgumentParser())
+                    self.assertEqual(args.machine, replace(record.A500, slow_kib=512))
+                    self.assertEqual(output, record.OUT / "slow-ram" / plain.relative_to(record.OUT))
+                    self.assertEqual(compare.reference_profile(args), (f"{flag} --slow-ram", sha))
+                    self.assertEqual(len(bytes.fromhex(sha)), 32)
+                    self.assertNotEqual(sha, compare.reference_profile(stock)[1])
+                with (patch("sys.argv", ["record.py", "--game", "stardust", "--slow-ram"]),
+                      redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                    record.profile(argparse.ArgumentParser())
+
     def test_level_run_needs_the_game_disk_and_uses_a_separate_trace(self):
         for flags in ([], ["--game", "turrican2", "--interactive"]):
             with (patch("sys.argv", ["record.py", "--level", *flags]),
@@ -270,6 +291,18 @@ class Pixels(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build.apply_rom_open_bus(memory, expansion)
 
+    def test_expansion_clock_patch_only_affects_the_a500(self):
+        clock = ("\t\tif (p->bogomem_size || p->chipmem_size > 0x80000 || p->fastmem_size)\n"
+                 "\t\t\tp->cs_rtc = 1;\n")
+        rest = "\t\tp->cs_ciatodbug = true;\n\t\tbreak;\n\tcase CP_A500P:\n\t\tp->cs_rtc = 1;\n"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cfgfile.cpp"
+            path.write_text(clock + rest)
+            build.disable_expansion_clock(path)
+            self.assertEqual(path.read_text(), rest)
+            with self.assertRaises(ValueError):
+                build.disable_expansion_clock(path)
+
     def test_fetch_control_only_changes_the_cycle_exact_fetch_guard(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "custom.cpp"
@@ -400,6 +433,18 @@ class Comparison(unittest.TestCase):
         self.assertEqual(self.compare(check_fields=True), {})
         self.assertIn("Matching field lengths: 1/1. Final Rumiga drift: +0", self.output.getvalue())
         self.assertRegex(self.output.getvalue(), r"relative clocks\s+-\s+1/1")
+
+    def test_copper_mask_ignores_only_bits_that_agnus_cannot_address(self):
+        trace(self.left, (1, "COP2LC", 0xC00276))
+        trace(self.right, (1, "COP2LC", 0x276))
+        with redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                compare.compare(self.left, self.right, fields=1, check_fields=True)
+            compare.compare(self.left, self.right, fields=1, check_fields=True, copper_mask=0x7FFFF)
+            trace(self.right, (1, "COP2LC", 0x278))
+            with self.assertRaises(SystemExit):
+                compare.compare(self.left, self.right, fields=1, check_fields=True,
+                                copper_mask=0x7FFFF)
 
     def test_no_reset_exceptions(self):
         for field, a, b in (("opcode", 0x4e71, compare.MISSING), ("SR", 0x2700, 0x2704)):

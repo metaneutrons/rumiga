@@ -35,7 +35,8 @@ and the native dependencies for building FS-UAE. Tested on Apple Silicon with
 Xcode and Homebrew (including SDL2, gettext, GLib, libmpeg2 and pkg-config).
 Download the [FS-UAE 3.2.35 source release](https://github.com/FrodeSolheim/fs-uae/releases/download/v3.2.35/fs-uae-3.2.35.tar.xz).
 The build verifies its SHA-256, adds the [empty-address](#empty-addresses) and
-[Paula rules](#paula-sound) of WinUAE, instruments both CPU loops, the field boundary and video output,
+[Paula rules](#paula-sound) of WinUAE, removes the [clock of the memory expansion](#512-kib-memory-expansion),
+instruments both CPU loops, the field boundary and video output,
 and builds locally with JIT disabled. Run the build once, using the path to your archive.
 
 ```sh
@@ -159,6 +160,42 @@ The comparator also checks the input digest before starting Rumiga.
 
 The comparisons cover these input sequences at normal drive speed.
 They do not measure write timing, accelerated drives or pixel equality.
+
+### 512 KiB memory expansion
+
+`--slow-ram` adds 512 KiB at `$C00000` to any A500 profile. The recordings
+live under `target/uae/slow-ram/` and have their own pinned digests.
+
+```sh
+python3 -B scripts/fsuae/record.py --slow-ram --interactive
+python3 -B scripts/fsuae/compare.py --slow-ram --interactive --check
+```
+
+| Profile | Dispatches | Fields |
+| --- | ---: | ---: |
+| empty drive | 13,527,911 | 1,200 |
+| `--workbench` | 4,980,097 | 1,200 |
+| `--interactive` | 12,573,213 | 4,000 |
+| `--game turrican2` | 7,990,737 | 1,200 |
+| `--game turrican2 --interactive` | 31,210,157 | 2,500 |
+| `--game turrican2 --level` | 53,893,964 | 4,250 |
+
+With `--level --pixels --fetch-control` all 4,250 fields of Turrican II are
+identical. With `--level --pixels`, 492 pixels in two fields differ, starting
+in field 502.
+
+- At dispatch 11,969,147 of `--interactive`, FS-UAE had DSKBLK in INTREQ and
+  Rumiga raised it one instruction later. A `MOVE.W` ended on the edge of the
+  last disk slot. FS-UAE `dmal_func` drains the FIFO on that edge. Rumiga did so
+  only on the A1200. The [device test](../crates/rumiga-core/src/emulator/scanline/a1200/operands/devices.rs)
+  now covers both machines.
+- Software writes Copper list addresses such as `$C00276`. FS-UAE keeps all
+  bits and masks each fetch, Rumiga stores what Agnus can address. The
+  comparator applies the chip RAM mask to the three Copper pointers here.
+- The A501 also contains a battery-backed clock, which Rumiga does not emulate.
+  FS-UAE enables one on an A500 with extra memory even with `rtc = none`
+  (`cfgfile.cpp`, `CP_A500`) and returns the time of the host. The build script
+  removes that override, so `SetClock` finds no clock in either emulator.
 
 ### Empty addresses
 

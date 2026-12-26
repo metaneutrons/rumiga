@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Record a clean, offline PAL boot with the instrumented FS-UAE."""
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import os
 from pathlib import Path
@@ -71,6 +71,7 @@ class Machine:
     chip_kib: int
     rom: Path
     rom_size: int
+    slow_kib: int = 0
 
 
 A500 = Machine("A500/512K", 68000, "ocs", 512, ROM, 262144)
@@ -167,7 +168,19 @@ def profile(parser):
                         help="compare RGB565 output for every field of a --level replay")
     parser.add_argument("--fetch-control", action="store_true",
                         help="use the separate FS-UAE pixel control with per-cycle bitplane updates")
+    parser.add_argument("--slow-ram", action="store_true",
+                        help="add the A500's 512 KiB expansion at $C00000")
     args = parser.parse_args()
+    output = select_profile(parser, args)
+    if args.slow_ram:
+        if args.machine.model != A500.model:
+            parser.error("--slow-ram requires the A500")
+        args.machine = replace(args.machine, slow_kib=512)
+        output = OUT / "slow-ram" / output.relative_to(OUT)
+    return args, output
+
+
+def select_profile(parser, args):
     if args.fetch_control and not args.pixels:
         parser.error("--fetch-control requires --pixels")
     if args.pixels and not args.level:
@@ -191,19 +204,19 @@ def profile(parser):
         destination = OUT / "game-boots" / args.game
         if args.extended:
             args.replay = STARDUST_EXTENDED
-            return args, destination / "extended"
+            return destination / "extended"
         if args.level:
             args.replay = GAME_LEVELS[args.game]
             level = destination / "level"
             if args.fetch_control:
-                return args, level / "pixels-fetch-control"
-            return args, level / "pixels" if args.pixels else level
+                return level / "pixels-fetch-control"
+            return level / "pixels" if args.pixels else level
         if args.interactive:
             if args.game != "turrican2":
                 parser.error("No input recording for this game")
             args.replay = TURRICAN_REPLAY
-            return args, destination / "mouse"
-        return args, destination
+            return destination / "mouse"
+        return destination
     args.workbench = args.workbench or args.interactive
     if args.workbench and (not ADF.is_file() or ADF.stat().st_size != ADF_SIZE):
         parser.error(f"Expected a private {ADF_SIZE}-byte Workbench 1.3 ADF at {ADF}")
@@ -211,8 +224,8 @@ def profile(parser):
         args.disk = ADF
     if args.interactive:
         args.replay = WORKBENCH_REPLAY
-        return args, OUT / "workbench13-mouse"
-    return args, OUT / "workbench13" if args.workbench else OUT
+        return OUT / "workbench13-mouse"
+    return OUT / "workbench13" if args.workbench else OUT
 
 
 def write_config(run, drive, machine):
@@ -220,7 +233,7 @@ def write_config(run, drive, machine):
     config.write_text(f"""[fs-uae]
 amiga_model = {machine.model}
 chip_memory = {machine.chip_kib}
-slow_memory = 0
+slow_memory = {machine.slow_kib}
 fast_memory = 0
 kickstart_file = {machine.rom}
 ntsc_mode = 0
@@ -260,7 +273,7 @@ def check_settings(run, output, drive, machine):
     if (mounted is None or bool(mounted) != bool(drive)
             or (run / mounted).resolve() != (run / drive).resolve()):
         raise ValueError(f"Unexpected DF0 image {mounted!r}")
-    for option in (f"chipmem_size={machine.chip_kib // 512}", "bogomem_size=0", "fastmem_size=0",
+    for option in (f"chipmem_size={machine.chip_kib // 512}", f"bogomem_size={machine.slow_kib // 256}", "fastmem_size=0",
                    "ntsc=false", f"chipset={machine.chipset}", f"cpu_model={machine.cpu}",
                    "cpu_24bit_addressing=true", "cpu_speed=real",
                    "cpu_cycle_exact=true", "blitter_cycle_exact=true",

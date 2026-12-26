@@ -115,11 +115,14 @@ fn main() -> io::Result<()> {
     } else {
         None
     };
-    let config = if args.next_if(|arg| arg == "--a1200").is_some() {
+    let mut config = if args.next_if(|arg| arg == "--a1200").is_some() {
         MemoryConfig::a1200()
     } else {
         MemoryConfig::a500()
     };
+    if args.next_if(|arg| arg == "--slow-ram").is_some() {
+        config.slow_ram_size = 512 * 1024;
+    }
     let rom = args.next().expect("expected Kickstart path");
     let mut machine = Emulator::new(config);
     machine.load_rom(&std::fs::read(rom)?);

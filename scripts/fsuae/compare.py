@@ -11,6 +11,19 @@ from record import (A1200, GAMES, PIXEL_HEIGHT, PIXEL_WIDTH, ROOT, ROW,
 
 REFERENCE_SHA256 = "fc1402bb3a91372f3c408f1b469892e4965672dd4d2e9df0b5c4bc939ff5d125"
 WORKBENCH_SHA256 = "b528233bd289b2e34b599f7ed91de8f45b2f71390eb93da89a154dcb34aae103"
+# Recordings with 512 KiB of slow RAM, by the profile without --slow-ram.
+SLOW_RAM_SHA256 = {
+    "": "1f6fa31ec6862b04f4034b8b0a4db9c9cb4d30c1894382091fea1a4a3eb35aed",
+    " --workbench": "2daf80e934ede1d9f5e52e9523e6707f96cddb91d9ae35f482181a3f37d38f57",
+    " --interactive": "6f48db06ad4259856c06aa8c6bb9acbee1475c2a624cf113bf8c7dcfb0d5e5e6",
+    " --game turrican2": "e03994858520490179fc83524ad31599b9879bb809bfb08e8c5c56a55c292c23",
+    " --game turrican2 --interactive": "2c6334598d89e58e2bc9c0ed12a2b3b5ffdf5a582ab04687c82d9c113211bf4c",
+    " --game turrican2 --level": "6fa5c3d8032497a2ec4acbfe447926dbdaa51889b546f24d2315e38266ea7dad",
+    " --game turrican2 --level --pixels":
+        "a5cbd2fcec2c8d0d6f19b171c69b62b1aefeaefe9a54f0f84d3009fe04b2d9cc",
+    " --game turrican2 --level --pixels --fetch-control":
+        "7130e294fcb5b7a4ed06f8e61f71a22e2ff71f07db1f86002df41d61a6abf47d",
+}
 MISSING = 0xffffffff
 # FS-UAE caches BBUSY and BZERO on DMACONR reads. All other bits must agree.
 CACHED_BLITTER = 0x6000
@@ -19,13 +32,21 @@ FIELDS = ("frame", "dispatches", "PC", "opcode", "SR", "clocks", "VPOS",
           *(f"D{i}" for i in range(8)), *(f"A{i}" for i in range(8)))
 
 
-def dispatches(path, frames, expected_fields):
+def mask_copper(row, mask):
+    # FS-UAE keeps all bits written to the list pointers and masks each fetch.
+    # Rumiga stores what Agnus can address.
+    return (*row[:10], *(pointer & mask for pointer in row[10:13]), *row[13:])
+
+
+def dispatches(path, frames, expected_fields, copper_mask=None):
     if path.stat().st_size % ROW.size:
         raise ValueError(f"{path}: incorrect trace size")
     count = 0
     with path.open("rb") as stream:
         while block := stream.read(ROW.size * 4096):
             for row in ROW.iter_unpack(block):
+                if copper_mask is not None:
+                    row = mask_copper(row, copper_mask)
                 if row[1] != count:
                     raise ValueError(f"{path}: nonconsecutive trace, wrong dispatch count at {count}")
                 if row[0]:
@@ -118,9 +139,9 @@ def checkpoint_field(path, sequence, fields):
 
 
 def compare(reference, candidate, *, fields, check_fields=False, checkpoint=None,
-            reference_label="FS-UAE"):
+            reference_label="FS-UAE", copper_mask=None):
     frames_a, frames_b = [], []
-    left, right = dispatches(reference, frames_a, fields), dispatches(candidate, frames_b, fields)
+    left, right = dispatches(reference, frames_a, fields, copper_mask), dispatches(candidate, frames_b, fields)
     first = {}
     matched = 0
     unknown = 0
@@ -157,6 +178,13 @@ def compare(reference, candidate, *, fields, check_fields=False, checkpoint=None
 
 
 def reference_profile(args):
+    flag, expected = stock_profile(args)
+    if args.machine.slow_kib:
+        return f"{flag} --slow-ram", SLOW_RAM_SHA256[flag]
+    return flag, expected
+
+
+def stock_profile(args):
     if args.replay:
         game = f" --game {args.game}" if args.game else ""
         flag = f"{game} {args.replay.flag}"
@@ -230,7 +258,8 @@ def run_candidate(candidate, machine, disk, env, pixel_reference):
         subprocess.run(["cargo", "run", "--release", "--locked", "-p", "rumiga-desktop",
                         "--no-default-features", "--example", "uae_trace", "--",
                         *(["--pixels", pixel_reference] if pixel_reference else []),
-                        *(["--a1200"] if machine == A1200 else []), machine.rom,
+                        *(["--a1200"] if machine.model == A1200.model else []),
+                        *(["--slow-ram"] if machine.slow_kib else []), machine.rom,
                         *([disk] if disk else [])],
                        cwd=ROOT, stdout=stream, check=True, env=env)
 
@@ -256,8 +285,8 @@ def main():
     if args.replay and args.replay.checkpoint:
         checkpoint = args.replay.checkpoint
     compare(reference, candidate, check_fields=args.check,
-            fields=field_count(args.replay),
-            checkpoint=checkpoint)
+            fields=field_count(args.replay), checkpoint=checkpoint,
+            copper_mask=args.machine.chip_kib * 1024 - 1 if args.machine.slow_kib else None)
 
 
 if __name__ == "__main__":
