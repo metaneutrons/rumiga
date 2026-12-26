@@ -84,6 +84,15 @@ impl FloppyController {
             && self.dma_state != DskDmaState::Write
     }
 
+    // A small variation of the gap length once per revolution.
+    fn gap_variation(&self, vpos: u16) -> u32 {
+        let random = noise(self.vsync_count.wrapping_add(u32::from(vpos)));
+        // FS-UAE inputdevice_vsync consumes the first draw
+        // for inputdelay before line zero reaches DISK_hsync.
+        let draw = usize::from(vpos == 0 && self.vsync_count != 0);
+        1 + (random[draw] >> 4) % 3
+    }
+
     // Clock the drive at register strobes and HSYNC. Spindle rotation
     // continues while deselected, independently of DMAEN and DSKEN.
     pub(crate) fn rotate(
@@ -128,12 +137,7 @@ impl FloppyController {
                     pos = 0;
                     index = true;
                 } else if pos as usize == gap_splice {
-                    // A small variation of the gap length once per revolution.
-                    let random = noise(self.vsync_count.wrapping_add(u32::from(vpos)));
-                    // FS-UAE inputdevice_vsync consumes the first draw
-                    // for inputdelay before line zero reaches DISK_hsync.
-                    let draw = usize::from(vpos == 0 && self.vsync_count != 0);
-                    pos += 1 + (random[draw] >> 4) % 3;
+                    pos += self.gap_variation(vpos);
                 }
             }
             self.drives[drive].mfm_pos = pos;
