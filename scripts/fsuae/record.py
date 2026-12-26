@@ -193,30 +193,7 @@ def select_profile(parser, args):
     if args.level and not args.game:
         parser.error("--level requires --game")
     if args.game:
-        if args.workbench:
-            parser.error("--game cannot be used with Workbench")
-        game = GAMES[args.game]
-        args.machine = game.machine
-        try:
-            args.disk = game_disk(args.game)
-        except ValueError as error:
-            parser.error(str(error))
-        destination = OUT / "game-boots" / args.game
-        if args.extended:
-            args.replay = STARDUST_EXTENDED
-            return destination / "extended"
-        if args.level:
-            args.replay = GAME_LEVELS[args.game]
-            level = destination / "level"
-            if args.fetch_control:
-                return level / "pixels-fetch-control"
-            return level / "pixels" if args.pixels else level
-        if args.interactive:
-            if args.game != "turrican2":
-                parser.error("No input recording for this game")
-            args.replay = TURRICAN_REPLAY
-            return destination / "mouse"
-        return destination
+        return select_game(parser, args)
     args.workbench = args.workbench or args.interactive
     if args.workbench and (not ADF.is_file() or ADF.stat().st_size != ADF_SIZE):
         parser.error(f"Expected a private {ADF_SIZE}-byte Workbench 1.3 ADF at {ADF}")
@@ -226,6 +203,33 @@ def select_profile(parser, args):
         args.replay = WORKBENCH_REPLAY
         return OUT / "workbench13-mouse"
     return OUT / "workbench13" if args.workbench else OUT
+
+
+def select_game(parser, args):
+    if args.workbench:
+        parser.error("--game cannot be used with Workbench")
+    game = GAMES[args.game]
+    args.machine = game.machine
+    try:
+        args.disk = game_disk(args.game)
+    except ValueError as error:
+        parser.error(str(error))
+    destination = OUT / "game-boots" / args.game
+    if args.extended:
+        args.replay = STARDUST_EXTENDED
+        return destination / "extended"
+    if args.level:
+        args.replay = GAME_LEVELS[args.game]
+        level = destination / "level"
+        if args.fetch_control:
+            return level / "pixels-fetch-control"
+        return level / "pixels" if args.pixels else level
+    if args.interactive:
+        if args.game != "turrican2":
+            parser.error("No input recording for this game")
+        args.replay = TURRICAN_REPLAY
+        return destination / "mouse"
+    return destination
 
 
 def write_config(run, drive, machine):

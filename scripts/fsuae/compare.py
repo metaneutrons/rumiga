@@ -257,9 +257,9 @@ def run_candidate(candidate, machine, disk, env, pixel_reference):
     with candidate.open("wb") as stream:
         subprocess.run(["cargo", "run", "--release", "--locked", "-p", "rumiga-desktop",
                         "--no-default-features", "--example", "uae_trace", "--",
+                        *(["--slow-ram"] if machine.slow_kib else []),
                         *(["--pixels", pixel_reference] if pixel_reference else []),
-                        *(["--a1200"] if machine.model == A1200.model else []),
-                        *(["--slow-ram"] if machine.slow_kib else []), machine.rom,
+                        *(["--a1200"] if machine.model == A1200.model else []), machine.rom,
                         *([disk] if disk else [])],
                        cwd=ROOT, stdout=stream, check=True, env=env)
 
