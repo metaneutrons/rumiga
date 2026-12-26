@@ -112,12 +112,9 @@ impl FloppyController {
         let mut index = false;
         for drive in 0..4 {
             let d = &mut self.drives[drive];
-            let Some(data) = d.data.as_deref() else {
+            let Some(data) = d.data.as_deref().filter(|_| d.motor) else {
                 continue;
             };
-            if !d.motor {
-                continue;
-            }
             let bits = (d.bit_ticks + ticks) / cell;
             d.bit_ticks = (d.bit_ticks + ticks) % cell;
             if self.selected & (1 << drive) != 0 {
