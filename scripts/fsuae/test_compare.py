@@ -94,7 +94,7 @@ class BootProfile(unittest.TestCase):
                       redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
                     record.profile(argparse.ArgumentParser())
 
-    def test_ntsc_is_a_separate_a500_recording(self):
+    def test_ntsc_is_a_separate_recording(self):
         with tempfile.TemporaryDirectory() as directory:
             disk = Path(directory).resolve() / "boot.adf"
             disk.write_bytes(bytes(record.ADF_SIZE))
@@ -104,15 +104,15 @@ class BootProfile(unittest.TestCase):
                 for flag, sha in compare.NTSC_SHA256.items():
                     with patch("sys.argv", ["record.py", *flag.split(), "--ntsc"]):
                         args, output = record.profile(argparse.ArgumentParser())
-                    self.assertEqual(args.machine, replace(record.A500, ntsc=True))
+                    machine = record.A1200 if "stardust" in flag else record.A500
+                    self.assertEqual(args.machine, replace(machine, ntsc=True))
                     self.assertEqual(output.relative_to(record.OUT).parts[0], "ntsc")
                     self.assertEqual(compare.reference_profile(args), (f"{flag} --ntsc", sha))
                     self.assertEqual(len(bytes.fromhex(sha)), 32)
                 self.assertEqual(len(set(compare.NTSC_SHA256.values())), len(compare.NTSC_SHA256))
-                for flags in (["--game", "stardust"], ["--slow-ram"]):
-                    with (patch("sys.argv", ["record.py", "--ntsc", *flags]),
-                          redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
-                        record.profile(argparse.ArgumentParser())
+                with (patch("sys.argv", ["record.py", "--ntsc", "--slow-ram"]),
+                      redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                    record.profile(argparse.ArgumentParser())
 
     def test_level_run_needs_the_game_disk_and_uses_a_separate_trace(self):
         for flags in ([], ["--game", "turrican2", "--interactive"]):

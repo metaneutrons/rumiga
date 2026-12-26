@@ -181,12 +181,9 @@ impl MachineState {
         if self.framebuffer.len() != emulator::FRAMEBUFFER_SIZE
             || !self.playfield.valid_right_edge()
             || !self.playfield.collisions.valid()
+            || !self.chipset.valid_raster()
             || self.chipset.hpos > crate::chipset::HPOS_MAX + u16::from(self.chipset.long_line)
-            || self.chipset.vpos
-                > self
-                    .chipset
-                    .video_standard
-                    .field_last_line(self.chipset.long_field)
+            || self.chipset.vpos > self.chipset.raster.field_last_line(self.chipset.long_field)
             || self.early_video_scanlines.len() > emulator::EARLY_VIDEO_SCANLINE_DUMP
         {
             return Err(StateError("video"));

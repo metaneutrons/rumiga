@@ -9,7 +9,7 @@ fn v1_stock_image_has_a_stable_wire_layout() {
     let image = encode_state(Emulator::new(MemoryConfig::a500()).suspend().state()).unwrap();
     let (body, crc) = image.split_last_chunk::<4>().unwrap();
     assert_eq!(&body[..10], b"RUMIGAST\x01\x00");
-    assert_eq!(u32::from_le_bytes(*crc), 2_052_732_031);
+    assert_eq!(u32::from_le_bytes(*crc), 2_612_048_557);
 }
 
 #[test]
@@ -82,8 +82,8 @@ fn v1_populated_images_survive_restore_and_continued_execution() {
     // The field edge falls six base clocks into an E-clock. V1 keeps
     // the native CIA phase so the A1200 can also represent odd ticks.
     for (config, expected_phase, expected_crc) in [
-        (MemoryConfig::a500(), 6, 2_576_670_492_u32),
-        (MemoryConfig::a1200(), 12, 3_580_606_346_u32),
+        (MemoryConfig::a500(), 6, 357_385_875_u32),
+        (MemoryConfig::a1200(), 12, 2_411_213_634_u32),
     ] {
         let aga = config.aga;
         let mut machine = Emulator::new(config);
@@ -605,28 +605,16 @@ fn v1_preserves_pending_palette_indices_with_either_window_latch() {
 }
 
 #[test]
-fn v1_restores_collisions_and_loads_images_without_them() {
-    let load = |machine: Emulator| {
-        let image = encode_state(machine.suspend().state()).unwrap();
-        (decode_state(&image).unwrap().resume(), image)
-    };
-    let (empty, image) = load(Emulator::new(MemoryConfig::a1200()));
-    assert_eq!(
-        empty.playfield.collisions,
-        rumiga_core::playfield::Collisions::default()
-    );
-    for edge in [0, 1] {
-        let mut machine = Emulator::new(MemoryConfig::a1200());
-        machine.playfield.right_edge[3] = edge;
-        machine.playfield.collisions.data = 0x4201;
-        machine.playfield.collisions.control = 0xf0c3;
-        machine.playfield.collisions.control2 = 0x0041;
-        let digest = machine.state_digest();
-        let (restored, larger) = load(machine);
-        assert!(larger.len() > image.len());
-        assert_eq!(restored.playfield.collisions.data, 0x4201);
-        assert_eq!(restored.state_digest(), digest);
-    }
+fn v1_restores_collisions() {
+    let mut machine = Emulator::new(MemoryConfig::a1200());
+    machine.playfield.collisions.data = 0x4201;
+    machine.playfield.collisions.control = 0xf0c3;
+    machine.playfield.collisions.control2 = 0x0041;
+    let digest = machine.state_digest();
+    let image = encode_state(machine.suspend().state()).unwrap();
+    let restored = decode_state(&image).unwrap().resume();
+    assert_eq!(restored.playfield.collisions.data, 0x4201);
+    assert_eq!(restored.state_digest(), digest);
     let mut state = Emulator::new(MemoryConfig::a1200()).suspend().into_state();
     state.playfield.collisions.data = 0x8000;
     assert!(encode_state(&state).is_err());

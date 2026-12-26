@@ -180,8 +180,8 @@ def profile(parser):
         args.machine = replace(args.machine, slow_kib=512)
         output = OUT / "slow-ram" / output.relative_to(OUT)
     if args.ntsc:
-        if args.machine.model != A500.model or args.slow_ram:
-            parser.error("--ntsc requires the A500 without --slow-ram")
+        if args.slow_ram:
+            parser.error("--ntsc cannot be used with --slow-ram")
         args.machine = replace(args.machine, ntsc=True)
         output = OUT / "ntsc" / output.relative_to(OUT)
     return args, output
@@ -313,7 +313,8 @@ def check_pixels(trace, fields, label="FS-UAE"):
     with trace.open("rb") as stream:
         for index in range(fields):
             stream.seek(index * PIXEL_FIELD_BYTES)
-            if int.from_bytes(stream.read(4), "little") != index + 1:
+            # Bit 31 marks an interlaced picture.
+            if int.from_bytes(stream.read(4), "little") & 0x7fffffff != index + 1:
                 raise ValueError(f"Nonconsecutive {label} pixel field {index + 1}")
 
 

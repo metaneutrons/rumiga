@@ -113,6 +113,14 @@ const fn translate_amiga_keycode(keycode: u8) -> u8 {
     !keycode.rotate_left(1)
 }
 
+#[derive(Clone, Copy)]
+struct ShownField {
+    raster: VideoStandard,
+    long: bool,
+    /// The field before had the other length.
+    interlaced: bool,
+}
+
 /// Main emulator state combining CPU and all chipset subsystems.
 pub struct Emulator {
     /// m68k CPU core.
@@ -166,6 +174,8 @@ pub struct Emulator {
     trace_count: u64,
     /// Whether a complete frame has been rendered.
     pub frame_ready: bool,
+    /// Field that the framebuffer shows. Unknown after a restore.
+    shown_field: Option<ShownField>,
     /// Elapsed raster time in base clocks (two per colour clock), including idle time.
     pub total_cycles: u64,
     // Instructions retire atomically and can cross a scanline boundary.
@@ -271,6 +281,7 @@ impl Emulator {
             trace_limit: None,
             trace_count: 0,
             frame_ready: false,
+            shown_field: None,
             total_cycles: 0,
             cpu_lead: 0,
             cpu_clock: CpuClock::default(),
@@ -567,7 +578,8 @@ impl Emulator {
             }
         };
         let last = self
-            .video_standard()
+            .chipset
+            .raster()
             .field_last_line(self.chipset.long_field);
         for _ in 0..start.min(last) {
             self.run_scanline_observed(&mut observe);
@@ -799,7 +811,7 @@ impl Emulator {
         regs[(custom::DMACONR / 2) as usize] = self.blitter.status(self.chipset.dmacon);
         regs[(custom::INTENAR / 2) as usize] = self.chipset.intena & 0x7FFF;
         regs[(custom::INTREQR / 2) as usize] = self.chipset.intreq & 0x7FFF;
-        regs[(custom::BEAMCON0 / 2) as usize] = self.chipset.video_standard().beamcon0();
+        regs[(custom::BEAMCON0 / 2) as usize] = self.chipset.read_register(custom::BEAMCON0);
         // SERDATR ($018): TBE (bit 13) + TSRE (bit 12) = transmit buffer empty
         regs[(0x018 / 2) as usize] = 0x3000;
         let potgo = regs[usize::from(custom::POTGO / 2)];
@@ -934,6 +946,7 @@ impl CustomBus<'_> {
     #[allow(clippy::cast_possible_truncation, clippy::too_many_lines)]
     pub(crate) fn dispatch_register_write(&mut self, offset: u16, value: u16) {
         match offset {
+            custom::BEAMCON0 => self.chipset.write_register(offset, value),
             custom::VPOSW => {
                 self.chipset.write_register(offset, value);
                 self.memory.custom_regs[(custom::VPOSR / 2) as usize] = self.chipset.vposr();
@@ -1201,26 +1214,50 @@ impl Emulator {
     /// Duration of the current field at the selected colour clock and LOF setting.
     #[must_use]
     pub const fn frame_period(&self) -> Duration {
-        Duration::from_nanos(
-            self.video_standard()
-                .field_period_nanos(self.chipset.long_field),
-        )
+        Duration::from_nanos(self.chipset.raster().field_period_nanos_at(
+            self.video_standard().colour_clock_hz(),
+            self.chipset.long_field,
+        ))
     }
 
-    /// Video standard the chipset runs at.
+    /// Row that the last field fills in each pair of interlaced picture rows.
+    ///
+    /// Zero for a long field and one for a short field. `None` without
+    /// interlace, where a line covers both rows. The other rows come from the
+    /// previous field, which a presenter has to keep.
+    #[must_use]
+    pub const fn interlaced_row(&self) -> Option<usize> {
+        match self.shown_field {
+            Some(field) if field.interlaced => Some(!field.long as usize),
+            _ => None,
+        }
+    }
+
+    /// Raster of the field in the framebuffer.
+    ///
+    /// An A1200 can change it with `BEAMCON0` from one field to the next.
+    #[must_use]
+    pub const fn raster(&self) -> VideoStandard {
+        match self.shown_field {
+            Some(field) => field.raster,
+            None => self.chipset.raster(),
+        }
+    }
+
+    /// Video standard of the machine.
     #[must_use]
     pub const fn video_standard(&self) -> VideoStandard {
         self.chipset.video_standard()
     }
 
-    /// Active picture height in framebuffer lines under the selected standard.
+    /// Active picture height in framebuffer lines under the current raster.
     ///
     /// The framebuffer itself is always PAL-sized. A presenter must use this
     /// height rather than the buffer height, or an NTSC frame gains 45 lines of
     /// never-written padding at the bottom.
     #[must_use]
     pub const fn active_height(&self) -> u16 {
-        self.chipset.video_standard().active_height()
+        self.raster().active_height()
     }
 
     /// Digest of the rendered frame.
@@ -1252,12 +1289,10 @@ impl Emulator {
         }
         digest.write_u64(self.total_cycles);
         digest.write_u32(self.cpu_lead);
-        if self.cpu_clock != CpuClock::default() {
-            digest.write_u32(self.cpu_clock.phase);
-            digest.write_u32(self.cpu_clock.origin);
-            digest.write_u32(self.cpu_clock.overlap);
-            digest.write_u32(u32::from(self.cpu_clock.data_overlap));
-        }
+        digest.write_u32(self.cpu_clock.phase);
+        digest.write_u32(self.cpu_clock.origin);
+        digest.write_u32(self.cpu_clock.overlap);
+        digest.write_u32(u32::from(self.cpu_clock.data_overlap));
         if self.memory.stock_020() {
             for (until, enable, request) in self.chipset.ipl_writes {
                 if until != 0 {
@@ -1289,29 +1324,14 @@ impl Emulator {
         digest.write_u16(self.chipset.hpos);
         digest.write_u16(self.chipset.video_standard().digest_tag());
         digest.write_u64(self.frames_run);
-        // Keep the historical digest for the reset latch values. Once either
-        // video latch is active, include the complete pending edge so states
-        // with equal rendered pixels but different future palette behavior
-        // remain distinguishable.
-        if self.playfield.horizontal_open
-            || self.playfield.right_edge.iter().any(|&source| source != 0)
-        {
-            digest.write_u16(1);
-            digest.write_u16(u16::from(self.playfield.horizontal_open));
-            digest.write_u16_slice(&self.playfield.right_edge);
-        }
-        let chips = &self.chipset;
-        let line = [chips.long_line, chips.lol, chips.previous_long].map(u16::from);
-        if line != [0; 3] {
-            digest.write_u16(2);
-            digest.write_u16_slice(&line);
-        }
+        // States with equal pixels can differ in the pending right edge.
+        digest.write_u16(u16::from(self.playfield.horizontal_open));
+        digest.write_u16_slice(&self.playfield.right_edge);
+        self.chipset.write_raster_digest(&mut digest);
         let collisions = self.playfield.collisions;
-        if collisions != playfield::Collisions::default() {
-            digest.write_u16(collisions.data);
-            digest.write_u16(collisions.control);
-            digest.write_u16(collisions.control2);
-        }
+        digest.write_u16(collisions.data);
+        digest.write_u16(collisions.control);
+        digest.write_u16(collisions.control2);
         // Pending input is machine state. Without it two runs that differ only in a
         // queued keystroke would be reported as identical, which would make the
         // replay determinism claim vacuous.
@@ -1329,10 +1349,8 @@ impl Emulator {
         digest.write_u16(u16::from(self.mouse_left));
         digest.write_u16(u16::from(self.mouse_right));
         let stick = self.memory.read_custom_reg(custom::JOY1DAT);
-        if stick != 0 || self.memory.joystick_fire {
-            digest.write_u16(stick);
-            digest.write_u16(u16::from(self.memory.joystick_fire));
-        }
+        digest.write_u16(stick);
+        digest.write_u16(u16::from(self.memory.joystick_fire));
         {
             let cia = self.memory.cia.borrow();
             digest.write_u16(u16::from_le_bytes([cia.bus_phase, cia.timer_phase]));
@@ -1830,7 +1848,7 @@ mod tests {
     ///
     /// The state digest includes CIA timing, LOF, the data bus and CPU lead at the boundary.
     /// The frame digest stays constant because the fixture renders no frame.
-    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0x8e27_f5dd_c6cc_7024, 0x42a5_a130_53f1_6d25);
+    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0x0608_100d_385b_ff2c, 0x42a5_a130_53f1_6d25);
 
     #[test]
     fn both_runtime_profiles_reach_the_pinned_state() {

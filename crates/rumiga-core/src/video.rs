@@ -177,6 +177,16 @@ impl VideoStandard {
         }
     }
 
+    /// Raster that a `BEAMCON0` value selects.
+    #[must_use]
+    pub const fn from_beamcon0(value: u16) -> Self {
+        if value & custom::BEAMCON0_PAL == 0 {
+            Self::Ntsc
+        } else {
+            Self::Pal
+        }
+    }
+
     /// Standard bit the chipset reports in the `VPOSR` identification field.
     ///
     /// NTSC sets bit 12 on top of whatever the Agnus revision contributes. This
@@ -203,9 +213,14 @@ impl VideoStandard {
     }
 
     pub(crate) const fn field_period_nanos(self, long: bool) -> u64 {
+        self.field_period_nanos_at(self.colour_clock_hz(), long)
+    }
+
+    /// Field duration of this raster on a machine with the given colour clock.
+    pub(crate) const fn field_period_nanos_at(self, colour_clock_hz: u64, long: bool) -> u64 {
         let pair = events::CYCLES_PER_SCANLINE * 2 + matches!(self, Self::Ntsc) as u64;
         let cycles = pair * (self.scanlines() + long as u64);
-        cycles * 1_000_000_000 / (self.colour_clock_hz() * 2)
+        cycles * 1_000_000_000 / (colour_clock_hz * 2)
     }
 
     /// Short lowercase name for manifests and diagnostics.

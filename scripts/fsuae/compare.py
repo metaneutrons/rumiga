@@ -31,6 +31,8 @@ NTSC_SHA256 = {
     " --interactive": "27861e88c845b2a7834756118986316f69dd23e557789d5cc78448cc55dddd2c",
     " --game turrican2": "286be0e3ee785f0397da2f1d102f193ef94ccd9332fdb5feb2ee06d69d156926",
     " --game turrican2 --level": "017c92cd5b4758a470f5e9fbcb4cd403b6ffbedcca77b2b3d43a1b20461be551",
+    " --game stardust": "b87301d0d4e75e501abee4553206bed5477439ea2ec4577a0fad7efd40c4671d",
+    " --game stardust --extended": "6da9a66334e9ef46b2e17ca9c7427f97f6f60f2d01337d3cef0f9fcc2926f70d",
     " --game turrican2 --level --pixels":
         "6dd4151cc862f4bd72026ed3991ec7842d2f6a7e6977da47ba6cb965e4b706fa",
     " --game turrican2 --level --pixels --fetch-control":
@@ -137,6 +139,11 @@ def check_execution(first):
     if failures:
         index, key = min(failures)
         raise SystemExit(f"{key} differs at dispatch {index}")
+
+
+# Without PAL, disk 1 skips the intro that has the regular checkpoint. This is
+# the raster wait of the loader, which later asks for disk 6.
+NTSC_CHECKPOINTS = {"stardust": (0x1E0A0E, 0x1E0A12, 0x1E0A14, 0x1E0A16)}
 
 
 def checkpoint_field(path, sequence, fields):
@@ -297,6 +304,8 @@ def main():
         pixel_summary(candidate, field_count(args.replay), args.check, args.replay.first_level_action)
         return
     checkpoint = GAMES[args.game].checkpoint if args.game else None
+    if args.machine.ntsc:
+        checkpoint = NTSC_CHECKPOINTS.get(args.game, checkpoint)
     if args.replay and args.replay.checkpoint:
         checkpoint = args.replay.checkpoint
     compare(reference, candidate, check_fields=args.check,

@@ -453,6 +453,8 @@ pub const VBSTOP: u16 = 0x1CE;
 pub const BEAMCON0: u16 = 0x1DC;
 /// `BEAMCON0` PAL timing bit.
 pub const BEAMCON0_PAL: u16 = 0x0020;
+/// `BEAMCON0` bit that disables the long lines of NTSC.
+pub const BEAMCON0_LOLDIS: u16 = 0x0800;
 /// Display window high bits (ECS).
 pub const DIWHIGH: u16 = 0x1E4;
 /// Fetch mode (AGA).

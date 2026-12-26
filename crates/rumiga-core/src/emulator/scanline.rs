@@ -159,7 +159,7 @@ impl CustomBus<'_> {
                 .sync_cia_bus(clock + u64::from(vsync - clocks.start));
         }
         let cia = self.memory.cia.get_mut();
-        let sync_end = self.chipset.video_standard().vsync_end_line();
+        let sync_end = self.chipset.raster().vsync_end_line();
         let lines = if self.chipset.vpos <= sync_end {
             sync_end - self.chipset.vpos
         } else {
@@ -226,6 +226,14 @@ impl Emulator {
         self.render_line(self.chipset.vpos, &mut line);
         self.playfield.diw_active = self.playfield.vertical_window(&self.chipset);
         let vertical_blank = self.chipset.advance_scanline();
+        if vertical_blank {
+            let long = self.chipset.long_field;
+            self.shown_field = Some(super::ShownField {
+                raster: self.chipset.raster(),
+                long,
+                interlaced: self.shown_field.is_some_and(|field| field.long != long),
+            });
+        }
         // Sample LACE before the Copper can change BPLCON0 on line zero.
         if vertical_blank && self.playfield.bplcon0 & 4 != 0 {
             self.chipset.long_field = !self.chipset.long_field;
@@ -238,6 +246,7 @@ impl Emulator {
         }
 
         if vertical_blank {
+            self.chipset.latch_raster();
             self.floppy.vsync();
             self.begin_vertical_blank();
         }
@@ -459,9 +468,11 @@ impl Emulator {
             line.fetch_untimed(&mut self.playfield, self.memory.chip_ram());
             self.apply_modulos(line.planes.min(6));
         }
-        let active_height = self.active_height();
+        self.clear_previous_raster(vpos);
+        let raster = self.chipset.raster();
+        let active_height = raster.active_height();
         let framebuffer_line = vpos
-            .checked_sub(self.video_standard().first_visible_line())
+            .checked_sub(raster.first_visible_line())
             .filter(|line| *line < active_height);
         if let Some(framebuffer_line) = framebuffer_line {
             if line.planes > 0 {
@@ -480,10 +491,9 @@ impl Emulator {
                     .playfield
                     .finish_right_edge(previous, writes, line, long);
             }
-            let (line_buffer, remaining) = current.split_at_mut(DISPLAY_WIDTH);
             self.playfield.render_with_palette(
                 line,
-                line_buffer,
+                &mut current[..DISPLAY_WIDTH],
                 writes,
                 &sprites,
                 self.chipset.aga,
@@ -492,11 +502,9 @@ impl Emulator {
                 // A fixed-size buffer can outlive a long field. Pad the
                 // unused rows with the final border instead of stale pixels.
                 let end = usize::from(active_height) * DISPLAY_WIDTH;
-                for row in remaining[..end - offset - DISPLAY_WIDTH]
-                    .as_chunks_mut::<DISPLAY_WIDTH>()
-                    .0
-                {
-                    row.copy_from_slice(line_buffer);
+                for start in (offset + DISPLAY_WIDTH..end).step_by(DISPLAY_WIDTH) {
+                    self.framebuffer
+                        .copy_within(offset..offset + DISPLAY_WIDTH, start);
                 }
             }
         } else {
@@ -505,6 +513,13 @@ impl Emulator {
             for write in &self.copper_writes {
                 self.playfield.apply_palette_write(*write);
             }
+        }
+    }
+
+    // The lines of the previous raster do not line up with the new ones.
+    fn clear_previous_raster(&mut self, vpos: u16) {
+        if vpos == 0 && self.raster() != self.chipset.raster() {
+            self.framebuffer.fill(0);
         }
     }
 
@@ -831,6 +846,51 @@ mod interrupt_tests {
         assert_eq!(bus.memory.cia.get_mut().wait(edge, crate::cia::E_CLOCK), 0);
         let irq = bus.advance_devices(&mut line, edge, end..end + 2, [0; 2]);
         assert_ne!(irq & custom::INT_VERTB, 0);
+    }
+
+    #[test]
+    fn interlaced_fields_alternate_between_both_rows() {
+        let mut e = Emulator::new(MemoryConfig::a500());
+        e.run_frame();
+        let control = usize::from(custom::BPLCON0 / 2);
+        e.memory.custom_regs[control] = 0x0204;
+        let mut rows = [None; 5];
+        for (n, row) in rows.iter_mut().enumerate() {
+            if n == 4 {
+                e.memory.custom_regs[control] = 0x0200;
+            }
+            e.run_frame();
+            *row = e.interlaced_row();
+        }
+        // LACE takes effect at the next vertical sync, in both directions.
+        assert_eq!(rows, [None, Some(0), Some(1), Some(0), Some(1)]);
+        e.run_frame();
+        assert_eq!(e.interlaced_row(), None);
+    }
+
+    // The picture of the last field stays until the next one starts.
+    #[test]
+    fn a_raster_switch_keeps_the_finished_picture() {
+        let mut config = MemoryConfig::a1200();
+        config.video_standard = VideoStandard::Ntsc;
+        let mut e = Emulator::new(config);
+        e.run_frame();
+        e.dispatch_register_write(custom::COLOR00, 0x0fff);
+        e.run_frame();
+        let ntsc = e.frame_period();
+        e.dispatch_register_write(custom::BEAMCON0, custom::BEAMCON0_PAL);
+        e.run_frame();
+        assert_eq!((e.raster(), e.active_height()), (VideoStandard::Ntsc, 243));
+        assert_ne!(e.framebuffer()[0], 0);
+        assert!(e.frame_period() > ntsc, "the next field is longer");
+        let digest = e.state_digest();
+        let mut e = Emulator::restore(e.suspend().into_state()).unwrap();
+        assert_eq!(e.state_digest(), digest);
+        e.run_frame();
+        assert_eq!((e.raster(), e.active_height()), (VideoStandard::Pal, 288));
+        assert_ne!(e.framebuffer()[287 * DISPLAY_WIDTH], 0);
+        // The crystal and the disk controller stay NTSC.
+        assert_eq!(e.video_standard(), VideoStandard::Ntsc);
     }
 
     // FS-UAE 3.2.35 decide_blitter, A500 PAL. A high-priority A->D

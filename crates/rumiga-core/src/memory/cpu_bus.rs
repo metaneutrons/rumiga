@@ -358,8 +358,11 @@ impl<'a> CpuBus<'a> {
                 self.devices.memory.custom_regs[index] |= self.requests;
             }
             custom::VPOSR | custom::VHPOSR => {
-                self.devices.memory.custom_regs[index] =
-                    self.devices.chipset.beam_sample(offset, hpos);
+                self.devices.memory.custom_regs[index] = self.devices.chipset.beam_sample(
+                    offset,
+                    hpos,
+                    self.devices.playfield.bplcon0 & 4 != 0,
+                );
             }
             _ => {}
         }
