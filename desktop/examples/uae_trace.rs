@@ -108,6 +108,7 @@ fn trace_frame(
 fn main() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
     let slow_ram = args.next_if(|arg| arg == "--slow-ram").is_some();
+    let ntsc = args.next_if(|arg| arg == "--ntsc").is_some();
     let reference = if args.next_if(|arg| arg == "--pixels").is_some() {
         let path = args
             .next()
@@ -123,6 +124,9 @@ fn main() -> io::Result<()> {
     };
     if slow_ram {
         config.slow_ram_size = 512 * 1024;
+    }
+    if ntsc {
+        config.video_standard = rumiga_core::video::VideoStandard::Ntsc;
     }
     let rom = args.next().expect("expected Kickstart path");
     let mut machine = Emulator::new(config);

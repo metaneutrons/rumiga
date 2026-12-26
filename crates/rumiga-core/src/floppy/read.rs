@@ -3,14 +3,15 @@
 //! disk_doupdate_read, DISK_start, disk_dmal and custom.cpp dmal_emu.
 
 use super::{
-    DskDmaState, FLOPPY_GAP_WORDS, FLOPPY_SPEED_COMPATIBLE_PERCENT, FloppyController,
-    MFM_TRACK_WORDS, encode_mfm_track,
+    DskDmaState, FLOPPY_SPEED_COMPATIBLE_PERCENT, FloppyController, encode_mfm_track, gap_words,
+    track_words,
 };
-use crate::{custom, events::LINE_CLOCKS};
+use crate::custom;
 
-pub(super) const BIT_TICKS: u32 = 1829;
-const TRACK_BITS: u32 = MFM_TRACK_WORDS * 16;
-const GAP_SPLICE: usize = (FLOPPY_GAP_WORDS * 8 / 3) * 2;
+/// Bit cell length in 1/256 colour clocks (`NORMAL_FLOPPY_SPEED`).
+pub(super) const fn bit_ticks(ntsc: bool) -> u32 {
+    if ntsc { 1812 } else { 1829 }
+}
 
 // FS-UAE random.cpp seeds MT19937 with the sum of vertical sync count
 // and raster line. Mechanical events only need the first few samples.
@@ -58,7 +59,7 @@ impl FloppyController {
     // Keep the result on the circular DD track even when bit 31 is set.
     pub(super) fn insert_position(&self) -> u32 {
         let draws = noise(self.vsync_count);
-        (draws[0] | (draws[1] << 16)) % TRACK_BITS
+        (draws[0] | (draws[1] << 16)) % (track_words(self.ntsc) * 16)
     }
 
     pub(crate) fn vsync(&mut self) {
@@ -85,9 +86,20 @@ impl FloppyController {
 
     // Clock the drive at register strobes and HSYNC. Spindle rotation
     // continues while deselected, independently of DMAEN and DSKEN.
-    pub(crate) fn rotate(&mut self, h: u16, vpos: u16, dma: bool, wordsync: bool) -> bool {
+    pub(crate) fn rotate(
+        &mut self,
+        h: u16,
+        line: u16,
+        vpos: u16,
+        dma: bool,
+        wordsync: bool,
+    ) -> bool {
         let ticks = u32::from(h.saturating_sub(self.disk_hpos)) * 256;
-        self.disk_hpos = h % LINE_CLOCKS;
+        self.disk_hpos = h % line;
+        let cell = bit_ticks(self.ntsc);
+        let words = track_words(self.ntsc);
+        let track_bits = words * 16;
+        let gap_splice = (gap_words(words) * 8 / 3) * 2;
         let mut index = false;
         for drive in 0..4 {
             let d = &mut self.drives[drive];
@@ -97,14 +109,14 @@ impl FloppyController {
             if !d.motor {
                 continue;
             }
-            let bits = (d.bit_ticks + ticks) / BIT_TICKS;
-            d.bit_ticks = (d.bit_ticks + ticks) % BIT_TICKS;
+            let bits = (d.bit_ticks + ticks) / cell;
+            d.bit_ticks = (d.bit_ticks + ticks) % cell;
             if self.selected & (1 << drive) != 0 {
-                d.mfm_pos = (d.mfm_pos + bits) % TRACK_BITS;
+                d.mfm_pos = (d.mfm_pos + bits) % track_bits;
                 continue;
             }
             if d.mfm_track.is_empty() {
-                d.mfm_track = encode_mfm_track(data, d.cyl, self.side);
+                d.mfm_track = encode_mfm_track(data, d.cyl, self.side, words);
             }
             let mut pos = d.mfm_pos;
             for _ in 0..bits {
@@ -112,10 +124,10 @@ impl FloppyController {
                 let bit = track_bit(track, pos);
                 self.shift(bit, dma, wordsync);
                 pos += 1;
-                if pos == TRACK_BITS {
+                if pos == track_bits {
                     pos = 0;
                     index = true;
-                } else if pos as usize == GAP_SPLICE {
+                } else if pos as usize == gap_splice {
                     // A small variation of the gap length once per revolution.
                     let random = noise(self.vsync_count.wrapping_add(u32::from(vpos)));
                     // FS-UAE inputdevice_vsync consumes the first draw
@@ -126,7 +138,7 @@ impl FloppyController {
             }
             self.drives[drive].mfm_pos = pos;
         }
-        if h == LINE_CLOCKS {
+        if h == line {
             self.grants = if dma { self.fifo_len } else { 0 };
         }
         index
@@ -135,7 +147,7 @@ impl FloppyController {
     // FS-UAE 3.2.35 disk_doupdate_predict schedules a separate sync
     // interrupt outside read DMA. The prediction starts with whole bit
     // cells at the last update, independently of the spindle remainder.
-    pub(crate) fn sync_slot(&self) -> Option<u16> {
+    pub(crate) fn sync_slot(&self, line: u16) -> Option<u16> {
         if self.dsksync == 0 || self.dma_state != DskDmaState::Off || !self.timed_read() {
             return None;
         }
@@ -144,12 +156,13 @@ impl FloppyController {
             return None;
         }
         let mut word = self.word;
-        let remaining = u32::from(LINE_CLOCKS - self.disk_hpos) * 256;
-        for n in 1..=remaining / BIT_TICKS {
-            let pos = (drive.mfm_pos + n - 1) % TRACK_BITS;
+        let remaining = u32::from(line.saturating_sub(self.disk_hpos)) * 256;
+        let cell = bit_ticks(self.ntsc);
+        for n in 1..=remaining / cell {
+            let pos = (drive.mfm_pos + n - 1) % (track_words(self.ntsc) * 16);
             word = (word << 1) | track_bit(&drive.mfm_track, pos);
             if word == self.dsksync {
-                return Some(self.disk_hpos + u16::try_from(n * BIT_TICKS / 256).ok()?);
+                return Some(self.disk_hpos + u16::try_from(n * cell / 256).ok()?);
             }
         }
         None
@@ -249,6 +262,7 @@ impl FloppyController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{events::LINE_CLOCKS, video::VideoStandard};
     use alloc::vec;
 
     fn spinning() -> FloppyController {
@@ -264,18 +278,47 @@ mod tests {
     fn deselection_keeps_the_spindle_running_but_freezes_the_shifter() {
         let mut disk = spinning();
         disk.selected = 0xf;
-        assert!(!disk.rotate(LINE_CLOCKS, 0, false, false));
+        assert!(!disk.rotate(LINE_CLOCKS, LINE_CLOCKS, 0, false, false));
         assert_eq!(disk.drives[0].mfm_pos, 31);
         assert_eq!(disk.drives[0].bit_ticks, 1413);
         assert_eq!(disk.word, 0);
         disk.selected = 0xe;
-        disk.rotate(LINE_CLOCKS, 1, false, false);
+        disk.rotate(LINE_CLOCKS, LINE_CLOCKS, 1, false, false);
         assert_eq!(disk.drives[0].mfm_pos, 63);
         assert_eq!(disk.word, 0x5555);
         assert_eq!(disk.bit_offset, 0);
-        disk.drives[0].mfm_pos = TRACK_BITS - 1;
-        assert!(disk.rotate(LINE_CLOCKS, 2, false, false));
-        assert!(!disk.rotate(LINE_CLOCKS, 3, false, false));
+        disk.drives[0].mfm_pos = track_words(false) * 16 - 1;
+        assert!(disk.rotate(LINE_CLOCKS, LINE_CLOCKS, 2, false, false));
+        assert!(!disk.rotate(LINE_CLOCKS, LINE_CLOCKS, 3, false, false));
+    }
+
+    // FS-UAE 3.2.35 disk.cpp FLOPPY_WRITE_LEN and NORMAL_FLOPPY_SPEED.
+    #[test]
+    fn a_revolution_takes_the_same_time_in_both_standards() {
+        for (standard, clocks) in [
+            (VideoStandard::Pal, 724_055_u32),
+            (VideoStandard::Ntsc, 724_686),
+        ] {
+            let mut disk = FloppyController::for_standard(standard);
+            let words = track_words(disk.ntsc);
+            assert_eq!(
+                encode_mfm_track(&[], 0, 0, words).len(),
+                words as usize,
+                "the gap follows the track length"
+            );
+            disk.drives[0].data = Some(vec![0; 901_120]);
+            disk.drives[0].motor = true;
+            // Deselected drives rotate without the gap variation.
+            disk.selected = 0xf;
+            for _ in 0..clocks {
+                disk.disk_hpos = 0;
+                disk.rotate(1, LINE_CLOCKS, 0, false, false);
+            }
+            assert_eq!(disk.drives[0].mfm_pos, words * 16 - 1);
+            disk.disk_hpos = 0;
+            disk.rotate(1, LINE_CLOCKS, 0, false, false);
+            assert_eq!(disk.drives[0].mfm_pos, 0);
+        }
     }
 
     // First read of a standard PAL DD track. The second DSKLEN
@@ -289,9 +332,9 @@ mod tests {
         disk.word = 0x5555;
         disk.write_dsklen(0x8002, 0);
         disk.write_dsklen(0x8002, 0);
-        disk.rotate(LINE_CLOCKS, 61, true, false);
+        disk.rotate(LINE_CLOCKS, LINE_CLOCKS, 61, true, false);
         assert!(!disk.has_grants());
-        disk.rotate(LINE_CLOCKS, 62, true, false);
+        disk.rotate(LINE_CLOCKS, LINE_CLOCKS, 62, true, false);
         assert!(!disk.disk_slot(7));
         assert!(disk.disk_slot(9) && disk.disk_slot(11));
         assert_eq!(disk.dsk_length, 0);
@@ -312,7 +355,7 @@ mod tests {
         assert_eq!(disk.delayed_interrupt(), custom::INT_DSKBLK);
         disk.advance_ipl(1);
         assert_eq!(disk.delayed_interrupt(), 0);
-        disk.rotate(LINE_CLOCKS, 63, true, false);
+        disk.rotate(LINE_CLOCKS, LINE_CLOCKS, 63, true, false);
         assert!(!disk.owns_slot(9) && !disk.owns_slot(11));
     }
 
@@ -325,15 +368,15 @@ mod tests {
         disk.drives[0].mfm_pos = 4;
         disk.drives[0].bit_ticks = 1148;
         disk.word = 4;
-        assert_eq!(disk.sync_slot(), None);
+        assert_eq!(disk.sync_slot(LINE_CLOCKS), None);
         disk.write_dsksync(0x4489);
-        assert_eq!(disk.sync_slot(), Some(85));
+        assert_eq!(disk.sync_slot(LINE_CLOCKS), Some(85));
         assert_eq!(disk.drives[0].mfm_pos, 4);
-        disk.rotate(85, 0, false, true);
-        assert_eq!(disk.sync_slot(), Some(199));
+        disk.rotate(85, LINE_CLOCKS, 0, false, true);
+        assert_eq!(disk.sync_slot(LINE_CLOCKS), Some(199));
         disk.write_dsklen(0x8002, 0x400);
         disk.write_dsklen(0x8002, 0x400);
-        assert_eq!(disk.sync_slot(), None);
+        assert_eq!(disk.sync_slot(LINE_CLOCKS), None);
     }
 
     // FS-UAE wordsync_detected follows doreaddma on each bit.
@@ -362,7 +405,7 @@ mod tests {
         disk.vsync_count = 781;
         disk.drives[0].mfm_pos = 1856;
         disk.drives[0].bit_ticks = 330;
-        disk.rotate(LINE_CLOCKS, 0, true, false);
+        disk.rotate(LINE_CLOCKS, LINE_CLOCKS, 0, true, false);
         assert_eq!(disk.drives[0].mfm_pos, 1889);
     }
 
@@ -401,7 +444,7 @@ mod tests {
         assert_eq!(disk.bit_offset, 3);
         disk.vsync_count = 176;
         disk.drives[0].mfm_pos = 1865;
-        disk.rotate(8, 126, false, false);
+        disk.rotate(8, LINE_CLOCKS, 126, false, false);
         assert_eq!(disk.drives[0].mfm_pos, 1867);
     }
 }

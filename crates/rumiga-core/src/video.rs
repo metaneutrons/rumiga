@@ -15,7 +15,7 @@
 //! | Value | `WinUAE` symbol | PAL | NTSC |
 //! | --- | --- | --- | --- |
 //! | Short-field scanlines | `MAXVPOS_PAL` / `MAXVPOS_NTSC` | 312 | 262 |
-//! | Colour clocks per line | `MAXHPOS_PAL` / `MAXHPOS_NTSC` | 227 | 227 |
+//! | Colour clocks per line | `maxhpos_short` + `lol` | 227 | 227 and 228 in turn |
 //! | Colour clock | `CHIPSET_CLOCK_PAL` / `CHIPSET_CLOCK_NTSC` | 3 546 895 Hz | 3 579 545 Hz |
 //! | Active buffer height | `AMIGA_HEIGHT_MAX_PAL` / `AMIGA_HEIGHT_MAX_NTSC` | 576/2 = 288 | 486/2 = 243 |
 //! | End of vertical sync | `VSYNC_ENDLINE_PAL` / `VSYNC_ENDLINE_NTSC` | 5 | 6 |
@@ -23,9 +23,8 @@
 //! | `BEAMCON0` reset value | `BEAMCON0_PAL` | `0x0020` | `0x0000` |
 //! | `VPOSR` standard bit | `csbit` in `VPOSR()` | clear | `0x1000` |
 //!
-//! The line length is identical in both standards. Only the line count and the
-//! clock differ, which is why a frame is shorter in NTSC in both senses: fewer
-//! lines and less time.
+//! An NTSC Agnus lengthens every second line by one colour clock (`LOL`), so
+//! the average line has 227.5. `CustomChipState` holds the current length.
 
 use crate::custom;
 use crate::events;
@@ -41,7 +40,7 @@ pub enum VideoStandard {
     /// 312 lines at 3 546 895 Hz, 50.08 frames per second.
     #[default]
     Pal,
-    /// 262 lines at 3 579 545 Hz, 60.19 frames per second.
+    /// 262 lines at 3 579 545 Hz, 60.05 frames per second.
     Ntsc,
 }
 
@@ -204,8 +203,9 @@ impl VideoStandard {
     }
 
     pub(crate) const fn field_period_nanos(self, long: bool) -> u64 {
-        let cycles = events::CYCLES_PER_SCANLINE * (self.scanlines() + long as u64);
-        cycles * 1_000_000_000 / self.colour_clock_hz()
+        let pair = events::CYCLES_PER_SCANLINE * 2 + matches!(self, Self::Ntsc) as u64;
+        let cycles = pair * (self.scanlines() + long as u64);
+        cycles * 1_000_000_000 / (self.colour_clock_hz() * 2)
     }
 
     /// Short lowercase name for manifests and diagnostics.
@@ -249,13 +249,6 @@ mod tests {
     fn colour_clock_matches_documented_constants() {
         assert_eq!(VideoStandard::Pal.colour_clock_hz(), 3_546_895);
         assert_eq!(VideoStandard::Ntsc.colour_clock_hz(), 3_579_545);
-    }
-
-    #[test]
-    fn line_length_is_the_same_in_both_standards() {
-        // MAXHPOS_PAL == MAXHPOS_NTSC == 227: only the line count and the clock
-        // differ, so a per-standard line length would be wrong.
-        assert_eq!(events::CYCLES_PER_SCANLINE, 227);
     }
 
     #[test]
@@ -324,15 +317,15 @@ mod tests {
     fn frame_period_follows_the_colour_clock_in_both_standards() {
         // 227 * 312 cycles / 3_546_895 Hz, implying 50.0804 Hz
         assert_eq!(VideoStandard::Pal.frame_period_nanos(), 19_967_887);
-        // 227 * 262 cycles / 3_579_545 Hz, implying 60.1867 Hz
-        assert_eq!(VideoStandard::Ntsc.frame_period_nanos(), 16_614_960);
+        // 227.5 * 262 cycles / 3_579_545 Hz, implying 60.0544 Hz
+        assert_eq!(VideoStandard::Ntsc.frame_period_nanos(), 16_651_557);
     }
 
     #[test]
     fn frame_period_is_not_the_rounded_rate() {
         // 20 ms would be 32 microseconds long per PAL frame.
         assert_ne!(VideoStandard::Pal.frame_period_nanos(), 20_000_000);
-        // The Amiga's NTSC frame is 60.19 Hz, neither the 60 Hz nor the 59.94 Hz
+        // The Amiga's NTSC frame is 60.05 Hz, neither the 60 Hz nor the 59.94 Hz
         // that broadcast NTSC is usually quoted at.
         assert_ne!(VideoStandard::Ntsc.frame_period_nanos(), 16_666_666);
         assert_ne!(VideoStandard::Ntsc.frame_period_nanos(), 16_683_350);

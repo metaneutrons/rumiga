@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 Fabian Schmieder
 
-//! Compare the complete double-height UAE PAL raster before host scaling.
+//! Compare the complete double-height UAE raster before host scaling.
 
 use rumiga_core::playfield::{DISPLAY_HEIGHT, DISPLAY_LEFT_HPOS, DISPLAY_WIDTH};
 use std::io::{self, Read, Write};
@@ -9,7 +9,9 @@ use std::io::{self, Read, Write};
 const WIDTH: usize = 752;
 const HEIGHT: usize = 572;
 const STRIDE: usize = DISPLAY_WIDTH as usize;
-const FIRST_LINE: u16 = 26;
+/// First line under PAL and NTSC, and the rows of a short field. The
+/// recording pads NTSC to the PAL height.
+const RASTERS: [(u16, usize); 2] = [(26, HEIGHT), (21, 482)];
 const _: () = assert!(DISPLAY_LEFT_HPOS == 92 && STRIDE >= WIDTH);
 const _: () = assert!(DISPLAY_HEIGHT as usize * 2 >= HEIGHT);
 
@@ -33,8 +35,12 @@ impl<R: Read> Reference<R> {
         screen: &[u16],
         out: &mut impl Write,
     ) -> io::Result<()> {
-        if first_line != FIRST_LINE || screen.len() != STRIDE * DISPLAY_HEIGHT as usize {
-            return Err(io::Error::other("expected the native PAL framebuffer"));
+        let height = RASTERS.iter().find(|raster| raster.0 == first_line);
+        let Some(&(_, height)) = height else {
+            return Err(io::Error::other("expected the native framebuffer"));
+        };
+        if screen.len() != STRIDE * DISPLAY_HEIGHT as usize {
+            return Err(io::Error::other("expected the native framebuffer"));
         }
         let mut id = [0; 4];
         self.stream.read_exact(&mut id)?;
@@ -45,8 +51,8 @@ impl<R: Read> Reference<R> {
         let mut count = 0;
         let mut first = None;
         let (lines, _) = self.raster.as_chunks::<{ WIDTH * 2 }>();
-        for (y, line) in lines.iter().enumerate() {
-            // Check both physical lines. Rumiga stores each PAL line once
+        for (y, line) in lines[..height].iter().enumerate() {
+            // Check both physical lines. Rumiga stores each line once
             // and has two more columns at the right edge than the reference raster.
             let start = (y / 2) * STRIDE;
             let row = &screen[start..start + WIDTH];
@@ -105,7 +111,9 @@ mod tests {
         }
         let mut out = vec![];
         let mut reference = Reference::new(bytes.as_slice());
-        reference.compare(1, FIRST_LINE, &screen, &mut out).unwrap();
+        reference
+            .compare(1, RASTERS[0].0, &screen, &mut out)
+            .unwrap();
         reference.finish().unwrap();
         assert!(out.ends_with(b"1,0,,,,,\n"));
 
@@ -113,8 +121,24 @@ mod tests {
         bytes[4 + 2 * (3 * WIDTH + 5)] = 0x35;
         *bytes.last_mut().unwrap() = 0x80;
         let mut reference = Reference::new(bytes.as_slice());
-        reference.compare(1, FIRST_LINE, &screen, &mut out).unwrap();
+        reference
+            .compare(1, RASTERS[0].0, &screen, &mut out)
+            .unwrap();
         assert!(out.ends_with(b"1,2,5,3,27,1235,1234\n"));
+    }
+
+    #[test]
+    fn ntsc_ends_at_the_last_line_of_a_short_field() {
+        let (bytes, mut screen) = blank();
+        screen[241 * STRIDE] = 1;
+        let mut out = vec![];
+        let mut reference = Reference::new(bytes.as_slice());
+        reference.compare(1, 21, &screen, &mut out).unwrap();
+        assert!(out.ends_with(b"1,0,,,,,\n"));
+        screen[240 * STRIDE] = 1;
+        let mut reference = Reference::new(bytes.as_slice());
+        reference.compare(1, 21, &screen, &mut out).unwrap();
+        assert!(out.ends_with(b"1,2,0,480,261,0000,0001\n"));
     }
 
     #[test]
@@ -122,14 +146,18 @@ mod tests {
         let (mut bytes, screen) = blank();
         let mut out = vec![];
         let mut reference = Reference::new(bytes.as_slice());
-        assert!(reference.compare(1, 21, &screen, &mut out).is_err());
-        assert!(reference.compare(2, FIRST_LINE, &screen, &mut out).is_err());
+        assert!(reference.compare(1, 22, &screen, &mut out).is_err());
+        assert!(
+            reference
+                .compare(2, RASTERS[0].0, &screen, &mut out)
+                .is_err()
+        );
         bytes.pop();
         let mut short = Reference::new(bytes.as_slice());
-        assert!(short.compare(1, FIRST_LINE, &screen, &mut out).is_err());
+        assert!(short.compare(1, RASTERS[0].0, &screen, &mut out).is_err());
         bytes.extend([0, 0]);
         let mut long = Reference::new(bytes.as_slice());
-        long.compare(1, FIRST_LINE, &screen, &mut out).unwrap();
+        long.compare(1, RASTERS[0].0, &screen, &mut out).unwrap();
         assert!(long.finish().is_err());
     }
 }

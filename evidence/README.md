@@ -197,6 +197,48 @@ in field 502.
   (`cfgfile.cpp`, `CP_A500`) and returns the time of the host. The build script
   removes that override, so `SetClock` finds no clock in either emulator.
 
+### NTSC
+
+`--ntsc` runs the A500 profiles on an NTSC machine. The recordings live under
+`target/uae/ntsc/` and have their own pinned digests.
+
+```sh
+python3 -B scripts/fsuae/record.py --ntsc --game turrican2 --level
+python3 -B scripts/fsuae/compare.py --ntsc --game turrican2 --level --check
+```
+
+| Profile | Dispatches | Fields |
+| --- | ---: | ---: |
+| empty drive | 11,445,804 | 1,200 |
+| `--workbench` | 4,381,646 | 1,200 |
+| `--interactive` | 11,251,532 | 4,000 |
+| `--game turrican2` | 7,426,748 | 1,200 |
+| `--game turrican2 --level` | 45,964,284 | 4,250 |
+
+With `--level --pixels --fetch-control` all 4,250 fields of Turrican II are
+identical. With `--level --pixels`, 548 pixels in 15 fields differ, starting in
+field 501. The comparison covers lines 21 to 261, which every field has.
+The `--game turrican2 --interactive` replay was recorded under PAL. Under NTSC
+it does not leave the intro in either emulator, so it has no pin.
+
+- An NTSC Agnus gives every second line 228 colour clocks (`custom.cpp`,
+  `islinetoggle` and `set_hpos`). The order continues across fields.
+- Kickstart 1.3 enables bitplane DMA before it writes a display window. FS-UAE
+  fetches nothing until then, because `plffirstline` and `plflastline` start at
+  zero. Rumiga started with an open window. Under PAL this had no effect.
+- A track holds 6,399 words instead of 6,334, so that a revolution still takes
+  a fifth of a second (`disk.cpp`, `FLOPPY_WRITE_LEN`).
+- At dispatch 3,602,038 of Turrican II, Rumiga had missed a CIA-A TOD pulse. The
+  CPU was waiting for a blit from the end of one field to line 23 of the next.
+- FS-UAE moves a colour change in the first slots of a line to the right edge of
+  the line above, but adds the length of the new line. WinUAE 07491870 drives
+  Denise from one continuous clock. Rumiga follows WinUAE, and the build script
+  corrects this one term in FS-UAE. PAL lines all have the same length.
+
+NTSC on the A1200 is incomplete. Kickstart 3.1 writes `BEAMCON0` and thereby
+switches Alice to PAL lines in field 206. Rumiga ignores that write. Up to that
+field the first 3,176,219 dispatches match.
+
 ### Empty addresses
 
 WinUAE returns zero when code in ROM reads an address that no device answers

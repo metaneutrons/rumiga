@@ -113,7 +113,13 @@ fn last_disk_slot_is_visible_at_retirement() {
         disk.write_dsklen(0x8002, 0);
         disk.write_dsklen(0x8002, 0);
         for v in 0..2 {
-            disk.rotate(crate::events::LINE_CLOCKS, v, true, false);
+            disk.rotate(
+                crate::events::LINE_CLOCKS,
+                crate::events::LINE_CLOCKS,
+                v,
+                true,
+                false,
+            );
         }
         assert_eq!(disk.dsk_length, 0);
         let aga = m.chipset.aga;

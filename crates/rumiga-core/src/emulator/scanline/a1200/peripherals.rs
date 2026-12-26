@@ -474,7 +474,13 @@ fn prime_disk_dma(machine: &mut Emulator) {
     disk.write_dsklen(0x8002, 0);
     disk.write_dsklen(0x8002, 0);
     for v in 0..2 {
-        disk.rotate(crate::events::LINE_CLOCKS, v, true, false);
+        disk.rotate(
+            crate::events::LINE_CLOCKS,
+            crate::events::LINE_CLOCKS,
+            v,
+            true,
+            false,
+        );
     }
     assert!(disk.disk_slot(9) && disk.disk_slot(11));
 }

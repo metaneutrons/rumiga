@@ -267,8 +267,8 @@ fn dual_playfield_mode_changes_at_the_display_strobe() {
     m.chipset.vpos = first;
     m.chipset.dmacon = custom::DMA_MASTER | custom::DMA_BITPLANE;
     let pf = &mut m.playfield;
-    pf.diwstrt = (first << 8) | 0x81;
-    pf.diwstop = 0x2cc1;
+    pf.write_window(crate::custom::DIWSTRT, (first << 8) | 0x81);
+    pf.write_window(crate::custom::DIWSTOP, 0x2cc1);
     pf.ddfstrt = 0x30;
     pf.ddfstop = 0xd0;
     pf.bplcon0 = 0x4600;
@@ -313,8 +313,8 @@ fn chip_ram_clear_does_not_change_an_already_fetched_word() {
     m.chipset.vpos = first;
     m.chipset.dmacon = custom::DMA_MASTER | custom::DMA_BITPLANE;
     let pf = &mut m.playfield;
-    pf.diwstrt = (first << 8) | 0x81;
-    pf.diwstop = 0x2cd1;
+    pf.write_window(crate::custom::DIWSTRT, (first << 8) | 0x81);
+    pf.write_window(crate::custom::DIWSTOP, 0x2cd1);
     pf.ddfstrt = 0x28;
     pf.ddfstop = 0xd8;
     pf.bplcon0 = 0x5000;
@@ -342,8 +342,8 @@ fn bitplane_fetch_between_cpu_byte_stores_keeps_the_first_store_only() {
     let mut m = Emulator::new(MemoryConfig::a500());
     m.chipset.vpos = 44;
     m.chipset.dmacon = custom::DMA_MASTER | custom::DMA_BITPLANE;
-    m.playfield.diwstrt = 0x2c81;
-    m.playfield.diwstop = 0x2cd1;
+    m.playfield.write_window(crate::custom::DIWSTRT, 0x2c81);
+    m.playfield.write_window(crate::custom::DIWSTOP, 0x2cd1);
     m.playfield.ddfstrt = 0x40;
     m.playfield.ddfstop = 0xd0;
     m.playfield.bplcon0 = 0x4000;

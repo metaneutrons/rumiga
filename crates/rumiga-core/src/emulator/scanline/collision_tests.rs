@@ -19,8 +19,8 @@ fn scene(config: MemoryConfig, con0: u16, planes: [u16; 2]) -> (Emulator, playfi
     m.chipset.vpos = vpos;
     let hires = con0 & 0x8000 != 0;
     let pf = &mut m.playfield;
-    pf.diwstrt = (vpos << 8) | 0x81;
-    pf.diwstop = 0x2cc1;
+    pf.write_window(crate::custom::DIWSTRT, (vpos << 8) | 0x81);
+    pf.write_window(crate::custom::DIWSTOP, 0x2cc1);
     pf.ddfstrt = if hires { 0x3c } else { 0x38 };
     pf.ddfstop = if hires { 0xd4 } else { 0xd0 };
     pf.bplcon0 = con0;

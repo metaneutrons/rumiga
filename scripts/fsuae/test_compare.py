@@ -94,6 +94,26 @@ class BootProfile(unittest.TestCase):
                       redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
                     record.profile(argparse.ArgumentParser())
 
+    def test_ntsc_is_a_separate_a500_recording(self):
+        with tempfile.TemporaryDirectory() as directory:
+            disk = Path(directory).resolve() / "boot.adf"
+            disk.write_bytes(bytes(record.ADF_SIZE))
+            environment = {game.disk_env: str(disk) for game in record.GAMES.values()}
+            with (patch.dict(os.environ, environment), patch.object(record, "ADF", disk),
+                  patch.object(record, "game_disk", return_value=disk)):
+                for flag, sha in compare.NTSC_SHA256.items():
+                    with patch("sys.argv", ["record.py", *flag.split(), "--ntsc"]):
+                        args, output = record.profile(argparse.ArgumentParser())
+                    self.assertEqual(args.machine, replace(record.A500, ntsc=True))
+                    self.assertEqual(output.relative_to(record.OUT).parts[0], "ntsc")
+                    self.assertEqual(compare.reference_profile(args), (f"{flag} --ntsc", sha))
+                    self.assertEqual(len(bytes.fromhex(sha)), 32)
+                self.assertEqual(len(set(compare.NTSC_SHA256.values())), len(compare.NTSC_SHA256))
+                for flags in (["--game", "stardust"], ["--slow-ram"]):
+                    with (patch("sys.argv", ["record.py", "--ntsc", *flags]),
+                          redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+                        record.profile(argparse.ArgumentParser())
+
     def test_level_run_needs_the_game_disk_and_uses_a_separate_trace(self):
         for flags in ([], ["--game", "turrican2", "--interactive"]):
             with (patch("sys.argv", ["record.py", "--level", *flags]),
@@ -290,6 +310,21 @@ class Pixels(unittest.TestCase):
                              "&expamem_bank, 0xe8, 1, 0);\n}\n")
             with self.assertRaises(ValueError):
                 build.apply_rom_open_bus(memory, expansion)
+
+    def test_colour_changes_behind_hsync_use_the_previous_line_length(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "custom.cpp"
+            path.write_text("int maxhpos_short = MAXHPOS_PAL;\n"
+                            "\t\tlinepos = (hpos + maxhpos) * 2 + extrahpos;\n"
+                            "\tmaxhpos = maxhpos_short + lol;\n")
+            build.apply_long_line_edge(path)
+            self.assertEqual(path.read_text(),
+                             "int maxhpos_short = MAXHPOS_PAL;\n"
+                             "static int maxhpos_previous = MAXHPOS_PAL;\n"
+                             "\t\tlinepos = (hpos + maxhpos_previous) * 2 + extrahpos;\n"
+                             "\tmaxhpos_previous = maxhpos;\n\tmaxhpos = maxhpos_short + lol;\n")
+            with self.assertRaises(ValueError):
+                build.apply_long_line_edge(path)
 
     def test_expansion_clock_patch_only_affects_the_a500(self):
         clock = ("\t\tif (p->bogomem_size || p->chipmem_size > 0x80000 || p->fastmem_size)\n"

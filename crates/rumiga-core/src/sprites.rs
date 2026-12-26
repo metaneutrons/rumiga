@@ -62,11 +62,12 @@ pub(crate) struct SpriteRaster {
     scale: usize,
     resolution: u16,
     aga: bool,
+    slots: u16,
 }
 
 impl SpriteRaster {
     // FS-UAE 3.2.35 custom.cpp expand_sprres and SPRxCTLPOS.
-    pub fn display(bplcon0: u16, bplcon3: u16, aga: bool) -> Self {
+    pub fn display(bplcon0: u16, bplcon3: u16, aga: bool, slots: u16) -> Self {
         let resolution = if aga {
             match (bplcon3 >> 6) & 3 {
                 0 => u16::from(bplcon0 & 0x40 != 0),
@@ -80,6 +81,7 @@ impl SpriteRaster {
             scale: 2,
             resolution,
             aga,
+            slots,
         }
     }
 
@@ -89,7 +91,7 @@ impl SpriteRaster {
         // FS-UAE 3.2.35 decide_sprites: positions 2..=9 can also
         // trigger before horizontal blank. Test before DIW_DDF_OFFSET.
         if x < self.left && fmode & 0x8080 == 0 && (2 * self.scale..=9 * self.scale).contains(&x) {
-            x += usize::from(crate::events::LINE_CLOCKS) * 2 * self.scale;
+            x += usize::from(self.slots) * 2 * self.scale;
         }
         x + usize::from(crate::playfield::DIW_DDF_OFFSET) * self.scale
     }
@@ -460,6 +462,7 @@ impl SpriteEngine {
             scale: usize::from(horizontal_scale),
             resolution: 0,
             aga: false,
+            slots: crate::events::LINE_CLOCKS,
         };
         self.visit_pixels(sprite_idx, raster, fmode, |x, pixel, _| {
             if let Some(dest) = line_buffer.get_mut(x) {
@@ -482,12 +485,12 @@ impl SpriteEngine {
     ) {
         let start = Self::hstart(&self.sprites[sprite_idx]);
         let h = if start < crate::playfield::DISPLAY_LEFT_HPOS {
-            start + crate::events::LINE_CLOCKS * 2
+            start + line.slots * 2
         } else {
             start
         };
         let mode = line.mixer_at(h, pf.mixer());
-        let raster = SpriteRaster::display(mode.bplcon0, mode.bplcon3, aga);
+        let raster = SpriteRaster::display(mode.bplcon0, mode.bplcon3, aga, line.slots);
         self.visit_pixels(sprite_idx, raster, pf.fmode, |x, pixel, attached| {
             if let Some(dest) = pixels.get_mut(x) {
                 dest.merge(pixel, attached);

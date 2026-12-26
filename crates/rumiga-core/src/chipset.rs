@@ -28,6 +28,12 @@ crate::state::device_state! {
         pub intreq: u16,
         /// The LOF latch adds one scanline to the current field.
         pub(crate) long_field: bool,
+        /// The current line has 228 colour clocks. NTSC toggles this at HSYNC.
+        pub(crate) long_line: bool,
+        /// LOL as VPOSR reports it. VPOSW changes it during a line.
+        pub(crate) lol: bool,
+        /// The previous line had 228 colour clocks. Its right edge is still open.
+        pub(crate) previous_long: bool,
         /// VPOSR and VHPOSR held while waiting for external sync.
         pub(crate) sync_latch: Option<(u16, u16)>,
         /// Vertical beam position, including the optional long-field line.
@@ -83,6 +89,9 @@ impl CustomChipState {
             intena: 0,
             intreq: 0,
             long_field: false,
+            long_line: false,
+            lol: false,
+            previous_long: false,
             sync_latch: None,
             vpos: 0,
             hpos: 0,
@@ -116,6 +125,8 @@ impl CustomChipState {
         ((self.long_field as u16) << 15)
             // FS-UAE 3.2.35 custom.cpp VPOSR, AGA Alice.
             | (if self.aga { 0x2300 } else { 0 })
+            // Only an ECS or later Agnus reports LOL.
+            | (if self.aga && self.lol { 0x80 } else { 0 })
             | self.video_standard.vposr_standard_bits()
             | ((self.vpos >> 8) & 1)
     }
@@ -141,16 +152,15 @@ impl CustomChipState {
         if let Some((high, low)) = self.sync_latch {
             return if offset == custom::VPOSR { high } else { low };
         }
-        let line = u64::from(crate::events::LINE_CLOCKS);
         let shifted = colour_clocks + 3;
         let lines = u64::from(self.video_standard.field_last_line(self.long_field)) + 1;
-        let v = (u64::from(self.vpos) + (shifted - 1) / line) % lines;
+        let v = (u64::from(self.vpos) + self.locate(shifted - 1).0) % lines;
         let v = u16::try_from(v).expect("field fits in u16");
         if offset == custom::VPOSR {
-            (self.vposr() & !1) | ((v >> 8) & 1)
+            let lol = self.lol != self.lol_after(self.locate(colour_clocks).0);
+            (self.vposr() & !1) ^ (u16::from(self.aga && lol) << 7) | ((v >> 8) & 1)
         } else {
-            let h = u16::try_from((shifted + 1) % line).expect("line fits in u16");
-            (v << 8) | h
+            (v << 8) | self.locate(shifted + 1).1
         }
     }
 
@@ -186,7 +196,7 @@ impl CustomChipState {
                 .saturating_sub(self.vpos)
                 + 1
         };
-        u32::from(lines) * u32::from(crate::events::LINE_CLOCKS) * 2 + 2
+        self.span(lines) * 2 + 2
     }
 
     // FS-UAE custom.cpp INTENA and INTREQ_0. Readback changes
@@ -253,11 +263,72 @@ impl CustomChipState {
 
     /// Advance beam position by one color clock. Returns true on vertical wrap.
     pub fn advance_beam(&mut self) -> bool {
-        if self.hpos >= HPOS_MAX {
+        if self.hpos + 1 >= self.line_slots(0) {
             return self.advance_scanline();
         }
         self.hpos += 1;
         false
+    }
+
+    // FS-UAE 3.2.35 and WinUAE 07491870 custom.cpp, islinetoggle. An NTSC
+    // Agnus adds one colour clock to every second line (LOL), across fields.
+    const fn toggles_lines(&self) -> bool {
+        matches!(self.video_standard, VideoStandard::Ntsc)
+    }
+
+    /// LOL in the line that starts `ahead` lines after the current one.
+    const fn lol_after(&self, ahead: u64) -> bool {
+        self.lol ^ (self.toggles_lines() && ahead % 2 == 1)
+    }
+
+    /// Colour clocks in the line that starts `ahead` lines after the current one.
+    pub(crate) const fn line_slots(&self, ahead: u64) -> u16 {
+        let long = if ahead == 0 {
+            self.long_line
+        } else {
+            self.lol_after(ahead)
+        };
+        crate::events::LINE_CLOCKS + long as u16
+    }
+
+    /// Colour clocks in `lines` consecutive lines, starting with the current one.
+    pub(crate) fn span(&self, lines: u16) -> u32 {
+        let Some(rest) = lines.checked_sub(1).map(u32::from) else {
+            return 0;
+        };
+        let long = if self.toggles_lines() {
+            rest.midpoint(u32::from(self.lol_after(1)))
+        } else {
+            0
+        };
+        u32::from(self.line_slots(0)) + rest * u32::from(crate::events::LINE_CLOCKS) + long
+    }
+
+    /// Split colour clocks since the start of the current line into the
+    /// number of completed lines and the position in the line reached.
+    pub(crate) fn locate(&self, slots: u64) -> (u64, u16) {
+        let current = u64::from(self.line_slots(0));
+        let (lines, h) = if slots < current {
+            (0, slots)
+        } else {
+            let first = u64::from(self.line_slots(1));
+            let pair = first + u64::from(self.line_slots(2));
+            let (pairs, rest) = ((slots - current) / pair, (slots - current) % pair);
+            if rest < first {
+                (pairs * 2 + 1, rest)
+            } else {
+                (pairs * 2 + 2, rest - first)
+            }
+        };
+        (lines, u16::try_from(h).expect("line fits in u16"))
+    }
+
+    /// Lines from the start of the current one to the next vertical sync.
+    pub(crate) fn lines_to_vsync(&self) -> u16 {
+        self.video_standard
+            .field_last_line(self.long_field)
+            .saturating_sub(self.vpos)
+            + 1
     }
 
     pub(crate) fn last_field_line(&self) -> bool {
@@ -266,6 +337,9 @@ impl CustomChipState {
 
     pub(crate) fn advance_scanline(&mut self) -> bool {
         self.hpos = 0;
+        self.previous_long = self.long_line;
+        self.lol = self.lol_after(1);
+        self.long_line = self.lol;
         if self.last_field_line() {
             self.vpos = 0;
             return true;
@@ -305,7 +379,14 @@ impl CustomChipState {
     /// Write a custom chip register by offset (0x000–0x1FE).
     pub fn write_register(&mut self, offset: u16, value: u16) {
         match offset {
-            custom::VPOSW => self.long_field = value & 0x8000 != 0,
+            custom::VPOSW => {
+                self.long_field = value & 0x8000 != 0;
+                // FS-UAE 3.2.35 VPOSW, CSMASK_ECS_AGNUS. The line in
+                // progress keeps its length until set_hpos.
+                if self.aga {
+                    self.lol = self.toggles_lines() && value & 0x80 != 0;
+                }
+            }
             custom::DMACON => {
                 apply_set_clear(&mut self.dmacon, value);
                 self.dmacon &= custom::DMA_CONTROL_MASK;
@@ -386,6 +467,121 @@ mod tests {
         assert!(!vblank);
         assert_eq!(state.hpos, 0);
         assert_eq!(state.vpos, 101);
+    }
+
+    // FS-UAE 3.2.35 set_hpos, maxhpos = maxhpos_short + lol. The Agnus
+    // counts to 227 on every second NTSC line and never on a PAL line.
+    #[test]
+    fn ntsc_lines_alternate_between_227_and_228_colour_clocks() {
+        for (standard, lengths) in [
+            (VideoStandard::Pal, [227, 227, 227]),
+            (VideoStandard::Ntsc, [227, 228, 227]),
+        ] {
+            let mut state = CustomChipState::new(standard);
+            for (line, length) in (0..).zip(lengths) {
+                assert_eq!(state.line_slots(0), length);
+                assert_eq!(state.vpos, line);
+                for _ in 0..length {
+                    state.advance_beam();
+                }
+            }
+            assert_eq!((state.vpos, state.hpos), (3, 0));
+        }
+    }
+
+    // FS-UAE 3.2.35 hsync_handler_pre toggles LOL on every line, so an odd
+    // field length inverts the order in the next field.
+    #[test]
+    fn long_lines_continue_across_fields() {
+        let mut state = CustomChipState::new(VideoStandard::Ntsc);
+        state.long_field = true;
+        while !state.advance_scanline() {}
+        assert!(state.long_line);
+        state.long_field = false;
+        while !state.advance_scanline() {}
+        assert!(state.long_line);
+    }
+
+    // FS-UAE 3.2.35 VHPOSR reads three slots ahead and wraps at maxhpos.
+    #[test]
+    fn beam_readback_reaches_227_on_a_long_line() {
+        let mut state = CustomChipState::new(VideoStandard::Ntsc);
+        state.vpos = 100;
+        for (long, h, expected) in [
+            (false, 222, 0x64e2),
+            (false, 223, 0x6400),
+            (true, 223, 0x64e3),
+            (true, 224, 0x6400),
+            (true, 225, 0x6401),
+            (true, 226, 0x6502),
+        ] {
+            (state.long_line, state.lol) = (long, long);
+            assert_eq!(state.beam_sample(custom::VHPOSR, h), expected, "{long} {h}");
+        }
+    }
+
+    // FS-UAE 3.2.35 VPOSR, CSMASK_ECS_AGNUS.
+    #[test]
+    fn only_alice_reports_the_long_line() {
+        let mut state = CustomChipState::new(VideoStandard::Ntsc);
+        state.lol = true;
+        assert_eq!(state.vposr(), 0x1000);
+        state.aga = true;
+        assert_eq!(state.vposr(), 0x3380);
+    }
+
+    // FS-UAE 3.2.35 VPOSR and hsync_handler_pre. MOVE.L VPOSR,D0 at the end
+    // of a line in the A1200 Kickstart 3.1 NTSC boot reads the next one.
+    #[test]
+    fn a_read_after_hsync_sees_the_toggled_lol() {
+        let mut state = CustomChipState::new(VideoStandard::Ntsc);
+        state.aga = true;
+        assert_eq!(state.beam_sample(custom::VPOSR, 226), 0x3300);
+        assert_eq!(state.beam_sample(custom::VPOSR, 227), 0x3380);
+        assert_eq!(state.beam_sample(custom::VPOSR, 227 + 228), 0x3300);
+    }
+
+    // FS-UAE 3.2.35 VPOSW and set_hpos. graphics.library clears LOL in
+    // every vertical blank. The line in progress keeps its length.
+    #[test]
+    fn vposw_sets_lol_from_the_next_line_on() {
+        for (aga, standard, next) in [
+            (true, VideoStandard::Ntsc, [228, 228, 227]),
+            (false, VideoStandard::Ntsc, [228, 227, 228]),
+            (true, VideoStandard::Pal, [227, 227, 227]),
+        ] {
+            let mut state = CustomChipState::new(standard);
+            state.aga = aga;
+            state.advance_scanline();
+            state.write_register(custom::VPOSW, 0);
+            for (ahead, length) in (0..).zip(next) {
+                assert_eq!(state.line_slots(ahead), length, "{aga} {ahead}");
+            }
+            let sum = u32::from(next.iter().sum::<u16>());
+            assert_eq!(state.span(3), sum);
+            assert_eq!(state.locate(u64::from(sum)), (3, 0));
+            state.advance_scanline();
+            assert_eq!(state.line_slots(0), next[1]);
+            state.write_register(custom::VPOSW, 0x80);
+            assert_eq!(state.vposr() & 0x80 != 0, aga && next[0] == 228);
+        }
+    }
+
+    #[test]
+    fn a_stall_over_several_ntsc_lines_splits_at_each_line_length() {
+        let mut state = CustomChipState::new(VideoStandard::Ntsc);
+        for long in [false, true] {
+            (state.long_line, state.lol) = (long, long);
+            let mut start = 0;
+            for line in 0..6_u16 {
+                assert_eq!(state.span(line), start);
+                let length = state.line_slots(u64::from(line));
+                let line = u64::from(line);
+                assert_eq!(state.locate(u64::from(start)), (line, 0));
+                start += u32::from(length);
+                assert_eq!(state.locate(u64::from(start) - 1), (line, length - 1));
+            }
+        }
     }
 
     #[test]

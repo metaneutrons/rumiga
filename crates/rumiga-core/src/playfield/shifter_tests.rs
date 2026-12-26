@@ -12,8 +12,8 @@ fn machine(config: MemoryConfig, bplcon0: u16) -> Emulator {
     machine.chipset.dmacon = 0x300;
     machine.chipset.vpos = 44;
     let pf = &mut machine.playfield;
-    pf.diwstrt = 0x2c81;
-    pf.diwstop = 0x2cc1;
+    pf.write_window(crate::custom::DIWSTRT, 0x2c81);
+    pf.write_window(crate::custom::DIWSTOP, 0x2cc1);
     pf.ddfstrt = 0x38;
     pf.ddfstop = 0xd0;
     pf.bplcon0 = bplcon0;
@@ -66,8 +66,8 @@ fn display_window_can_open_before_the_first_bitplane_load() {
 #[test]
 fn odd_and_even_planes_scroll_independently_across_word_boundaries() {
     let mut pf = PlayfieldState::new();
-    pf.diwstrt = 0x2c81;
-    pf.diwstop = 0x2cc1;
+    pf.write_window(crate::custom::DIWSTRT, 0x2c81);
+    pf.write_window(crate::custom::DIWSTOP, 0x2cc1);
     pf.ddfstrt = 0x38;
     pf.ddfstop = 0xd0;
     pf.bplcon0 = 0x2000;
@@ -86,8 +86,8 @@ fn dual_playfields_keep_their_own_colors_and_transparency() {
     // At x=74, PF1 has color 2 (BPL3) and PF2 has color 1 (BPL2).
     // Only PF2 remains at x=76. Both are transparent from x=78.
     let mut pf = PlayfieldState::new();
-    pf.diwstrt = 0x2c81;
-    pf.diwstop = 0x2cc1;
+    pf.write_window(crate::custom::DIWSTRT, 0x2c81);
+    pf.write_window(crate::custom::DIWSTOP, 0x2cc1);
     pf.ddfstrt = 0x38;
     pf.ddfstop = 0xd0;
     pf.bplcon0 = 0x4400;
@@ -196,7 +196,7 @@ fn sprite_priority_uses_raw_planes_before_palette_mapping() {
 fn unreachable_diw_stop_keeps_the_window_open_across_lines() {
     let mut m = machine(MemoryConfig::a500(), 0x1000);
     m.playfield.ddfstrt = 0x28;
-    m.playfield.diwstop = 0x2cd1;
+    m.playfield.write_window(crate::custom::DIWSTOP, 0x2cd1);
     m.memory.chip_ram_mut()[3] = 4;
     let first = render(&mut m, |_, _| {});
     assert_eq!(first[68], 0);
@@ -204,7 +204,7 @@ fn unreachable_diw_stop_keeps_the_window_open_across_lines() {
     m.playfield.bplpt[0] = 0;
     let second = render(&mut m, |_, _| {});
     assert_eq!(&second[67..71], &[0, 0xffff, 0xffff, 0]);
-    m.playfield.diwstop = 0x2cc7;
+    m.playfield.write_window(crate::custom::DIWSTOP, 0x2cc7);
     m.playfield.bplpt[0] = 0;
     assert_eq!(render(&mut m, |_, _| {})[68], 0xffff);
     m.playfield.bplpt[0] = 0;
@@ -217,12 +217,12 @@ fn unreachable_diw_stop_keeps_the_window_open_across_lines() {
 fn superhires_resets_the_window_even_when_diw_stop_is_unreachable() {
     let mut m = machine(MemoryConfig::a1200(), 0x1040);
     let pf = &mut m.playfield;
-    pf.diwstrt = 0x2c71;
-    pf.diwstop = 0x2cd1;
-    assert_eq!(pf.window_edges(true), (113, 465, false));
-    pf.horizontal_window(true);
-    assert_eq!(pf.window_edges(true), (113, 465, false));
-    pf.horizontal_window(true);
+    pf.write_window(crate::custom::DIWSTRT, 0x2c71);
+    pf.write_window(crate::custom::DIWSTOP, 0x2cd1);
+    assert_eq!(pf.window_edges(227, true), (113, 465, false));
+    pf.horizontal_window(227, true);
+    assert_eq!(pf.window_edges(227, true), (113, 465, false));
+    pf.horizontal_window(227, true);
 }
 
 // HRM chapter 3, Extra Half Brite. AGA fine positions and palette

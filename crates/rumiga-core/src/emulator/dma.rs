@@ -4,7 +4,6 @@
 use super::CustomBus;
 use crate::{
     blitter::ChipRamRead,
-    chipset::HPOS_MAX,
     copper::{CopperAction, CopperExecState},
     custom,
     playfield::{BitplaneDma, BitplaneLine, PaletteWrite},
@@ -51,8 +50,8 @@ impl CustomBus<'_> {
             | copper;
         let mut pending = requests;
         let slots = line_clock / 2;
-        if self.copper.enabled && slots >= u64::from(crate::events::LINE_CLOCKS) {
-            let h = (slots % u64::from(crate::events::LINE_CLOCKS)) as u16;
+        if self.copper.enabled && slots >= u64::from(self.chipset.line_slots(0)) {
+            let h = self.chipset.locate(slots).1;
             pending |= self.next_line_slot(previous, h).interrupts;
         }
         self.chipset.cpu_level(pending, delayed, line_clock)
@@ -65,7 +64,7 @@ impl CustomBus<'_> {
 
     pub(crate) fn advance_blitter_at(&mut self, clock: u64, clocks: u32) -> u16 {
         let spill =
-            (clock >= u64::from(crate::events::LINE_CLOCKS) * 2).then_some(self.line_start + clock);
+            (clock >= u64::from(self.chipset.line_slots(0)) * 2).then_some(self.line_start + clock);
         let requests = self.blitter.advance(
             self.memory.chip_ram_mut(),
             self.chipset.dmaen(custom::DMA_BLITTER),
@@ -93,7 +92,7 @@ impl CustomBus<'_> {
     // Strobe, refresh, sprites, bitplanes and Copper all precede the blitter
     // and CPU. Both arbiters must see the same owner across HSYNC.
     pub(crate) fn reserved_slot(&self, line: &BitplaneLine, h: u16, next_line: bool) -> bool {
-        if h == HPOS_MAX
+        if !next_line && h + 1 == self.chipset.line_slots(0)
             || matches!(h, 1 | 3 | 5)
             || self.floppy.owns_slot(h)
             || self.audio.owns_slot(h)
@@ -104,7 +103,7 @@ impl CustomBus<'_> {
             self.next_line_slot(line.spill.as_deref(), h).reserved
         } else {
             line.dma.plane(h).is_some()
-                || self.copper.wants_bus(h)
+                || self.copper.wants_bus(h, self.chipset.long_line)
                 || self.sprite_reserved(self.chipset, self.playfield, self.sprites, h)
         }
     }
@@ -131,11 +130,12 @@ impl CustomBus<'_> {
     }
 
     fn project_line(&self, raster: &mut SpillRaster, h: u16) -> SlotPrediction {
-        raster.clock += u64::from(crate::events::LINE_CLOCKS) * 2;
+        raster.clock += u64::from(raster.chips.line_slots(0)) * 2;
         let reads = ChipRamRead::projected(self.memory.chip_ram(), self.blitter);
         // The real scanline runner latches DIW before advancing VPOS.
         raster.pf.diw_active = raster.pf.vertical_window(&raster.chips);
         let restart = raster.chips.advance_scanline();
+        let length = raster.chips.line_slots(0);
         let mut display = BitplaneDma::default();
         if restart {
             raster.copper.restart_vertical_blank();
@@ -144,10 +144,10 @@ impl CustomBus<'_> {
         // Use the same DDF comparator as the real line. A Copper MOVE
         // before DDFSTRT can enable planes that were off at HSYNC.
         let mut clock = 0;
-        for slot in 0..h.min(HPOS_MAX) {
+        for slot in 0..h.min(length - 1) {
             // Carry sprite control pairs forward only when retaining a
             // complete line. A new VSTOP can reserve slots many lines later.
-            if h == crate::events::LINE_CLOCKS && self.memory.timed_sprite_dma() {
+            if h == length && self.memory.timed_sprite_dma() {
                 raster.sprites.clock_slot_at(
                     &raster.chips,
                     &raster.pf,
@@ -156,11 +156,11 @@ impl CustomBus<'_> {
                     self.line_start + raster.clock + u64::from(slot) * 2,
                 );
             }
-            if !super::CopperState::clock_slot(slot) {
+            if !super::CopperState::clock_slot(slot, raster.chips.long_line) {
                 continue;
             }
             if !raster.copper.enabled || raster.copper.state == CopperExecState::Idle {
-                if h == crate::events::LINE_CLOCKS && raster.chips.dmaen(custom::DMA_SPRITE) {
+                if h == length && raster.chips.dmaen(custom::DMA_SPRITE) {
                     continue;
                 }
                 break;
@@ -182,8 +182,9 @@ impl CustomBus<'_> {
         }
         display.prepare(&raster.pf, &raster.chips, clock..u32::from(h) * 2 + 1);
         SlotPrediction {
-            reserved: display.plane(h).is_some()
-                || raster.copper.wants_bus(h)
+            reserved: h + 1 == length
+                || display.plane(h).is_some()
+                || raster.copper.wants_bus(h, raster.chips.long_line)
                 || self.sprite_reserved(&raster.chips, &raster.pf, &raster.sprites, h),
             interrupts: raster.chips.intreq,
         }
@@ -205,9 +206,14 @@ impl CustomBus<'_> {
             sprites,
             ..
         } = raster;
-        let Some(CopperAction::WriteRegister { offset, value }) =
-            copper.dma_slot_at(reads, chips.vpos, slot, self.blitter.busy, clock)
-        else {
+        let Some(CopperAction::WriteRegister { offset, value }) = copper.dma_slot_at(
+            reads,
+            chips.vpos,
+            slot,
+            chips.long_line,
+            self.blitter.busy,
+            clock,
+        ) else {
             return;
         };
         match offset {
@@ -276,7 +282,8 @@ impl CustomBus<'_> {
             // transfer. Check DDFSTRT just once for that whole interval.
             let until = if copper { clock + elapsed } else { end };
             line.dma.prepare(self.playfield, self.chipset, clock..until);
-            let next_line = clock >= u32::from(crate::events::LINE_CLOCKS) * 2;
+            let (lines, h) = self.chipset.locate(u64::from(clock / 2));
+            let next_line = lines > 0;
             let blit = advance_devices && self.blitter.active();
             let sprites = SpriteEngine::overlaps_dma_window(clock, end)
                 && self.memory.timed_sprite_dma()
@@ -291,8 +298,6 @@ impl CustomBus<'_> {
                 }
                 break;
             }
-            let h = u16::try_from((clock / 2) % u32::from(crate::events::LINE_CLOCKS))
-                .expect("horizontal position");
             let stalled =
                 blit && self.blitter.needs_free_slot() && self.reserved_slot(line, h, next_line);
             // The 020 can write AUDxPER between the two halves of a
@@ -320,7 +325,7 @@ impl CustomBus<'_> {
             if !next_line && self.copper_at_slot_end {
                 self.copper.advance_ipl(elapsed);
             }
-            if !next_line && h < HPOS_MAX {
+            if !next_line && h + 1 < self.chipset.line_slots(0) {
                 let first_half = clock.is_multiple_of(2);
                 let copper_due = if self.copper_at_slot_end {
                     (clock + elapsed).is_multiple_of(2)
@@ -341,7 +346,10 @@ impl CustomBus<'_> {
                     if first_half {
                         self.fetch_plane(line, h, plane, clock);
                     }
-                } else if copper && copper_due && crate::copper::CopperState::clock_slot(h) {
+                } else if copper
+                    && copper_due
+                    && crate::copper::CopperState::clock_slot(h, self.chipset.long_line)
+                {
                     self.copper_slot(h, line, clock);
                 }
             }
@@ -359,18 +367,24 @@ impl CustomBus<'_> {
             clock += elapsed;
             if next_line
                 && advance_devices
-                && clock.is_multiple_of(u32::from(crate::events::LINE_CLOCKS) * 2)
+                && clock.is_multiple_of(2)
+                && self.chipset.locate(u64::from(clock / 2)).1 == 0
             {
-                // A nasty blit can hold the CPU through multiple lines.
-                // Latch fresh Paula grants and carry the Copper across VSYNC.
-                self.audio.hsync();
-                let raster = line
-                    .spill
-                    .get_or_insert_with(|| alloc::boxed::Box::new(self.raster()));
-                self.project_line(raster, crate::events::LINE_CLOCKS);
+                self.begin_stalled_line(line);
             }
         }
         requests
+    }
+
+    // A nasty blit can hold the CPU through multiple lines.
+    // Latch fresh Paula grants and carry the Copper across VSYNC.
+    fn begin_stalled_line(&mut self, line: &mut BitplaneLine) {
+        self.audio.hsync();
+        let raster = line
+            .spill
+            .get_or_insert_with(|| alloc::boxed::Box::new(self.raster()));
+        let length = raster.chips.line_slots(1);
+        self.project_line(raster, length);
     }
 
     fn copper_slot(&mut self, h: u16, line: &mut BitplaneLine, clock: u32) {
@@ -380,6 +394,7 @@ impl CustomBus<'_> {
             &reads,
             self.chipset.vpos,
             h,
+            self.chipset.long_line,
             self.blitter.busy,
             self.line_start + u64::from(clock),
         ) else {
@@ -596,7 +611,7 @@ mod tests {
         e.chipset.vpos = 50;
         e.chipset.dmacon = 0x380;
         e.playfield.diw_active = true;
-        e.playfield.diwstop = 0xfdd1;
+        e.playfield.write_window(crate::custom::DIWSTOP, 0xfdd1);
         e.playfield.ddfstrt = 0x38;
         e.playfield.ddfstop = 0xd0;
         e.playfield.bplcon0 = 0x4200;
@@ -669,8 +684,8 @@ mod tests {
         e.chipset.vpos = 256;
         e.chipset.dmacon = 0x320;
         e.sprites.sprites[7].ctl = 0xd9a6;
-        e.playfield.diwstrt = 0x2481;
-        e.playfield.diwstop = 0x2fc1;
+        e.playfield.write_window(crate::custom::DIWSTRT, 0x2481);
+        e.playfield.write_window(crate::custom::DIWSTOP, 0x2fc1);
         e.playfield.diw_active = true;
         e.playfield.ddfstrt = 0x30;
         e.playfield.fmode = 15;
@@ -731,8 +746,8 @@ mod tests {
     fn spill_uses_the_vertical_window_latched_at_hsync() {
         let mut e = Emulator::new(MemoryConfig::a500());
         e.chipset.dmacon = 0x300;
-        e.playfield.diwstrt = 0x2881;
-        e.playfield.diwstop = 0xfdd1;
+        e.playfield.write_window(crate::custom::DIWSTRT, 0x2881);
+        e.playfield.write_window(crate::custom::DIWSTOP, 0xfdd1);
         e.playfield.ddfstrt = 0x28;
         e.playfield.ddfstop = 0xd8;
         e.playfield.bplcon0 = 0x5000;
@@ -759,8 +774,8 @@ mod tests {
         let mut e = Emulator::new(MemoryConfig::a500());
         e.chipset.vpos = 43;
         e.chipset.dmacon = 0x380;
-        e.playfield.diwstrt = 0x2c81;
-        e.playfield.diwstop = 0x40c1;
+        e.playfield.write_window(crate::custom::DIWSTRT, 0x2c81);
+        e.playfield.write_window(crate::custom::DIWSTOP, 0x40c1);
         e.playfield.ddfstrt = 0x3c;
         e.playfield.ddfstop = 0xd4;
         e.playfield.bplcon0 = 0x0200;
@@ -791,8 +806,8 @@ mod tests {
             let mut e = Emulator::new(MemoryConfig::a500());
             e.chipset.vpos = 26;
             e.chipset.dmacon = 0x300;
-            e.playfield.diwstrt = 0x1a81;
-            e.playfield.diwstop = 0x40c1;
+            e.playfield.write_window(crate::custom::DIWSTRT, 0x1a81);
+            e.playfield.write_window(crate::custom::DIWSTOP, 0x40c1);
             e.playfield.ddfstrt = 0x38;
             e.playfield.ddfstop = 0xd0;
             e.playfield.bplcon0 = mode;

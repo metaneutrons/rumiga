@@ -38,7 +38,7 @@ Every value is sourced from `WinUAE`, which the display geometry constants in
 | Value | `WinUAE` symbol | PAL | NTSC |
 | --- | --- | --- | --- |
 | Total scanlines | `MAXVPOS_PAL` / `MAXVPOS_NTSC` | 312 | 262 |
-| Colour clocks per line | `MAXHPOS_PAL` / `MAXHPOS_NTSC` | 227 | 227 |
+| Colour clocks per line | `maxhpos_short` + `lol` | 227 | 227 and 228 in turn |
 | Colour clock | `CHIPSET_CLOCK_PAL` / `CHIPSET_CLOCK_NTSC` | 3 546 895 Hz | 3 579 545 Hz |
 | Active height | `AMIGA_HEIGHT_MAX_PAL` / `AMIGA_HEIGHT_MAX_NTSC` | 576/2 = 288 | 486/2 = 243 |
 | First line after vertical blank | `VBLANK_ENDLINE_PAL` / `VBLANK_ENDLINE_NTSC` | 26 | 21 |
@@ -86,7 +86,7 @@ profile, as it did before.
 
 The frame period is now standard-dependent, so a shell that paces against
 `Emulator::frame_period`, as ADR-0011 requires, follows the standard with no further
-change. An NTSC frame is 16.615 ms, implying 60.19 Hz.
+change. An NTSC frame averages 16.652 ms, implying 60.05 Hz.
 
 ## Alternatives
 
@@ -104,7 +104,8 @@ implement a standard halfway, and the beam wrap and frame length must agree or t
 beam drifts.
 
 Rounding the NTSC frame to 60 Hz or to broadcast NTSC's 59.94 Hz was rejected. The
-Amiga's NTSC frame is 227 × 262 colour clocks at 3 579 545 Hz, which is 60.19 Hz.
+Amiga's NTSC frame averages 227.5 × 262 colour clocks at 3 579 545 Hz, which is
+60.05 Hz.
 Both of the usual figures are wrong for this machine, as ADR-0011 records for PAL.
 
 Keeping the two `VPOSR` implementations and adding the standard bit to each was

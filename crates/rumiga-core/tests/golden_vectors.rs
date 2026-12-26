@@ -798,6 +798,7 @@ mod winuae_playfield_rendering_golden_vectors {
         pf.bplcon0 = 0x1000; // 1 plane
         pf.diwstrt = 0x2C81;
         pf.diwstop = 0x2CC1;
+        pf.diwhigh_written = false;
         pf.color[0] = 0x0000;
         pf.color[1] = 0x0FFF;
 
@@ -829,6 +830,7 @@ mod winuae_playfield_rendering_golden_vectors {
         pf.bplcon0 = 0x4000; // 4 planes
         pf.diwstrt = 0x2C81;
         pf.diwstop = 0x2CC1;
+        pf.diwhigh_written = false;
 
         // Set color 15 (all planes set) to a known value
         pf.color[15] = 0x0F0F; // purple

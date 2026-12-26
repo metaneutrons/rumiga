@@ -20,8 +20,8 @@ fn dual_line_with_move(priority: u16, reg: u16, value: u16) -> [u16; 2] {
     m.chipset.vpos = first;
     m.chipset.dmacon = custom::DMA_MASTER | custom::DMA_BITPLANE;
     let pf = &mut m.playfield;
-    pf.diwstrt = (first << 8) | 0x81;
-    pf.diwstop = 0x2cc1;
+    pf.write_window(crate::custom::DIWSTRT, (first << 8) | 0x81);
+    pf.write_window(crate::custom::DIWSTOP, 0x2cc1);
     pf.ddfstrt = 0x30;
     pf.ddfstop = 0xd0;
     pf.bplcon0 = 0x2600;

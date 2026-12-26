@@ -160,10 +160,16 @@ struct ChipsetStateV1 {
     color: [u16; 32],
     #[serde(with = "VideoStandardV1")]
     video_standard: VideoStandard,
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(default)]
     aga: bool,
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(default)]
     ipl_writes: [(u64, u16, u16); 2],
+    #[serde(default)]
+    long_line: bool,
+    #[serde(default)]
+    lol: bool,
+    #[serde(default)]
+    previous_long: bool,
 }
 
 #[derive(Serialize, Deserialize)]
