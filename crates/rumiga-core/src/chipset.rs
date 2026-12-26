@@ -126,18 +126,11 @@ impl CustomChipState {
         self.raster
     }
 
-    // Keep the historical digest for short lines and the reset raster.
     pub(crate) fn write_raster_digest(&self, digest: &mut crate::digest::StateDigest) {
         let line = [self.long_line, self.lol, self.previous_long].map(u16::from);
-        if line != [0; 3] {
-            digest.write_u16(2);
-            digest.write_u16_slice(&line);
-        }
-        if self.raster != self.video_standard || self.beamcon0 != self.video_standard.beamcon0() {
-            digest.write_u16(3);
-            digest.write_u16(self.raster.digest_tag());
-            digest.write_u16(self.beamcon0);
-        }
+        digest.write_u16_slice(&line);
+        digest.write_u16(self.raster.digest_tag());
+        digest.write_u16(self.beamcon0);
     }
 
     // FS-UAE 3.2.35 custom.cpp, vsync_handler_post and init_hz. The line

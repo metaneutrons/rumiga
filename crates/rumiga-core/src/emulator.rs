@@ -1289,12 +1289,10 @@ impl Emulator {
         }
         digest.write_u64(self.total_cycles);
         digest.write_u32(self.cpu_lead);
-        if self.cpu_clock != CpuClock::default() {
-            digest.write_u32(self.cpu_clock.phase);
-            digest.write_u32(self.cpu_clock.origin);
-            digest.write_u32(self.cpu_clock.overlap);
-            digest.write_u32(u32::from(self.cpu_clock.data_overlap));
-        }
+        digest.write_u32(self.cpu_clock.phase);
+        digest.write_u32(self.cpu_clock.origin);
+        digest.write_u32(self.cpu_clock.overlap);
+        digest.write_u32(u32::from(self.cpu_clock.data_overlap));
         if self.memory.stock_020() {
             for (until, enable, request) in self.chipset.ipl_writes {
                 if until != 0 {
@@ -1326,24 +1324,14 @@ impl Emulator {
         digest.write_u16(self.chipset.hpos);
         digest.write_u16(self.chipset.video_standard().digest_tag());
         digest.write_u64(self.frames_run);
-        // Keep the historical digest for the reset latch values. Once either
-        // video latch is active, include the complete pending edge so states
-        // with equal rendered pixels but different future palette behavior
-        // remain distinguishable.
-        if self.playfield.horizontal_open
-            || self.playfield.right_edge.iter().any(|&source| source != 0)
-        {
-            digest.write_u16(1);
-            digest.write_u16(u16::from(self.playfield.horizontal_open));
-            digest.write_u16_slice(&self.playfield.right_edge);
-        }
+        // States with equal pixels can differ in the pending right edge.
+        digest.write_u16(u16::from(self.playfield.horizontal_open));
+        digest.write_u16_slice(&self.playfield.right_edge);
         self.chipset.write_raster_digest(&mut digest);
         let collisions = self.playfield.collisions;
-        if collisions != playfield::Collisions::default() {
-            digest.write_u16(collisions.data);
-            digest.write_u16(collisions.control);
-            digest.write_u16(collisions.control2);
-        }
+        digest.write_u16(collisions.data);
+        digest.write_u16(collisions.control);
+        digest.write_u16(collisions.control2);
         // Pending input is machine state. Without it two runs that differ only in a
         // queued keystroke would be reported as identical, which would make the
         // replay determinism claim vacuous.
@@ -1361,10 +1349,8 @@ impl Emulator {
         digest.write_u16(u16::from(self.mouse_left));
         digest.write_u16(u16::from(self.mouse_right));
         let stick = self.memory.read_custom_reg(custom::JOY1DAT);
-        if stick != 0 || self.memory.joystick_fire {
-            digest.write_u16(stick);
-            digest.write_u16(u16::from(self.memory.joystick_fire));
-        }
+        digest.write_u16(stick);
+        digest.write_u16(u16::from(self.memory.joystick_fire));
         {
             let cia = self.memory.cia.borrow();
             digest.write_u16(u16::from_le_bytes([cia.bus_phase, cia.timer_phase]));
@@ -1862,7 +1848,7 @@ mod tests {
     ///
     /// The state digest includes CIA timing, LOF, the data bus and CPU lead at the boundary.
     /// The frame digest stays constant because the fixture renders no frame.
-    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0x8e27_f5dd_c6cc_7024, 0x42a5_a130_53f1_6d25);
+    const BLIT_FIXTURE_DIGEST: (u64, u64) = (0x0608_100d_385b_ff2c, 0x42a5_a130_53f1_6d25);
 
     #[test]
     fn both_runtime_profiles_reach_the_pinned_state() {

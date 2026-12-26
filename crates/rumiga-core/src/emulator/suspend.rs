@@ -124,7 +124,6 @@ impl SuspendedMachine {
             floppy: self.state.floppy.into_device(),
             audio: {
                 let mut audio = self.state.audio.into_device();
-                audio.restore_reloads();
                 audio.restore_levels(self.state.total_cycles, adkcon);
                 audio
             },

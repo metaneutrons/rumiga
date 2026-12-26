@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Fabian Schmieder
 
 //! Rumiga state v1. Field order, enum variants and array dimensions are wire
-//! format. Bump VERSION for incompatible changes. No host paths or handles.
+//! format. During development they change without a new VERSION, and older
+//! images are rejected. No host paths or handles.
 
 mod v1;
 use core::fmt;

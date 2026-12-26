@@ -105,8 +105,7 @@ sources, including half-bright and sprite-bank selection, in the existing
 The [collision detector](crates/rumiga-core/src/playfield/collision.rs) shares
 the renderer's walk along the line. Reading `CLXDAT` or writing `CLXCON` first
 evaluates the pixels up to the beam. The renderer evaluates the rest of the
-line. Desktop v1 stores the masks and pending bits as an optional last field,
-so older snapshots still load. CPUs without a timed raster see whole lines.
+line. Desktop v1 stores the masks and pending bits. CPUs without a timed raster see whole lines.
 
 [Paula](crates/rumiga-core/src/audio/dma.rs) has one state machine for DMA,
 manual playback and `ADKCON` modulation, clocked with the chip bus. CPU and
@@ -294,7 +293,7 @@ prefetch queue, pending bus and exception state, raw 80-bit FP registers,
 address translation caches and pipeline timing at instruction boundaries.
 Version 1 also includes the data bus, CPU clocks carried into the next
 scanline, long-field latch, CIA bus phase, timer startup delays, TOD run
-state, Copper comparison delay and pending CIA interrupt delays. Earlier development images, including the
-m68k 0.1.5 layout, are incompatible. Tests pin the stock A500
+state, Copper comparison delay and pending CIA interrupt delays. The layout changes during development without
+a new version number, and images from earlier builds are rejected. Tests pin the stock A500
 layout and populated A500 and A1200 images.
 This is a Rumiga-specific format and cannot import UAE save states.

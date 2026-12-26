@@ -32,16 +32,13 @@ pub struct AudioDma {
     /// `AUDxVOL` as of the last period reload.
     pub output_volume: [u8; NUM_CHANNELS],
     /// Requests that also reload the pointer in bits 0 to 3, the same for
-    /// grants in bits 4 to 7. Or [`Self::UNKNOWN_RELOADS`].
+    /// grants in bits 4 to 7.
     pub reloads: u8,
     /// Last word each channel put out. A volume modulator repeats it.
     pub words: [u16; NUM_CHANNELS],
 }
 
 impl AudioDma {
-    /// Marks a snapshot from before `reloads` existed.
-    pub const UNKNOWN_RELOADS: u8 = u8::MAX;
-
     // UAE setdr. Paula decides on the reload when it asks for the word.
     fn request(&mut self, channel: usize, reload: bool) {
         self.requests |= 1 << channel;
@@ -104,20 +101,6 @@ impl AudioState {
                 ch.phase = AudioPhase::Idle;
             }
         }
-    }
-
-    /// Older snapshots do not say which requests reload the pointer.
-    pub(crate) fn restore_reloads(&mut self) {
-        if self.dma.reloads != AudioDma::UNKNOWN_RELOADS {
-            return;
-        }
-        let mut reload = 0;
-        for (i, ch) in self.channels.iter().enumerate() {
-            if ch.phase == AudioPhase::Prime || ch.len_counter == 1 {
-                reload |= 1 << i;
-            }
-        }
-        self.dma.reloads = reload & self.dma.requests | (reload & self.dma.grants) << 4;
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -572,20 +555,6 @@ mod tests {
             audio.tick_dma(12, &[0; 16], 0, 0, false);
             assert_eq!(audio.channels[0].ptr, if reload { 10 } else { 6 });
         }
-    }
-
-    #[test]
-    fn older_snapshots_derive_the_pointer_reloads() {
-        let mut audio = playing(1, 0);
-        audio.channels[0].phase = AudioPhase::Prime;
-        audio.channels[1].len_counter = 1;
-        audio.dma.requests = 0b0101;
-        audio.dma.grants = 0b0010;
-        audio.dma.reloads = AudioDma::UNKNOWN_RELOADS;
-        audio.restore_reloads();
-        assert_eq!(audio.dma.reloads, 0b0010_0001);
-        audio.restore_reloads();
-        assert_eq!(audio.dma.reloads, 0b0010_0001);
     }
 
     // UAE usehacks(). Only processors faster than the 68000 restart.

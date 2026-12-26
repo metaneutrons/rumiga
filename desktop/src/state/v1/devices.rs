@@ -33,7 +33,6 @@ struct MemoryConfigV1 {
     gayle_cia_decode: bool,
     #[serde(with = "VideoStandardV1")]
     video_standard: VideoStandard,
-    #[serde(default, skip_serializing_if = "super::is_default")]
     aga: bool,
 }
 
@@ -72,7 +71,6 @@ pub(super) struct MemoryStateV1 {
     ide: AtaController,
     #[serde(with = "A2065StateV1")]
     a2065: A2065State,
-    #[serde(default, skip_serializing_if = "super::is_default")]
     joystick_fire: bool,
 }
 
@@ -237,7 +235,6 @@ struct CiaPairV1 {
     cia_a: CiaState,
     #[serde(with = "CiaStateV1")]
     cia_b: CiaState,
-    #[serde(default, skip_serializing_if = "super::is_default")]
     timer_phase: u8,
 }
 
@@ -273,7 +270,6 @@ pub(super) struct FloppyStateV1 {
     speed_percent: u16,
     dma_word_accumulator: u32,
     write_buffer: Vec<u16>,
-    #[serde(default)]
     ntsc: bool,
 }
 

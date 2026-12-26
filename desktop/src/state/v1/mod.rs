@@ -57,10 +57,7 @@ pub(super) struct MachineStateV1 {
     events: SchedulerState,
     #[serde(with = "CopperStateV1")]
     copper: CopperState,
-    #[serde(
-        serialize_with = "serialize_playfield",
-        deserialize_with = "PlayfieldStateV1::deserialize"
-    )]
+    #[serde(with = "PlayfieldStateV1")]
     playfield: PlayfieldState,
     #[serde(with = "BlitterSnapshotV1")]
     blitter: BlitterSnapshot,
@@ -95,7 +92,7 @@ pub(super) struct MachineStateV1 {
     mouse_right: bool,
     mouse_x_counter: u8,
     mouse_y_counter: u8,
-    #[serde(default, with = "CpuTimingV1", skip_serializing_if = "is_default")]
+    #[serde(with = "CpuTimingV1")]
     cpu_timing: CpuTiming,
 }
 
@@ -160,25 +157,14 @@ struct ChipsetStateV1 {
     color: [u16; 32],
     #[serde(with = "VideoStandardV1")]
     video_standard: VideoStandard,
-    #[serde(default)]
     aga: bool,
-    #[serde(default)]
     ipl_writes: [(u64, u16, u16); 2],
-    #[serde(default)]
     long_line: bool,
-    #[serde(default)]
     lol: bool,
-    #[serde(default)]
     previous_long: bool,
-    #[serde(default, with = "VideoStandardV1")]
+    #[serde(with = "VideoStandardV1")]
     raster: VideoStandard,
-    #[serde(default = "pal_beamcon0")]
     beamcon0: u16,
-}
-
-// Images without the register come from a machine with a fixed raster.
-fn pal_beamcon0() -> u16 {
-    VideoStandard::Pal.beamcon0()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -215,14 +201,7 @@ struct BlitterSnapshotV1 {
     bltbhold: u16,
     busy: bool,
     done: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     spill_writes: Vec<(u32, u64, u16)>,
-}
-
-// Only trailing, reset latches may be omitted from v1 sequences.
-// The core validates the Copper mask and delay as an inseparable pair.
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -237,9 +216,7 @@ struct CopperStateV1 {
     state: CopperExecState,
     enabled: bool,
     danger: bool,
-    #[serde(default, skip_serializing_if = "is_default")]
     irq_mask: u16,
-    #[serde(default, skip_serializing_if = "is_default")]
     irq_delay: u8,
 }
 
@@ -260,45 +237,32 @@ enum CopperExecStateV1 {
     WaitLoad,
 }
 
-// The v1 tuple can omit trailing defaults only. Keep the original
-// palette-only layout when the latches, the edge and the collisions are clear.
-macro_rules! playfield_layout {
-    ($name:ident, $($derive:ident),+ ; $($latch:meta),* ; $($edge:meta),*) => {
-        #[derive($($derive),+)]
-        #[serde(remote = "PlayfieldState")]
-        struct $name {
-            bplcon0: u16,
-            bplcon1: u16,
-            bplcon2: u16,
-            ddfstrt: u16,
-            ddfstop: u16,
-            diwstrt: u16,
-            diwstop: u16,
-            diw_active: bool,
-            diwhigh: u16,
-            bplcon3: u16,
-            bplcon4: u16,
-            fmode: u16,
-            bplpt: [u32; 8],
-            bpldat: [u16; 8],
-            color: [u16; 32],
-            #[serde(with = "super::fixed")]
-            color_aga: [u32; 256],
-            $(#[$latch])*
-            diwhigh_written: bool,
-            $(#[$latch])*
-            horizontal_open: bool,
-            $(#[$edge])*
-            right_edge: [u16; 30],
-            #[serde(default, with = "CollisionsV1", skip_serializing_if = "is_default")]
-            collisions: Collisions,
-        }
-    };
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "PlayfieldState")]
+struct PlayfieldStateV1 {
+    bplcon0: u16,
+    bplcon1: u16,
+    bplcon2: u16,
+    ddfstrt: u16,
+    ddfstop: u16,
+    diwstrt: u16,
+    diwstop: u16,
+    diw_active: bool,
+    diwhigh: u16,
+    bplcon3: u16,
+    bplcon4: u16,
+    fmode: u16,
+    bplpt: [u32; 8],
+    bpldat: [u16; 8],
+    color: [u16; 32],
+    #[serde(with = "super::fixed")]
+    color_aga: [u32; 256],
+    diwhigh_written: bool,
+    horizontal_open: bool,
+    right_edge: [u16; 30],
+    #[serde(with = "CollisionsV1")]
+    collisions: Collisions,
 }
-
-playfield_layout!(PlayfieldStateV1, Serialize, Deserialize; serde(default, skip_serializing_if = "core::ops::Not::not"); serde(default, skip_serializing_if = "is_default"));
-playfield_layout!(PlayfieldWithEdge, Serialize;; serde(skip_serializing_if = "is_default"));
-playfield_layout!(PlayfieldWithCollisions, Serialize;;);
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Collisions")]
@@ -306,19 +270,6 @@ struct CollisionsV1 {
     data: u16,
     control: u16,
     control2: u16,
-}
-
-fn serialize_playfield<S: serde::Serializer>(
-    pf: &PlayfieldState,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    if !is_default(&pf.collisions) {
-        PlayfieldWithCollisions::serialize(pf, serializer)
-    } else if !pf.horizontal_open && is_default(&pf.right_edge) {
-        PlayfieldStateV1::serialize(pf, serializer)
-    } else {
-        PlayfieldWithEdge::serialize(pf, serializer)
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -386,7 +337,7 @@ pub(super) struct AudioChannelV1 {
     high_byte: bool,
     dma_enabled: bool,
     irq_pending: bool,
-    #[serde(default, with = "AudioPhaseV1", skip_serializing_if = "is_default")]
+    #[serde(with = "AudioPhaseV1")]
     phase: AudioPhase,
 }
 
@@ -403,16 +354,9 @@ struct AudioDmaV1 {
     irq_delay: [u8; 4],
     requests: u8,
     grants: u8,
-    #[serde(default)]
     output_volume: [u8; 4],
-    #[serde(default = "unknown_reloads")]
     reloads: u8,
-    #[serde(default)]
     words: [u16; 4],
-}
-
-fn unknown_reloads() -> u8 {
-    AudioDma::UNKNOWN_RELOADS
 }
 
 #[derive(Serialize, Deserialize)]
@@ -427,7 +371,7 @@ struct AudioSnapshotV1 {
     filter_state_r: f32,
     filter_active: bool,
     filter_initialized: bool,
-    #[serde(default, with = "AudioDmaV1", skip_serializing_if = "is_default")]
+    #[serde(with = "AudioDmaV1")]
     dma: AudioDma,
     #[serde(skip)]
     log: AudioLog,
