@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Compare a fresh WinUAE Unix capture with Rumiga, from cold boot."""
 import argparse
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import shutil
 import subprocess  # nosec B404
@@ -19,6 +19,13 @@ ROMS = {
     A500: "ee05862d8102a08436ac4056da7d549db31625c7d47b24dfb7b3c9a5c113ca53",
     A1200: "6d43840d4099a74170ea0f0425b6257c3891ebcaa39c4d1840075a9ab22b5707",
 }
+
+
+@dataclass(frozen=True)
+class Extra:
+    """Settings and environment that a run adds to the common configuration."""
+    settings: tuple[str, ...] = ()
+    env: dict[str, str] = field(default_factory=dict)
 
 
 def prefix(level, fields, run):
@@ -58,9 +65,9 @@ def settings(machine, run):
             "blitter_cycle_exact=true")
 
 
-def capture(run, output, machine, disk, replay, pixels, extra=(), audio=None, env_extra=None):
+def capture(run, output, machine, disk, replay, pixels, extra=Extra(), audio=None):
     shutil.copyfile(disk, run / "boot.adf")
-    env = {**trace_env(replay, disk, run), **(env_extra or {})}
+    env = {**trace_env(replay, disk, run), **extra.env}
     env.update(HOME=str(run), XDG_CONFIG_HOME=str(run), XDG_DATA_HOME=str(run),
                SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy", SDL_RENDER_DRIVER="software",
                SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", RUMIGA_CPU=str(machine.cpu))
@@ -70,7 +77,7 @@ def capture(run, output, machine, disk, replay, pixels, extra=(), audio=None, en
         env["RUMIGA_AUDIO"] = str(audio)
     trace = run / ("winuae-rgb565.bin" if pixels else "winuae-full.bin")
     env["RUMIGA_TRACE"] = str(trace)
-    options = (*settings(machine, run), *extra)
+    options = (*settings(machine, run), *extra.settings)
     log = output / "winuae.log"
     with log.open("wb") as stream:
         try:

@@ -12,7 +12,7 @@ import subprocess  # nosec B404
 import tempfile
 
 from build_reference import OUT, REVISION, verify_build
-from run import capture
+from run import Extra, capture
 from compare import run_candidate
 from record import A1200, ADF_SIZE, Replay, trace_env
 
@@ -61,8 +61,8 @@ def run_comparison(hdf, rom, fields, check):
         eject = {"RUMIGA_DF0_AT_1": ""}
         reference_disk, candidate_disk = run / "winuae.hdf", run / "rumiga.hdf"
         shutil.copyfile(hdf, reference_disk)
-        reference = capture(run, output, machine, blank, replay, True, env_extra=eject, extra=(
-            f"hardfile2=rw,:{reference_disk},0,0,0,{SECTOR},0,,ide0_mainboard,0",))
+        reference = capture(run, output, machine, blank, replay, True, Extra(
+            (f"hardfile2=rw,:{reference_disk},0,0,0,{SECTOR},0,,ide0_mainboard,0",), eject))
         candidate = output / "pixel-differences.csv"
         env = {**trace_env(replay), **eject, "RUMIGA_HDF": str(hdf),
                "RUMIGA_HDF_RESULT": str(candidate_disk)}
