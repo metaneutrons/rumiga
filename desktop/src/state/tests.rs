@@ -9,7 +9,7 @@ fn v1_stock_image_has_a_stable_wire_layout() {
     let image = encode_state(Emulator::new(MemoryConfig::a500()).suspend().state()).unwrap();
     let (body, crc) = image.split_last_chunk::<4>().unwrap();
     assert_eq!(&body[..10], b"RUMIGAST\x01\x00");
-    assert_eq!(u32::from_le_bytes(*crc), 286_170_547);
+    assert_eq!(u32::from_le_bytes(*crc), 2_052_732_031);
 }
 
 #[test]
@@ -82,8 +82,8 @@ fn v1_populated_images_survive_restore_and_continued_execution() {
     // The field edge falls six base clocks into an E-clock. V1 keeps
     // the native CIA phase so the A1200 can also represent odd ticks.
     for (config, expected_phase, expected_crc) in [
-        (MemoryConfig::a500(), 6, 3_617_977_178_u32),
-        (MemoryConfig::a1200(), 12, 3_000_201_401_u32),
+        (MemoryConfig::a500(), 6, 2_576_670_492_u32),
+        (MemoryConfig::a1200(), 12, 3_580_606_346_u32),
     ] {
         let aga = config.aga;
         let mut machine = Emulator::new(config);

@@ -225,6 +225,7 @@ impl Emulator {
 
         let cpu_type = config.cpu_type;
         let mut chipset = CustomChipState::new(config.video_standard);
+        let floppy = FloppyController::for_standard(config.video_standard);
         chipset.aga = config.aga;
         let mut playfield = PlayfieldState::new();
         if chipset.aga {
@@ -257,7 +258,7 @@ impl Emulator {
             },
             playfield,
             blitter: BlitterState::new(),
-            floppy: FloppyController::new(),
+            floppy,
             audio: AudioState::new(),
             sprites: SpriteEngine::new(),
             framebuffer: vec![0; FRAMEBUFFER_SIZE],
@@ -553,10 +554,16 @@ impl Emulator {
         // A guest can change LOF while the field is running. Follow the
         // actual wrap, then return to the starting line for mid-field runs.
         let start = self.chipset.vpos;
+        let mut late = 0;
         let boundary = loop {
-            let sample = self.run_scanline_observed(&mut observe);
+            let (sample, requests) = self.run_scanline_observed(&mut observe);
+            late |= requests;
             if self.chipset.vpos == 0 {
-                break sample.unwrap_or_else(|| self.split_bus().1.field_boundary());
+                break sample.unwrap_or_else(|| {
+                    let mut sample = self.split_bus().1.field_boundary();
+                    sample.intreq &= !late;
+                    sample
+                });
             }
         };
         let last = self
@@ -1293,6 +1300,12 @@ impl Emulator {
             digest.write_u16(u16::from(self.playfield.horizontal_open));
             digest.write_u16_slice(&self.playfield.right_edge);
         }
+        let chips = &self.chipset;
+        let line = [chips.long_line, chips.lol, chips.previous_long].map(u16::from);
+        if line != [0; 3] {
+            digest.write_u16(2);
+            digest.write_u16_slice(&line);
+        }
         let collisions = self.playfield.collisions;
         if collisions != playfield::Collisions::default() {
             digest.write_u16(collisions.data);
@@ -1493,11 +1506,11 @@ mod tests {
         e.copper.state = CopperExecState::Execute;
         e.dispatch_register_write(custom::COPJMP2, 0);
         for (h, pc) in [(10, 0x100), (12, 0x400)] {
-            assert!(!e.copper.wants_bus(h));
+            assert!(!e.copper.wants_bus(h, false));
             e.copper.dma_slot(&[], 0, h, false);
             assert_eq!(e.copper.pc, pc);
         }
-        assert!(e.copper.wants_bus(14));
+        assert!(e.copper.wants_bus(14, false));
     }
 
     #[test]
@@ -1916,11 +1929,11 @@ mod tests {
         let ntsc = Emulator::new(config_with(VideoStandard::Ntsc));
 
         assert_eq!(pal.frame_period().as_nanos(), 19_967_887);
-        assert_eq!(ntsc.frame_period().as_nanos(), 16_614_960);
+        assert_eq!(ntsc.frame_period().as_nanos(), 16_651_557);
 
-        // 60.19 Hz, not the 60 Hz the option is usually labelled with.
+        // 60.05 Hz, not the 60 Hz the option is usually labelled with.
         let rate = 1.0 / ntsc.frame_period().as_secs_f64();
-        assert!((rate - 60.19).abs() < 0.01, "implied rate was {rate}");
+        assert!((rate - 60.05).abs() < 0.01, "implied rate was {rate}");
     }
 
     #[test]

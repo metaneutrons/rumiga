@@ -72,6 +72,7 @@ class Machine:
     rom: Path
     rom_size: int
     slow_kib: int = 0
+    ntsc: bool = False
 
 
 A500 = Machine("A500/512K", 68000, "ocs", 512, ROM, 262144)
@@ -170,6 +171,7 @@ def profile(parser):
                         help="use the separate FS-UAE pixel control with per-cycle bitplane updates")
     parser.add_argument("--slow-ram", action="store_true",
                         help="add the A500's 512 KiB expansion at $C00000")
+    parser.add_argument("--ntsc", action="store_true", help="run an NTSC machine")
     args = parser.parse_args()
     output = select_profile(parser, args)
     if args.slow_ram:
@@ -177,6 +179,11 @@ def profile(parser):
             parser.error("--slow-ram requires the A500")
         args.machine = replace(args.machine, slow_kib=512)
         output = OUT / "slow-ram" / output.relative_to(OUT)
+    if args.ntsc:
+        if args.machine.model != A500.model or args.slow_ram:
+            parser.error("--ntsc requires the A500 without --slow-ram")
+        args.machine = replace(args.machine, ntsc=True)
+        output = OUT / "ntsc" / output.relative_to(OUT)
     return args, output
 
 
@@ -240,7 +247,7 @@ chip_memory = {machine.chip_kib}
 slow_memory = {machine.slow_kib}
 fast_memory = 0
 kickstart_file = {machine.rom}
-ntsc_mode = 0
+ntsc_mode = {int(machine.ntsc)}
 accuracy = 1
 uae_chipset = {machine.chipset}
 floppy_drive_count = 1
@@ -278,7 +285,7 @@ def check_settings(run, output, drive, machine):
             or (run / mounted).resolve() != (run / drive).resolve()):
         raise ValueError(f"Unexpected DF0 image {mounted!r}")
     for option in (f"chipmem_size={machine.chip_kib // 512}", f"bogomem_size={machine.slow_kib // 256}", "fastmem_size=0",
-                   "ntsc=false", f"chipset={machine.chipset}", f"cpu_model={machine.cpu}",
+                   f"ntsc={str(machine.ntsc).lower()}", f"chipset={machine.chipset}", f"cpu_model={machine.cpu}",
                    "cpu_24bit_addressing=true", "cpu_speed=real",
                    "cpu_cycle_exact=true", "blitter_cycle_exact=true",
                    "nr_floppies=1", "floppy_speed=100", f"kickstart_rom_file={machine.rom}"):

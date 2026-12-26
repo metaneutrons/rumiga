@@ -75,6 +75,18 @@ def disable_expansion_clock(source):
                  "\tcase CP_A500P:", "\t\tp->cs_ciatodbug = true;\n\t\tbreak;\n\tcase CP_A500P:")
 
 
+def apply_long_line_edge(custom):
+    # WinUAE 07491870 drives Denise from one continuous clock. FS-UAE moves a
+    # colour change behind HSYNC to the previous line by the length of the new
+    # one. NTSC lines differ in length, so add the length of the previous line.
+    replace_once(custom, "\tmaxhpos = maxhpos_short + lol;",
+                 "\tmaxhpos_previous = maxhpos;\n\tmaxhpos = maxhpos_short + lol;")
+    replace_once(custom, "int maxhpos_short = MAXHPOS_PAL;",
+                 "int maxhpos_short = MAXHPOS_PAL;\nstatic int maxhpos_previous = MAXHPOS_PAL;")
+    replace_once(custom, "linepos = (hpos + maxhpos) * 2 + extrahpos;",
+                 "linepos = (hpos + maxhpos_previous) * 2 + extrahpos;")
+
+
 def build_root(output, fetch_control):
     return output / "fetch-control" if fetch_control else output
 
@@ -96,6 +108,7 @@ def build(archive, *, fetch_control=False):
     apply_rom_open_bus(source / "src/memory.cpp", source / "src/expansion.cpp")
     apply_paula_rules(source / "src/audio.cpp")
     disable_expansion_clock(source / "src/cfgfile.cpp")
+    apply_long_line_edge(source / "src/custom.cpp")
     cpu = source / "src/newcpu.cpp"
     for name, probe in PROBES.items():
         shutil.copyfile(probe, source / "src" / name)

@@ -230,7 +230,7 @@ impl CopperState {
         busy: bool,
     ) -> Option<CopperAction> {
         let mut read = |address| Self::read_word(ram, address);
-        self.dma_slot_with(vpos, hpos, busy, &mut read)
+        self.dma_slot_with(vpos, hpos, false, busy, &mut read)
     }
 
     /// Execute a Copper DMA slot against the chip RAM word visible at `clock`.
@@ -239,23 +239,26 @@ impl CopperState {
         ram: &ChipRamRead<'_>,
         vpos: u16,
         hpos: u16,
+        long: bool,
         busy: bool,
         clock: u64,
     ) -> Option<CopperAction> {
         let mut read = |address| ram.read_word(address, clock);
-        self.dma_slot_with(vpos, hpos, busy, &mut read)
+        self.dma_slot_with(vpos, hpos, long, busy, &mut read)
     }
 
     fn dma_slot_with(
         &mut self,
         vpos: u16,
         hpos: u16,
+        long: bool,
         busy: bool,
         read_word: &mut impl FnMut(u32) -> u16,
     ) -> Option<CopperAction> {
         // FS-UAE copper_cant_read2 / update_copper: on a 227-slot line
         // slot 224 is claimed without a fetch. The Copper retries at 225.
-        if hpos == crate::chipset::HPOS_MAX - 2 {
+        // A 228-slot line has no odd remainder and fetches at 224 and 226.
+        if !long && hpos == crate::chipset::HPOS_MAX - 2 {
             return None;
         }
         if self.state == CopperExecState::Execute {
@@ -284,14 +287,14 @@ impl CopperState {
         self.execute(vpos, hpos, busy)
     }
 
-    pub(crate) fn clock_slot(h: u16) -> bool {
-        h.is_multiple_of(2) || h == crate::chipset::HPOS_MAX - 1
+    pub(crate) fn clock_slot(h: u16, long: bool) -> bool {
+        h.is_multiple_of(2) || !long && h == crate::chipset::HPOS_MAX - 1
     }
 
-    pub(crate) fn wants_bus(&self, hpos: u16) -> bool {
+    pub(crate) fn wants_bus(&self, hpos: u16, long: bool) -> bool {
         self.enabled
-            && Self::clock_slot(hpos)
-            && hpos < crate::chipset::HPOS_MAX
+            && Self::clock_slot(hpos, long)
+            && hpos < crate::chipset::HPOS_MAX + u16::from(long)
             && !matches!(
                 self.state,
                 CopperExecState::Idle
@@ -401,11 +404,31 @@ mod tests {
             copper.dma_slot(&ram, 275, h, false);
             if h >= 172 {
                 assert_eq!(copper.pc, 4);
-                assert_eq!(copper.wants_bus(h + 2), h == 176);
+                assert_eq!(copper.wants_bus(h + 2, false), h == 176);
             }
         }
         copper.dma_slot(&ram, 275, 178, false);
         assert_eq!(copper.pc, 6);
+    }
+
+    // FS-UAE copper_cant_read2 and update_copper with maxhpos 228. The
+    // even slots continue up to the refresh slot.
+    #[test]
+    fn long_line_has_no_odd_copper_slot() {
+        let (mut copper, ram) = enabled_copper(&[(0x180, 0xabc)]);
+        let mut read = |address| CopperState::read_word(&ram, address);
+        assert!(!CopperState::clock_slot(225, true));
+        assert!(copper.wants_bus(224, true));
+        assert_eq!(copper.dma_slot_with(255, 224, true, false, &mut read), None);
+        assert_eq!(copper.pc, 2);
+        assert!(copper.wants_bus(226, true));
+        assert_eq!(
+            copper.dma_slot_with(255, 226, true, false, &mut read),
+            Some(CopperAction::WriteRegister {
+                offset: 0x180,
+                value: 0xabc
+            })
+        );
     }
 
     // FS-UAE copper_cant_read2, A500 PAL line with an odd slot count.
@@ -413,11 +436,11 @@ mod tests {
     fn last_copper_read_retries_on_the_odd_slot_before_refresh() {
         let (mut copper, ram) = enabled_copper(&[(0x180, 0xabc)]);
         for h in [222, 224] {
-            assert!(copper.wants_bus(h));
+            assert!(copper.wants_bus(h, false));
             assert_eq!(copper.dma_slot(&ram, 255, h, false), None);
             assert_eq!(copper.pc, 2);
         }
-        assert!(copper.wants_bus(225));
+        assert!(copper.wants_bus(225, false));
         assert_eq!(
             copper.dma_slot(&ram, 255, 225, false),
             Some(CopperAction::WriteRegister {
@@ -426,7 +449,7 @@ mod tests {
             })
         );
         assert_eq!(copper.pc, 4);
-        assert!(!copper.wants_bus(226));
+        assert!(!copper.wants_bus(226, false));
     }
 
     #[test]
@@ -588,9 +611,9 @@ mod tests {
         copper.enabled = true;
         copper.state = CopperExecState::FetchFirst;
         copper.pc = 0x20;
-        assert_eq!(copper.dma_slot_at(&reads, 44, 0, false, 454), None);
+        assert_eq!(copper.dma_slot_at(&reads, 44, 0, false, false, 454), None);
         assert_eq!(
-            copper.dma_slot_at(&reads, 44, 2, false, 458),
+            copper.dma_slot_at(&reads, 44, 2, false, false, 458),
             Some(CopperAction::WriteRegister {
                 offset: custom::COLOR00,
                 value: 0x0abc,

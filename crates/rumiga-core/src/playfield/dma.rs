@@ -170,6 +170,8 @@ pub struct BitplaneLine {
     pub(crate) spill: Option<alloc::boxed::Box<crate::emulator::SpillRaster>>,
     pub(crate) disk_sync: Option<u16>,
     pub(crate) boundary: Option<crate::emulator::FieldBoundary>,
+    /// Requests that a device raised after VSYNC in a stall from an earlier line.
+    pub(crate) late_requests: u16,
     pub(crate) pointers: [u32; MAX_PLANES],
     pub(crate) words: [[u16; MAX_PLANES]; MAX_WORDS],
     pub(crate) planes: usize,
@@ -179,6 +181,8 @@ pub struct BitplaneLine {
     pub(super) len: usize,
     seen: u8,
     pub(super) modes: Option<super::mixer::Timeline>,
+    /// Colour clocks in this line, 228 for a long NTSC line.
+    pub(crate) slots: u16,
     /// Output pixels already checked for collisions.
     pub(crate) collided: u16,
 }
@@ -190,6 +194,7 @@ impl BitplaneLine {
             spill: None,
             disk_sync: None,
             boundary: None,
+            late_requests: 0,
             pointers: [0; MAX_PLANES],
             words: [[0; MAX_PLANES]; MAX_WORDS],
             planes: 0,
@@ -199,6 +204,7 @@ impl BitplaneLine {
             len: 0,
             seen: 0,
             modes: None,
+            slots: crate::events::LINE_CLOCKS,
             collided: 0,
         }
     }
@@ -378,8 +384,8 @@ mod tests {
         machine.chipset.dmacon = 0x300;
         machine.chipset.vpos = 44;
         let pf = &mut machine.playfield;
-        pf.diwstrt = 0x2c71;
-        pf.diwstop = 0x2cd1;
+        pf.write_window(crate::custom::DIWSTRT, 0x2c71);
+        pf.write_window(crate::custom::DIWSTOP, 0x2cd1);
         pf.ddfstrt = 0x38;
         pf.ddfstop = 0xa0;
         pf.bplcon0 = 0x0211;
@@ -450,8 +456,8 @@ mod tests {
         chips.vpos = 44;
         for (fmode, period) in [(1, 16), (2, 16), (3, 32)] {
             let pf = &mut machine.playfield;
-            pf.diwstrt = 0x2c71;
-            pf.diwstop = 0x2cd1;
+            pf.write_window(crate::custom::DIWSTRT, 0x2c71);
+            pf.write_window(crate::custom::DIWSTOP, 0x2cd1);
             pf.ddfstrt = 0x38;
             pf.ddfstop = 0xa0;
             pf.bplcon0 = 0x0211;
@@ -483,8 +489,8 @@ mod tests {
         chips.dmacon = 0x300;
         chips.vpos = 44;
         let pf = &mut machine.playfield;
-        pf.diwstrt = 0x2c71;
-        pf.diwstop = 0x2cd1;
+        pf.write_window(crate::custom::DIWSTRT, 0x2c71);
+        pf.write_window(crate::custom::DIWSTOP, 0x2cd1);
         pf.ddfstrt = 0x30;
         pf.ddfstop = 0xd8;
         pf.bplcon0 = 0x1040;
@@ -509,8 +515,8 @@ mod tests {
         let chips = &mut machine.chipset;
         chips.dmacon = 0x300;
         let mut pf = PlayfieldState::new();
-        pf.diwstrt = 0x0581;
-        pf.diwstop = 0x40c1;
+        pf.write_window(crate::custom::DIWSTRT, 0x0581);
+        pf.write_window(crate::custom::DIWSTOP, 0x40c1);
         pf.ddfstrt = 0x3c;
         pf.ddfstop = 0xd0;
         pf.bplcon0 = 0xa200;
@@ -522,5 +528,18 @@ mod tests {
         assert_eq!(pf.dma_slots(chips).plane(67), Some(0));
         chips.vpos = 312;
         assert!(!pf.vertical_window(chips));
+    }
+
+    // FS-UAE 3.2.35 custom.cpp, plffirstline and plflastline start at zero.
+    // Kickstart 1.3 under NTSC enables bitplane DMA on line 4 and fetches
+    // nothing until the first line of the window it has just written.
+    #[test]
+    fn the_window_stays_closed_until_it_is_written() {
+        let mut machine = Emulator::new(MemoryConfig::a500());
+        let chips = &mut machine.chipset;
+        let mut pf = PlayfieldState::new();
+        assert!(!pf.vertical_window(chips));
+        pf.write_window(crate::custom::DIWSTRT, 0);
+        assert!(pf.vertical_window(chips));
     }
 }

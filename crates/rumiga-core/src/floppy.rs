@@ -31,8 +31,11 @@ const TRACK_SIZE: u32 = SECTORS_PER_TRACK * SECTOR_SIZE;
 /// MFM words in one `AmigaDOS` sector, including gap/sync/header/data.
 const MFM_WORDS_PER_SECTOR: usize = 544;
 
-/// MFM words per track (standard DD track = 12668 bytes = 6334 words).
+/// MFM words per PAL track (standard DD track = 12668 bytes = 6334 words).
 const MFM_TRACK_WORDS: u32 = 6334;
+
+/// MFM words per NTSC track. The colour clock is faster at the same 300 RPM.
+const NTSC_MFM_TRACK_WORDS: u32 = 6399;
 
 /// WinUAE-compatible turbo sentinel for fastest software-driven floppy loading.
 pub const FLOPPY_SPEED_TURBO_PERCENT: u16 = 0;
@@ -50,8 +53,9 @@ const FLOPPY_SPEED_PERCENT_DENOMINATOR: u32 = 100;
 const TURBO_DSK_WORD_CYCLES_PER_SCANLINE: usize = 64;
 
 /// Leading gap before the first `AmigaDOS` sector.
-const FLOPPY_GAP_WORDS: usize =
-    MFM_TRACK_WORDS as usize - SECTORS_PER_TRACK as usize * MFM_WORDS_PER_SECTOR;
+const fn gap_words(track_words: u32) -> usize {
+    track_words as usize - SECTORS_PER_TRACK as usize * MFM_WORDS_PER_SECTOR
+}
 
 /// Returns whether a floppy speed value is supported.
 #[must_use]
@@ -132,6 +136,8 @@ crate::state::device_state! {
     pub struct FloppyController {
         /// Drive states for DF0–DF3.
         pub drives: [DriveState; 4],
+        /// Bit cells and track length follow the NTSC colour clock.
+        ntsc: bool,
         /// Currently selected drives (bitmask from CIA-B PRB bits 3-6, active low).
         pub selected: u8,
         /// Current side (0 or 1), derived from CIA-B PRB bit 2.
@@ -186,20 +192,31 @@ crate::state::device_state! {
     }
 }
 
+const fn track_words(ntsc: bool) -> u32 {
+    if ntsc {
+        NTSC_MFM_TRACK_WORDS
+    } else {
+        MFM_TRACK_WORDS
+    }
+}
+
 impl FloppyState {
+    pub(crate) const fn ntsc(&self) -> bool {
+        self.ntsc
+    }
+
     pub(crate) fn valid_state(&self) -> bool {
         self.selected <= 0x0f
             && self.side <= 1
             && self.direction <= 1
             && self.bit_offset < 16
             && self.block_delay <= crate::cia::PAULA_DELAY
-            && self.disk_hpos < crate::events::LINE_CLOCKS
+            && self.disk_hpos <= crate::events::LINE_CLOCKS
             && self.grants <= 3
             && self.fifo_len <= 3
-            && self
-                .drives
-                .iter()
-                .all(|d| d.bit_ticks < read::BIT_TICKS && d.mfm_pos < MFM_TRACK_WORDS * 16)
+            && self.drives.iter().all(|d| {
+                d.bit_ticks < read::bit_ticks(self.ntsc) && d.mfm_pos < track_words(self.ntsc) * 16
+            })
             && is_supported_floppy_speed_percent(self.speed_percent)
             && self.drives.iter().all(|d| d.id_shift_count < 32)
     }
@@ -213,6 +230,7 @@ impl FloppyController {
         drives[0].drive_id = 0xFFFF_FFFF; // DF0 standard DD ID
         Self {
             drives,
+            ntsc: false,
             selected: 0x0F, // all deselected (active low)
             side: 0,
             direction: 0,
@@ -242,6 +260,15 @@ impl FloppyController {
         }
     }
 
+    /// Create a controller clocked by the colour clock of `standard`.
+    #[must_use]
+    pub fn for_standard(standard: crate::video::VideoStandard) -> Self {
+        Self {
+            ntsc: standard == crate::video::VideoStandard::Ntsc,
+            ..Self::new()
+        }
+    }
+
     /// Returns the configured floppy speed percentage. `0` means turbo.
     #[must_use]
     pub const fn speed_percent(&self) -> u16 {
@@ -267,7 +294,7 @@ impl FloppyController {
         }
 
         let denominator = PAL_SCANLINES_PER_FLOPPY_REVOLUTION * FLOPPY_SPEED_PERCENT_DENOMINATOR;
-        self.dma_word_accumulator += MFM_TRACK_WORDS * u32::from(self.speed_percent);
+        self.dma_word_accumulator += track_words(self.ntsc) * u32::from(self.speed_percent);
         let cycles = self.dma_word_accumulator / denominator;
         self.dma_word_accumulator %= denominator;
         usize::try_from(cycles).unwrap_or(TURBO_DSK_WORD_CYCLES_PER_SCANLINE)
@@ -487,7 +514,12 @@ impl FloppyController {
 
         // Ensure MFM track is built
         if drv.mfm_track.is_empty() {
-            drv.mfm_track = encode_mfm_track(drv.data.as_deref().unwrap(), drv.cyl, self.side);
+            drv.mfm_track = encode_mfm_track(
+                drv.data.as_deref().unwrap(),
+                drv.cyl,
+                self.side,
+                track_words(self.ntsc),
+            );
         }
 
         // Read next word from MFM track
@@ -708,12 +740,12 @@ impl Default for FloppyController {
 }
 
 /// Encode one ADF track into standard `AmigaDOS` MFM format.
-fn encode_mfm_track(adf: &[u8], cyl: u8, side: u8) -> Vec<u16> {
+fn encode_mfm_track(adf: &[u8], cyl: u8, side: u8, words: u32) -> Vec<u16> {
     let track_number = u32::from(cyl) * 2 + u32::from(side);
     let track_offset = track_number as usize * TRACK_SIZE as usize;
 
-    let mut mfm = vec![0xAAAA; MFM_TRACK_WORDS as usize];
-    let mut offset = FLOPPY_GAP_WORDS;
+    let mut mfm = vec![0xAAAA; words as usize];
+    let mut offset = gap_words(words);
     let mut prev_bit = false;
 
     for sector in 0..SECTORS_PER_TRACK {
@@ -755,11 +787,11 @@ fn encode_mfm_track(adf: &[u8], cyl: u8, side: u8) -> Vec<u16> {
         mfmcode(&mut sector_mfm[4..=544]);
 
         for word in &sector_mfm[..MFM_WORDS_PER_SECTOR] {
-            mfm[offset % MFM_TRACK_WORDS as usize] = *word;
+            mfm[offset % words as usize] = *word;
             offset += 1;
         }
         prev_bit = sector_mfm[MFM_WORDS_PER_SECTOR - 1] & 1 != 0;
-        mfm[offset % MFM_TRACK_WORDS as usize] = sector_mfm[MFM_WORDS_PER_SECTOR];
+        mfm[offset % words as usize] = sector_mfm[MFM_WORDS_PER_SECTOR];
     }
 
     mfm
@@ -944,7 +976,7 @@ mod tests {
             *byte = idx.wrapping_mul(37).wrapping_add(11).to_le_bytes()[0];
         }
 
-        let track = encode_mfm_track(&adf, 0, 0);
+        let track = encode_mfm_track(&adf, 0, 0, MFM_TRACK_WORDS);
         let decoded = decode_amigados_track(&track, 0);
 
         assert_eq!(&decoded, &adf[..TRACK_SIZE as usize]);
@@ -1060,7 +1092,7 @@ mod tests {
         // Create MFM track with modified sector 0 data
         let mut modified_adf = adf.clone();
         modified_adf[0..12].copy_from_slice(b"HELLO WORLD!");
-        let mfm_track = encode_mfm_track(&modified_adf, 0, 0);
+        let mfm_track = encode_mfm_track(&modified_adf, 0, 0, MFM_TRACK_WORDS);
 
         // Put the MFM words into chip RAM at 0x1000
         let mut chip_ram = vec![0u8; 65536];

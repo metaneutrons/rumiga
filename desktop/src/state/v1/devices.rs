@@ -273,6 +273,8 @@ pub(super) struct FloppyStateV1 {
     speed_percent: u16,
     dma_word_accumulator: u32,
     write_buffer: Vec<u16>,
+    #[serde(default)]
+    ntsc: bool,
 }
 
 #[derive(Serialize, Deserialize)]

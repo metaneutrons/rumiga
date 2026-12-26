@@ -24,6 +24,18 @@ SLOW_RAM_SHA256 = {
     " --game turrican2 --level --pixels --fetch-control":
         "7130e294fcb5b7a4ed06f8e61f71a22e2ff71f07db1f86002df41d61a6abf47d",
 }
+# NTSC recordings, by the profile without --ntsc.
+NTSC_SHA256 = {
+    "": "d603b0b82eabe971df12b123519363b358057be88e7e9049932a4d0f485b63cf",
+    " --workbench": "80cf31474a8d50bb5d909e881f01daf15dfafa0898d1c779a09cfe9cfd107173",
+    " --interactive": "27861e88c845b2a7834756118986316f69dd23e557789d5cc78448cc55dddd2c",
+    " --game turrican2": "286be0e3ee785f0397da2f1d102f193ef94ccd9332fdb5feb2ee06d69d156926",
+    " --game turrican2 --level": "017c92cd5b4758a470f5e9fbcb4cd403b6ffbedcca77b2b3d43a1b20461be551",
+    " --game turrican2 --level --pixels":
+        "6dd4151cc862f4bd72026ed3991ec7842d2f6a7e6977da47ba6cb965e4b706fa",
+    " --game turrican2 --level --pixels --fetch-control":
+        "8cacefce5aaedadcd5c2f43babc2a50362535c946814d9390ae1580f590e9c0e",
+}
 MISSING = 0xffffffff
 # FS-UAE caches BBUSY and BZERO on DMACONR reads. All other bits must agree.
 CACHED_BLITTER = 0x6000
@@ -179,6 +191,8 @@ def compare(reference, candidate, *, fields, check_fields=False, checkpoint=None
 
 def reference_profile(args):
     flag, expected = stock_profile(args)
+    if args.machine.ntsc:
+        return f"{flag} --ntsc", NTSC_SHA256.get(flag)
     if args.machine.slow_kib:
         return f"{flag} --slow-ram", SLOW_RAM_SHA256[flag]
     return flag, expected
@@ -258,6 +272,7 @@ def run_candidate(candidate, machine, disk, env, pixel_reference):
         subprocess.run(["cargo", "run", "--release", "--locked", "-p", "rumiga-desktop",
                         "--no-default-features", "--example", "uae_trace", "--",
                         *(["--slow-ram"] if machine.slow_kib else []),
+                        *(["--ntsc"] if machine.ntsc else []),
                         *(["--pixels", pixel_reference] if pixel_reference else []),
                         *(["--a1200"] if machine.model == A1200.model else []), machine.rom,
                         *([disk] if disk else [])],

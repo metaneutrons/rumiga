@@ -10,9 +10,7 @@ use super::{
     fetch_020::{AfterTransfer, COLOUR, FAST_READ, refill_shift},
     instruction_cache::FetchMode,
 };
-use crate::{
-    cia::E_CLOCK, custom, emulator::CustomBus, events::LINE_CLOCKS, playfield::BitplaneLine,
-};
+use crate::{cia::E_CLOCK, custom, emulator::CustomBus, playfield::BitplaneLine};
 use m68k::{AddressBus, CpuType};
 
 // The reset prefetch precedes the first observed instruction. Raw CPU
@@ -128,12 +126,19 @@ impl<'a> CpuBus<'a> {
         if (time, phase) > (self.advanced, self.advanced_phase) {
             let start = u32::try_from(self.line_clock(self.advanced)).expect("one scanline");
             let end = u32::try_from(self.line_clock(time)).expect("one instruction");
+            // The sample at VSYNC includes earlier transfers of this instruction.
+            let sampled = self.line.boundary.is_some();
+            let earlier = self.requests & !self.line.late_requests;
             self.requests |= self.devices.advance_devices(
                 self.line,
                 self.advanced,
                 start..end,
                 [self.advanced_phase, phase],
             );
+            if !sampled && let Some(boundary) = &mut self.line.boundary {
+                boundary.intreq |= earlier;
+            }
+            self.line.late_requests &= !earlier;
             self.advanced = time;
             self.advanced_phase = phase;
         }
@@ -198,8 +203,7 @@ impl<'a> CpuBus<'a> {
         loop {
             let time = begin + u64::from(wait);
             let line_clock = self.line_clock(time);
-            let h = (line_clock / 2) % u64::from(LINE_CLOCKS);
-            let h = u16::try_from(h).expect("horizontal position");
+            let (lines, h) = self.devices.chipset.locate(line_clock / 2);
             if dma
                 || self.devices.chipset.dmaen(custom::DMA_DISK)
                 || self.devices.audio.active()
@@ -219,7 +223,7 @@ impl<'a> CpuBus<'a> {
                 };
                 self.advance_to(slot_start);
             }
-            let next_line = line_clock >= u64::from(LINE_CLOCKS) * 2;
+            let next_line = lines > 0;
             let requested = dma && self.devices.blitter.wants_bus();
             if !self.devices.reserved_slot(self.line, h, next_line) {
                 // FS-UAE dma_cycle grants the fourth slot before running
@@ -329,8 +333,7 @@ impl<'a> CpuBus<'a> {
         let index = usize::from(offset / 2);
         match offset {
             custom::DSKBYTR if self.devices.memory.stock_020() => {
-                self.devices
-                    .clock_disk(u16::try_from(hpos).expect("one instruction") % LINE_CLOCKS);
+                self.devices.clock_disk_at(hpos);
             }
             custom::DMACONR if self.devices.memory.stock_020() => {
                 // FS-UAE custom.cpp DMACONR samples the live blitter
@@ -363,7 +366,7 @@ impl<'a> CpuBus<'a> {
     }
 
     fn line_clock(&self, time: u64) -> u64 {
-        let offset = (self.start - RESET_FETCH_CLOCKS) % (u64::from(LINE_CLOCKS) * 2);
+        let offset = self.start - RESET_FETCH_CLOCKS - self.devices.line_start;
         offset + time.saturating_sub(self.start)
     }
 
@@ -379,7 +382,7 @@ impl<'a> CpuBus<'a> {
             && self.devices.memory.cia_b_prb_dirty
         {
             let chips = &self.devices.chipset;
-            let vpos = if self.line_clock(self.advanced) < u64::from(LINE_CLOCKS) * 2 {
+            let vpos = if self.line_clock(self.advanced) < u64::from(chips.line_slots(0)) * 2 {
                 chips.vpos
             } else if chips.last_field_line() {
                 0
@@ -460,14 +463,11 @@ impl<'a> CpuBus<'a> {
                     // On enable compute_spcflag_copper excludes the
                     // slot in which DMACON was written.
                     let enabled = self.devices.copper.enabled;
+                    let (lines, slot) = self.devices.chipset.locate(u64::from(h));
                     let paused = self.devices.blitter.busy
                         && !self.devices.chipset.dmaen(custom::DMA_BLITTER)
                         && !self.line_clock(strobe / 2).is_multiple_of(2)
-                        && !self.devices.reserved_slot(
-                            self.line,
-                            h % LINE_CLOCKS,
-                            h >= LINE_CLOCKS,
-                        );
+                        && !self.devices.reserved_slot(self.line, slot, lines > 0);
                     self.devices.write_at_slot(self.line, h, offset, value);
                     // decide_blitter processes the entire strobe slot on
                     // resume, even when the 020 reached its second half.
@@ -495,9 +495,7 @@ impl<'a> CpuBus<'a> {
                     // DISK_update advances the old state up to the write.
                     // An unchanged DSKSYNC does not clock the drive.
                     if offset == custom::DSKLEN || self.devices.floppy.dsksync != value {
-                        let h = u16::try_from(self.line_clock(strobe / 2) / 2)
-                            .expect("one instruction");
-                        self.devices.clock_disk(h % LINE_CLOCKS);
+                        self.devices.clock_disk_at(self.line_clock(strobe / 2) / 2);
                     }
                     self.devices.memory.reg_write_log.pop();
                     self.devices.dispatch_register_write(offset, value);
@@ -529,7 +527,7 @@ impl<'a> CpuBus<'a> {
                 }
             }
             if matches!(offset, custom::DSKLEN | custom::DSKSYNC) {
-                self.devices.clock_disk(h % LINE_CLOCKS);
+                self.devices.clock_disk_at(u64::from(h));
                 self.devices.memory.reg_write_log.pop();
                 self.devices.dispatch_register_write(offset, value);
             } else if matches!(offset, custom::ADKCON | custom::AUD0LCH..=custom::AUD3DAT) {

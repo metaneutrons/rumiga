@@ -2674,7 +2674,7 @@ Options:
       --record-input PATH Record input events against emulated frames
       --replay-input PATH Replay a recorded input file deterministically
       --pal               PAL timing: 312 lines, 50.08 Hz (default)
-      --ntsc              NTSC timing: 262 lines, 60.19 Hz
+      --ntsc              NTSC timing: 262 lines, 60.05 Hz
       --df0 <file.adf>    Explicitly mount floppy in DF0
       --df1 <file.adf>    Explicitly mount floppy in DF1
       --df2 <file.adf>    Explicitly mount floppy in DF2
@@ -5026,6 +5026,7 @@ mod tests {
         let mut playfield = PlayfieldState::new();
         playfield.diwstrt = 0x1D81;
         playfield.diwstop = 0x38C1;
+        playfield.diwhigh_written = false;
         let display = rumiga_api::DisplayConfig::default();
 
         let rect = resolve_viewport_rect(&display, Some(&playfield), VideoStandard::Pal);
@@ -5046,6 +5047,7 @@ mod tests {
         let mut playfield = PlayfieldState::new();
         playfield.diwstrt = 0x1D81;
         playfield.diwstop = 0x38C1;
+        playfield.diwhigh_written = false;
         let mut display = rumiga_api::DisplayConfig::default();
         display.viewport.preset = rumiga_api::ViewportPreset::VisibleArea;
         let (hstart, hstop, vstart, vstop) = playfield.display_window();
@@ -5621,6 +5623,7 @@ mod tests {
         let mut playfield = PlayfieldState::new();
         playfield.diwstrt = 0x1D81;
         playfield.diwstop = 0x38C1;
+        playfield.diwhigh_written = false;
         let display = rumiga_api::DisplayConfig::default();
         // PAL line 311 is the final row of this window.
         framebuffer[(311 - 26) * WIDTH + 3] = 0x7BEF;

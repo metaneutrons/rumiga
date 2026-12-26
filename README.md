@@ -4,7 +4,7 @@ Rumiga is an experimental Amiga emulator written in Rust. Its two PAL test
 machines are an **Amiga 500** with a 68000, OCS and 512 KiB of chip RAM
 and an **Amiga 1200** with a 68020, AGA and 2 MiB of chip RAM. Neither
 machine has expansion RAM. An A500 with 512 KiB of additional slow RAM
-is a separate configuration.
+is a separate configuration, as is an A500 with NTSC timing.
 
 ## Game tests against FS-UAE
 

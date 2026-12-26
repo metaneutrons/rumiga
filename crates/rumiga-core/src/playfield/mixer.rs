@@ -6,7 +6,7 @@
 
 use super::{
     BitplaneLine, DIRECT_COLOR, DISPLAY_LEFT_HPOS, DISPLAY_WIDTH, PaletteWrite, PlayfieldState,
-    WRAP_X, rgb888_to_rgb565,
+    rgb888_to_rgb565, wrap_x,
 };
 use crate::custom;
 
@@ -203,6 +203,7 @@ impl PlayfieldState {
         previous: &mut [u16; DISPLAY_WIDTH as usize],
         mut writes: &'a [PaletteWrite],
         line: &BitplaneLine,
+        long: bool,
     ) -> &'a [PaletteWrite] {
         let default = self.mixer();
         let initial_mask = line
@@ -210,7 +211,8 @@ impl PlayfieldState {
             .as_ref()
             .map_or(default.bplcon4, |m| m.0[0].bplcon4);
         let mut changed = false;
-        for (x, dest) in previous[usize::from(WRAP_X)..].iter_mut().enumerate() {
+        let wrap = wrap_x(crate::events::LINE_CLOCKS + u16::from(long));
+        for (x, dest) in previous[usize::from(wrap)..].iter_mut().enumerate() {
             while let Some((write, rest)) = writes.split_first() {
                 if usize::from(write.hpos) * 4 > x {
                     break;
@@ -262,7 +264,7 @@ mod tests {
         line.record_display(2, &pf, custom::BPLCON4, 0x0821);
         pf.bplcon4 = 0x0821;
         let mut row = [0xffff; DISPLAY_WIDTH as usize];
-        pf.finish_right_edge(&mut row, &[], &line);
+        pf.finish_right_edge(&mut row, &[], &line, false);
         assert_eq!(&row[731..736], &[0xffff, 0x001f, 0xf800, 0x07e0, 0xffff]);
     }
 
@@ -277,8 +279,15 @@ mod tests {
             value: 0xfff,
             bplcon3: 0,
         };
-        pf.finish_right_edge(&mut row, &[white], &BitplaneLine::new());
+        pf.finish_right_edge(&mut row, &[white], &BitplaneLine::new(), false);
         assert_eq!(row[732], super::super::amiga_to_rgb565(0x777));
+
+        // FS-UAE 3.2.35, NTSC Turrican II, field 395. The counter wraps two
+        // lores pixels later on a long line.
+        let mut row = [0; DISPLAY_WIDTH as usize];
+        pf.finish_right_edge(&mut row, &[white], &BitplaneLine::new(), true);
+        assert_eq!(row[732], 0);
+        assert_eq!(row[736], super::super::amiga_to_rgb565(0x777));
     }
 
     #[test]

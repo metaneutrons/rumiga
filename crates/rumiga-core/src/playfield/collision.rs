@@ -40,7 +40,7 @@ pub(super) struct Beam {
 
 impl Beam {
     pub fn new(pf: &PlayfieldState, line: &BitplaneLine, aga: bool) -> Self {
-        let (left, right, _) = pf.window_edges(aga);
+        let (left, right, _) = pf.window_edges(line.slots, aga);
         // Lisa 2.1 DIWHIGH, H1/H0 are 70/35 ns. Compare before
         // downsampling to the hires framebuffer.
         let fine = if aga && pf.diwhigh_written {
@@ -181,7 +181,7 @@ impl PlayfieldState {
         sprites: &[SpritePixel],
         aga: bool,
     ) {
-        let end = Self::collision_end(h);
+        let end = Self::collision_end(h, line.slots);
         let mut beam = Beam::new(self, line, aga);
         for px in line.collided..end {
             let sample = beam.at(line, px);
@@ -192,8 +192,8 @@ impl PlayfieldState {
     }
 
     /// First output pixel that the serializer has not produced at slot `h`.
-    pub(crate) fn collision_end(h: u16) -> u16 {
-        if h >= crate::events::LINE_CLOCKS {
+    pub(crate) fn collision_end(h: u16, slots: u16) -> u16 {
+        if h >= slots {
             return LINE_WIDTH;
         }
         ((h * 2).saturating_sub(DISPLAY_LEFT_HPOS) * 2).min(LINE_WIDTH)

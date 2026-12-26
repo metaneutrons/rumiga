@@ -11,8 +11,8 @@ fn sprite_priority_uses_the_opaque_playfield() {
     let vpos = m.video_standard().first_visible_line();
     m.chipset.vpos = vpos;
     let pf = &mut m.playfield;
-    pf.diwstrt = (vpos << 8) | 0x81;
-    pf.diwstop = 0x2cc1;
+    pf.write_window(crate::custom::DIWSTRT, (vpos << 8) | 0x81);
+    pf.write_window(crate::custom::DIWSTOP, 0x2cc1);
     pf.ddfstrt = 0x30;
     pf.ddfstop = 0xd0;
     pf.bplcon0 = 0x4600;

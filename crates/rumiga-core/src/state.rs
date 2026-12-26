@@ -164,7 +164,11 @@ impl MachineState {
         {
             return Err(StateError("blitter timing"));
         }
-        if !self.floppy.valid_state() || !self.memory.ide.valid_state() {
+        if !self.floppy.valid_state()
+            || self.floppy.ntsc()
+                != (self.chipset.video_standard == crate::video::VideoStandard::Ntsc)
+            || !self.memory.ide.valid_state()
+        {
             return Err(StateError("disk controller"));
         }
         if !self.memory.a2065.valid_state() {
@@ -177,7 +181,7 @@ impl MachineState {
         if self.framebuffer.len() != emulator::FRAMEBUFFER_SIZE
             || !self.playfield.valid_right_edge()
             || !self.playfield.collisions.valid()
-            || self.chipset.hpos > crate::chipset::HPOS_MAX
+            || self.chipset.hpos > crate::chipset::HPOS_MAX + u16::from(self.chipset.long_line)
             || self.chipset.vpos
                 > self
                     .chipset

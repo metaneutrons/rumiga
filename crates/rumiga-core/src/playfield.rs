@@ -52,8 +52,10 @@ const LINE_WIDTH: u16 = {
 
 // The visible raster extends past the horizontal counter wrap. Keep the
 // palette selection until the next scanline supplies its early strobes.
-const WRAP_X: u16 = (crate::events::LINE_CLOCKS * 2 - DISPLAY_LEFT_HPOS) * 2;
-const EDGE_PIXELS: usize = (LINE_WIDTH - WRAP_X) as usize;
+const fn wrap_x(slots: u16) -> u16 {
+    (slots * 2 - DISPLAY_LEFT_HPOS) * 2
+}
+const EDGE_PIXELS: usize = (LINE_WIDTH - wrap_x(crate::events::LINE_CLOCKS)) as usize;
 const DIRECT_COLOR: u16 = u16::MAX;
 
 #[derive(Clone, Copy)]
@@ -151,7 +153,9 @@ impl PlayfieldState {
             diwstop: 0,
             diw_active: false,
             diwhigh: 0,
-            diwhigh_written: false,
+            // FS-UAE 3.2.35 custom.cpp compares both window edges with line
+            // zero until the first calcdiw, so the window starts closed.
+            diwhigh_written: true,
             bplpt: [0; MAX_PLANES],
             bpldat: [0; MAX_PLANES],
             color: [0; 32],
@@ -284,19 +288,19 @@ impl PlayfieldState {
     }
 
     // FS-UAE 3.2.35 custom.cpp decide_diw and finish_decisions.
-    // The last half clock reaches 455. An unmatched DIWSTOP leaves the
+    // The last half clock reaches 455, or 457 on a long line. An unmatched DIWSTOP leaves the
     // comparator waiting for a stop when the next line starts.
-    pub(crate) fn horizontal_window(&mut self, aga: bool) {
-        (_, _, self.horizontal_open) = self.window_edges(aga);
+    pub(crate) fn horizontal_window(&mut self, slots: u16, aga: bool) {
+        (_, _, self.horizontal_open) = self.window_edges(slots, aga);
     }
 
-    fn window_edges(&self, aga: bool) -> (u16, u16, bool) {
-        const LAST: u16 = crate::events::LINE_CLOCKS * 2 + 1;
+    fn window_edges(&self, slots: u16, aga: bool) -> (u16, u16, bool) {
+        let last = slots * 2 + 1;
         let (start, stop, _, _) = self.display_window();
         let left = if self.horizontal_open { 0 } else { start };
         // HARD_DDF_LIMITS_DISABLED forces a stop at end of line in SHRES.
-        let open = left <= LAST && stop > LAST && self.resolution(aga) != 2;
-        if left > LAST {
+        let open = left <= last && stop > last && self.resolution(aga) != 2;
+        if left > last {
             (0, 0, open)
         } else if open {
             // drawing.h max_diwlastword.
@@ -315,9 +319,10 @@ impl PlayfieldState {
         aga: bool,
     ) {
         let mut beam = collision::Beam::new(self, fetched, aga);
-        self.horizontal_window(aga);
+        self.horizontal_window(fetched.slots, aga);
         let bg_color = self.rgb(0);
 
+        let wrap = wrap_x(fetched.slots);
         let num_planes = fetched.planes;
 
         let mut hold_r = ((bg_color >> 16) & 0xFF) as u8;
@@ -404,8 +409,8 @@ impl PlayfieldState {
             let rgb = self
                 .source_rgb(source, mode.bplcon4)
                 .unwrap_or_else(|| held.unwrap_or(0));
-            if px >= WRAP_X {
-                self.right_edge[usize::from(px - WRAP_X)] = source;
+            if px >= wrap {
+                self.right_edge[usize::from(px - wrap)] = source;
             }
             if let Some(dest) = line_buffer.get_mut(usize::from(px)) {
                 *dest = rgb;
@@ -569,8 +574,8 @@ mod tests {
         let mut pf = PlayfieldState::new();
         pf.bplcon0 = 0x1000; // 1 plane
         // Standard PAL display window
-        pf.diwstrt = 0x2C81; // vstart=0x2C, hstart=0x81
-        pf.diwstop = 0x2CC1; // vstop=0x12C, hstop=0x1C1
+        pf.write_window(crate::custom::DIWSTRT, 0x2C81); // vstart=0x2C, hstart=0x81
+        pf.write_window(crate::custom::DIWSTOP, 0x2CC1); // vstop=0x12C, hstop=0x1C1
         pf.color[0] = 0x0000; // black background
         pf.color[1] = 0x0FFF; // white foreground
 
@@ -613,8 +618,8 @@ mod tests {
     fn multiple_bitplanes_combine_correctly() {
         let mut pf = PlayfieldState::new();
         pf.bplcon0 = 0x2000; // 2 planes
-        pf.diwstrt = 0x2C81;
-        pf.diwstop = 0x2CC1;
+        pf.write_window(crate::custom::DIWSTRT, 0x2C81);
+        pf.write_window(crate::custom::DIWSTOP, 0x2CC1);
         pf.color[0] = 0x0000; // index 0 = black
         pf.color[1] = 0x0F00; // index 1 = red (plane 0 only)
         pf.color[2] = 0x00F0; // index 2 = green (plane 1 only)
@@ -654,8 +659,8 @@ mod tests {
     fn highres_renders_native_source_pixels() {
         let mut pf = PlayfieldState::new();
         pf.bplcon0 = 0x8000 | 0x1000; // high-res, 1 plane
-        pf.diwstrt = 0x2C81;
-        pf.diwstop = 0x2CC1;
+        pf.write_window(crate::custom::DIWSTRT, 0x2C81);
+        pf.write_window(crate::custom::DIWSTOP, 0x2CC1);
         pf.color[0] = 0x0000;
         pf.color[1] = 0x0FFF;
 
@@ -684,8 +689,8 @@ mod tests {
     fn highres_ddf_window_controls_words_fetched() {
         let mut pf = PlayfieldState::new();
         pf.bplcon0 = 0x8000 | 0x1000;
-        pf.diwstrt = 0x2C81;
-        pf.diwstop = 0x2CC1;
+        pf.write_window(crate::custom::DIWSTRT, 0x2C81);
+        pf.write_window(crate::custom::DIWSTOP, 0x2CC1);
         pf.ddfstrt = 0x0038;
         pf.ddfstop = 0x00D8;
         pf.color[0] = 0x0000;
@@ -702,8 +707,8 @@ mod tests {
     fn highres_ddf_skips_prefetch_word_before_display_window() {
         let mut pf = PlayfieldState::new();
         pf.bplcon0 = 0x8000 | 0x1000;
-        pf.diwstrt = 0x2C81;
-        pf.diwstop = 0x2CC1;
+        pf.write_window(crate::custom::DIWSTRT, 0x2C81);
+        pf.write_window(crate::custom::DIWSTOP, 0x2CC1);
         pf.ddfstrt = 0x0038;
         pf.ddfstop = 0x00D8;
         pf.color[0] = 0x0000;
@@ -729,8 +734,8 @@ mod tests {
     fn nonstandard_ddf_to_diw_phase_skips_hidden_left_source_pixels() {
         let mut pf = PlayfieldState::new();
         pf.bplcon0 = 0x1000;
-        pf.diwstrt = 0x1D95;
-        pf.diwstop = 0x38AD;
+        pf.write_window(crate::custom::DIWSTRT, 0x1D95);
+        pf.write_window(crate::custom::DIWSTOP, 0x38AD);
         pf.ddfstrt = 0x0040;
         pf.ddfstop = 0x00D0;
         pf.color[0] = 0x0000;
@@ -758,8 +763,8 @@ mod tests {
     fn pixels_outside_display_window_are_background() {
         let mut pf = PlayfieldState::new();
         pf.bplcon0 = 0x1000; // 1 plane
-        pf.diwstrt = 0x2C81;
-        pf.diwstop = 0x2CC1;
+        pf.write_window(crate::custom::DIWSTRT, 0x2C81);
+        pf.write_window(crate::custom::DIWSTOP, 0x2CC1);
         pf.color[0] = 0x0123; // background
         pf.color[1] = 0x0FFF;
 
@@ -780,8 +785,8 @@ mod tests {
     fn normal_visible_raster_keeps_side_borders() {
         let mut pf = PlayfieldState::new();
         pf.bplcon0 = 0x1000;
-        pf.diwstrt = 0x2C81;
-        pf.diwstop = 0x2CC1;
+        pf.write_window(crate::custom::DIWSTRT, 0x2C81);
+        pf.write_window(crate::custom::DIWSTOP, 0x2CC1);
         pf.color[0] = 0x0123;
         pf.color[1] = 0x0FFF;
 
@@ -820,8 +825,8 @@ mod tests {
     #[test]
     fn diwhigh_decoding() {
         let mut pf = PlayfieldState::new();
-        pf.diwstrt = 0x2C81;
-        pf.diwstop = 0x2CC1;
+        pf.write_window(crate::custom::DIWSTRT, 0x2C81);
+        pf.write_window(crate::custom::DIWSTOP, 0x2CC1);
         pf.write_window(crate::custom::DIWHIGH, 0x2020); // hstart bit 8 = 1, hstop bit 8 = 1
         let (hstart, hstop, vstart, vstop) = pf.display_window();
         assert_eq!(hstart, 0x181); // 0x81 | 0x100
@@ -835,8 +840,8 @@ mod tests {
         let mut pf = PlayfieldState::new();
         // HAM8 active: HAM bit set (0x0800) + 8 planes (0x0010)
         pf.bplcon0 = 0x0810;
-        pf.diwstrt = 0x2C81;
-        pf.diwstop = 0x2CC1;
+        pf.write_window(crate::custom::DIWSTRT, 0x2C81);
+        pf.write_window(crate::custom::DIWSTOP, 0x2CC1);
 
         pf.color_aga[0] = 0x112233;
         pf.color_aga[1] = 0x445566;
@@ -879,8 +884,8 @@ mod tests {
         let mut pf = PlayfieldState::new();
         // HAM active (0x0800) + 6 planes (0x6000)
         pf.bplcon0 = 0x6800;
-        pf.diwstrt = 0x2C81;
-        pf.diwstop = 0x2CC1;
+        pf.write_window(crate::custom::DIWSTRT, 0x2C81);
+        pf.write_window(crate::custom::DIWSTOP, 0x2CC1);
 
         pf.color_aga[0] = 0x112233;
         pf.color_aga[1] = 0x445566;
