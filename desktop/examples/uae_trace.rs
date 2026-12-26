@@ -126,6 +126,9 @@ fn main() -> io::Result<()> {
     if let Some(disk) = args.next() {
         machine.mount_boot_floppy(0, std::fs::read(disk)?);
     }
+    if let Some(disk) = std::env::var_os("RUMIGA_HDF") {
+        machine.insert_hdf(std::fs::read(disk)?);
+    }
     let fields = std::env::var("RUMIGA_FIELDS")
         .map_or(Ok(1200), |value| value.parse::<u32>())
         .map_err(io::Error::other)?;
@@ -140,7 +143,17 @@ fn main() -> io::Result<()> {
         }
         machine.attach_input_replay(replay);
     }
-    run_replay(&mut machine, fields, reference)
+    run_replay(&mut machine, fields, reference)?;
+    if let Some(path) = std::env::var_os("RUMIGA_HDF_RESULT") {
+        let ide = machine.memory.ide.borrow();
+        let disk = ide
+            .disk_data
+            .as_ref()
+            .ok_or_else(|| io::Error::other("expected RUMIGA_HDF"))?;
+        // Never overwrite the source image.
+        std::fs::File::create_new(path)?.write_all(disk)?;
+    }
+    Ok(())
 }
 
 fn run_replay(

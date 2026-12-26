@@ -58,9 +58,9 @@ def settings(machine, run):
             "blitter_cycle_exact=true")
 
 
-def capture(run, output, machine, disk, replay, pixels, extra=(), audio=None):
+def capture(run, output, machine, disk, replay, pixels, extra=(), audio=None, env_extra=None):
     shutil.copyfile(disk, run / "boot.adf")
-    env = trace_env(replay, disk, run)
+    env = {**trace_env(replay, disk, run), **(env_extra or {})}
     env.update(HOME=str(run), XDG_CONFIG_HOME=str(run), XDG_DATA_HOME=str(run),
                SDL_VIDEO_DRIVER="dummy", SDL_AUDIO_DRIVER="dummy", SDL_RENDER_DRIVER="software",
                SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", RUMIGA_CPU=str(machine.cpu))
