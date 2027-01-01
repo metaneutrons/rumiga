@@ -45,6 +45,7 @@ source tarball. The runner checks identities before mounting anything.
 
 ```sh
 cargo test --locked --test df0 --test inputs --test ports --test fences --test denise
+cargo test --locked --example boot
 python3 -IB tools/conformance/references/test_cases.py
 python3 -IB tools/conformance/references/boot.py --workbench
 python3 -IB tools/conformance/references/boot.py --workbench --ref "$REF" --archive "$ARCHIVE"
@@ -59,7 +60,15 @@ write time or video returns nonzero. The comparison pairs reads in order.
 Each `DISK_start` opens a block. DSKLEN alone cannot delimit the records
 because the last word can be dropped on an empty FIFO. Allow 64 GiB free under `target/`
 for the conservative recording budget. The FS-UAE video hook must leave
-its complete CPU recording byte-identical.
+its complete CPU recording byte-identical. The WinUAE disk observer must
+match the uninstrumented CPU digest for its own revision (877cde8b or
+98487502). See [the pinned dispatches](../references/blocks.py).
+
+CPU and DMA share the exclusive field-marker tick. Completing the last
+instruction or video crop can extend the simulation beyond that tick.
+At marker 850 (483,028,472), recording the tail added two spurious
+comparisons at 483,028,568 and 483,028,584 during the thirtieth read.
+Keep the partial block and compare every write before the cutoff.
 
 The host encodes 160 tracks of eleven 512-byte sectors into a disposable
 writable surface, following WinUAE 877cde8b `disk.cpp decode_amigados`.

@@ -87,19 +87,18 @@ impl Replay {
         Ok(())
     }
 
-    fn observe(
+    fn observe_dma(
         &mut self,
-        board: &mut MachineController<'_>,
-        trace: &Trace,
-        video: &mut rumiga_conformance::denise::Capture,
-        path: Option<&Path>,
+        board: &MachineController<'_>,
+        changes: &[(rumiga_core::Tick, rumiga_core::PinsView)],
+        limit: u64,
     ) -> Result<(), String> {
-        if let Some(start) = trace.field_start {
-            self.field += 1;
-            video.wrap(start);
-            self.schedule(board)?;
-        }
-        for (t, p) in trace.changes() {
+        for (t, p) in changes {
+            // The final video crop and the last instruction can both
+            // extend past the exclusive CPU and DMA recording boundary.
+            if t.0 >= limit {
+                break;
+            }
             let active = p.disk.direction.is_some();
             if active && !self.active {
                 self.dma += 1;
@@ -144,6 +143,23 @@ impl Replay {
             self.address = p.disk.address;
             self.active = active;
         }
+        Ok(())
+    }
+
+    fn observe(
+        &mut self,
+        board: &mut MachineController<'_>,
+        trace: &Trace,
+        limit: u64,
+        video: &mut rumiga_conformance::denise::Capture,
+        path: Option<&Path>,
+    ) -> Result<(), String> {
+        if let Some(start) = trace.field_start {
+            self.field += 1;
+            video.wrap(start);
+            self.schedule(board)?;
+        }
+        self.observe_dma(board, trace.changes(), limit)?;
         if let Some(path) = path
             && let Some(&n) = self.points.front()
             && n <= video.latest().0
@@ -253,7 +269,7 @@ fn run(
         if step.end <= at || trace.overflowed() {
             return Err(format!("invalid CPU trace at {}", at.0));
         }
-        replay.observe(&mut board, &trace, &mut video, path)?;
+        replay.observe(&mut board, &trace, limit, &mut video, path)?;
         at = step.end;
         if at.0 >= limit {
             continue;
@@ -284,4 +300,23 @@ fn run(
         polls.total
     );
     replay.finish(&video, path)
+}
+
+#[test]
+fn video_tail_does_not_retire_a_disk_word_at_the_cpu_limit() {
+    use rumiga_core::{PinsView, Tick};
+    let board = MachineController::default();
+    let mut pins = PinsView::default();
+    pins.disk.address = 2;
+    let changes = [(Tick(100), pins)];
+    for (limit, retired) in [(99, false), (100, false), (101, true)] {
+        let mut replay = Replay {
+            active: true,
+            pending_read: Some((0, 0x5555)),
+            ..Replay::default()
+        };
+        replay.observe_dma(&board, &changes, limit).unwrap();
+        assert_eq!(replay.pending_read.is_none(), retired);
+        assert_eq!(replay.address, if retired { 2 } else { 0 });
+    }
 }

@@ -21,6 +21,15 @@ import tod
 
 
 class BootTests(unittest.TestCase):
+    def test_workbench_observer_must_match_its_own_baseline(self):
+        old = "e943a4361c4b21003eb2e2030ca2960443a367de696a77664253cf6e53bc814d"
+        new = "94aa9d2e5e2ac0ca117d8f76d435d24a6a58995e67cb5eb0814a39a26fbef55d"
+        blocks.verify_dispatches(blocks.winuae.REVISION, old)
+        blocks.verify_dispatches(blocks.winuae.CONTINUOUS_TOD, new)
+        for revision in (blocks.winuae.REVISION, "unknown"):
+            with self.assertRaises(ValueError):
+                blocks.verify_dispatches(revision, new)
+
     def test_later_reads_keep_ordinal_and_actual_length(self):
         # Both programmed lengths are two. The last word can be dropped
         # on an empty FIFO, so do not infer boundaries from DSKLEN.

@@ -183,7 +183,7 @@ def sync_measure(run, tmp, fs):
 
 # The continuous-clock TOD build changes four compact rows. Pin the
 # complete ordered suite independently without duplicating all the rows.
-CONTINUOUS_TOD = "984875027c38d332261809b58fafce53306f1a61"
+CONTINUOUS_TOD = winuae.CONTINUOUS_TOD
 CONTINUOUS_SHA256 = "44517d94baf0b63f81a76dc5bd5a454f758efd506ab47af001f311048e038411"
 
 

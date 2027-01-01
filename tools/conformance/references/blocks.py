@@ -50,13 +50,18 @@ def capture_win(run, root, machine, disk, replay, extra, log):
     ):
         trace = run.capture(root, root, machine, disk, replay, False, extra)
     stop.save(root)
-    # The unmodified recorder, same input and full 4000-field interval.
-    if (
-        cold.digest(trace)
-        != "e943a4361c4b21003eb2e2030ca2960443a367de696a77664253cf6e53bc814d"
-    ):
-        raise ValueError("Unexpected WinUAE CPU trace with disk observer")
+    verify_dispatches(run.REVISION, cold.digest(trace))
     return trace
+
+
+def verify_dispatches(revision, digest):
+    # Unmodified recorders, same input and full 4000-field interval.
+    expected = {
+        winuae.REVISION: "e943a4361c4b21003eb2e2030ca2960443a367de696a77664253cf6e53bc814d",
+        winuae.CONTINUOUS_TOD: "94aa9d2e5e2ac0ca117d8f76d435d24a6a58995e67cb5eb0814a39a26fbef55d",
+    }
+    if revision not in expected or digest != expected[revision]:
+        raise ValueError("Unexpected WinUAE CPU trace with disk observer")
 
 
 def reads(lines):
