@@ -1,0 +1,43 @@
+# Rumiga
+
+A portable, deterministic Amiga motherboard simulator in Rust. This is the
+design tree for Rumiga 1.0.0.
+There is no executable or supported machine yet.
+
+**Start with [the design](specs/001-machine/plan.md).** The first target is a PAL
+A500 with a 68000, OCS, 512 KiB Chip RAM and no expansion. A second population
+with slow RAM will exercise runtime reconfiguration. A small EC020 experiment
+must expose any dependence on 68000 timing assumptions early.
+
+| Question | Authority |
+| --- | --- |
+| What must a user be able to do? | [Requirements and acceptance](specs/001-machine/spec.md) |
+| Which crate owns each decision? | [Motherboard and chip boundaries](specs/001-machine/plan.md#ownership) |
+| How can the running host replace a board? | [Configuration and state](specs/001-machine/contracts/machine.md) |
+| When is a transfer visible? | [Time and bus protocol](specs/001-machine/contracts/bus.md) |
+| How will we demonstrate correctness? | [Test strategy](specs/001-machine/verification.md) |
+| Where does implementation begin? | [Tasks](specs/001-machine/tasks.md) and [milestone mapping](specs/001-machine/tracking.md) |
+
+Read [AGENTS.md](AGENTS.md) before making changes.
+
+## Design tooling
+
+The shared [Spec Kit v1.5.1](https://github.com/github/spec-kit/releases/tag/v1.5.1)
+scaffold comes from [commit 76b80b5f](https://github.com/github/spec-kit/commit/76b80b5f439b7413978c2b28c752a09f92918b3e).
+It uses shell scripts and the `none` integration for a mixed Codex/Claude workflow.
+The only template overrides add milestone coordination and require behavioral
+tests. The [MIT notice](LICENSES/spec-kit-MIT.txt) applies to that tooling.
+Reading and editing the design requires only Markdown. To check that the
+active design resolves without changing the local feature selection, run
+
+```sh
+SPECIFY_FEATURE_DIRECTORY=specs/001-machine SPECIFY_FEATURE_NO_PERSIST=1 \
+  bash .specify/scripts/bash/check-prerequisites.sh --require-spec --require-tasks --include-tasks --json
+```
+
+## Licence
+
+Rumiga is licensed under [GPL-3.0-only](LICENSE).
+The owner is exempt for their own work. External contributors must follow
+the [Contribution Licence v1 process](CONTRIBUTING.md#contribution-licence).
+The [Apache licence](LICENSES/Apache-2.0.txt) applies to that grant.

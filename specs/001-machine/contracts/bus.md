@@ -1,0 +1,172 @@
+# Time, bus and CPU contract
+
+This is a deterministic implementation proposal. A phase names an ordering
+constraint, not a measured propagation delay. Each enabled revision needs
+evidence for the edges it uses.
+
+## Clock domain
+
+Use a checked `u64` count of master ticks since cold power-on. For the initial
+PAL model one color clock (CCK) spans eight ticks. Nominal 68000 and EC020
+clocks span four and two ticks respectively. A 68000 E period spans 40 ticks.
+Neither the period nor the phase of a CIA pin is inferred from a field count.
+Store clock origins and derive edges relative to them. Test initial phase and
+reset effects separately for each wiring.
+
+Keep oscillator frequency as a descriptor ratio. For a source with `p/q`
+edges per tick, compute `wide = residue + elapsed * p` in checked `u128`,
+emit `wide / q` edges and retain `wide % q`. Schedule the next observable
+edge at `ceil((q - residue) / p)` ticks. Never aggregate across an observable
+edge. This discrete rule applies only to signals sampled on that grid. If two
+edges need an observable order within a tick, prove a phase ordering or refine
+the grid before enabling that profile. Reject unsupported rates and overflow
+before mutating time. No floating point, rounded per-line budgets or wall time.
+
+Agnus advances horizontal and vertical counters on actual clock edges.
+Keep raster rollover, sync edges, field parity, vertical blanking and the
+VERTB request separate. Reset values come from the selected revision. Wire
+TOD inputs individually to the correct board sources. A CIA synchronizes
+them using its own internal state. A field marker is an observation only.
+No line boundary resets a pending transfer, E phase or timer deadline.
+
+## Ordering within a tick
+
+The board holds the only `now`. Execute the following finite phases. Use a
+frozen input image for each phase. Commit its resolved outputs together.
+The bridge must submit requests before the affected P1. A callback after
+P5 cannot retroactively request that tick. Do not repair a late callback by
+moving the transfer to the next tick. Treat it as a CPU integration failure.
+An effect may target a later phase or a future tick, never an earlier phase
+of this tick. Chip iteration order cannot settle a race.
+
+| Phase | Action |
+| --- | --- |
+| P0 · drive | Present due pin transitions, clock edges and external inputs. Order host changes on the same pin by accepted sequence. Reject late input and queue overflow. |
+| P1 · request | Expose eligible requests and stable address, direction, width, byte enables and outgoing data. Decode selects from current wires. |
+| P2 · grant | Resolve competing requests separately per occupied resource. Preserve outstanding reservations and exclude conflicts. |
+| P3 · sample | Strobe due transfers including earlier grants. Latch read values from the phase input and capture write data. No side effects on a retry. |
+| P4 · commit | Apply due latch changes, destructive read effects, memory writes, token retirement and scheduled device transitions exactly once. |
+| P5 · observe | Resolve outputs such as IPL, deliver due CPU polls, acknowledge completed beats and emit timestamped observations. |
+
+A pin with latency is scheduled for its actual later edge. A poll that sees
+the prior IPL uses a latch captured before the transition. Model an earlier
+sampling edge explicitly. Revisions must define a truth table for concurrent
+sets and clears, or simultaneous register and DMA effects. Missing evidence
+is an unresolved case. Never settle a collision by sorting device IDs.
+Record both the sampled value and the resulting latch. Pure inspection uses
+a separate peek interface. It cannot consume the CIA ICR, FIFO or bus state.
+
+## Resources and transactions
+
+A request identifies its master, transaction, beat, earliest issue time,
+address, operation, lanes, width and function (instruction, data or interrupt
+acknowledge). Decode once per physical address phase and hold the selected
+route per the protocol. Preserve the full logical CPU address for faults.
+Mask external pins at the bus boundary. Split accesses using the selected
+port's width and alignment rules. Let the CPU define legal transfers and
+fault sequencing. Never implement an unaligned or partial I/O access by
+reading and writing a wider side-effectful register.
+
+| Route | Authority and cost |
+| --- | --- |
+| Chip RAM and custom bus | Agnus/Alice grants occupied chip phases from its revision-specific slot logic. Include refresh, display, sprite, audio, disk, Copper, Blitter and CPU. Test blitter priority and CPU starvation rules. |
+| ROM, slow RAM and expansion | Gary/Gayle and actual board wiring specify selects, shared resources and termination. Slow RAM can consume chip bus time without being addressable by DMA. Never assume every non-Chip target is independent. |
+| CIA | Board decode plus E-clock qualification and lane wiring. Propagate waits while other devices keep running. |
+| CPU internal or cache hit | CPU advances to its next exposed edge. No external grant for a hit. Misses issue real bus beats. |
+
+A request can wait through any number of opportunities. Keep its identity
+stable. A grant reserves the required phases until completion or an explicit
+abort. For coupled resources the board intersects eligible windows before
+committing reservations. Agnus remains the sole chip grant authority.
+A pipelined address phase may coexist with a previous data phase only when
+the resource map allows it. A strobe, acknowledgement, pointer update and
+interrupt may each have a different timestamp. Preserve those distinctions
+across a line, fault, reset or suspension. Define cancellation for each reset
+source. A completed write is never repeated or rolled back by a later fault.
+
+### Boundary fixture
+
+Synthetic protocol test with an artificial line edge at tick 800 and a single
+exclusive port. The test responder delays data by eight ticks and holds the
+port through the data tick. Offers occur every eight ticks. This is deliberately
+independent of real disk slot positions.
+
+| Tick | Expected events |
+| --- | --- |
+| 792 | DMA D0 and CPU C0 request. D0 wins. Reserve one FIFO word. |
+| 800 | Line edge. C0 still waits. D0 writes one word at P4 and releases the port. |
+| 808 | C0 wins. The new address phase must observe the retired D0. |
+| 816 | C0 reads the written value and finishes once. |
+
+Vary the line edge by one tick, remove D0, insert a reset before data and
+restore a scripted cut after tick 792. A reset that cancels D0 must leave
+RAM untouched. A line edge alone cannot cancel it. A real-chip companion
+probe must establish actual grant eligibility and propagation independently.
+
+## CPU interface
+
+The initial source to audit is the [interpreter port](https://github.com/metaneutrons/m68k-rs/blob/17a68aa372b58ccf168cbe6d098a27b25d2c86d9/src/core/memory.rs).
+Its `AddressBus` callbacks are synchronous. `step_with_hle_handler` is an
+instruction entry point. Do not assume it can yield at arbitrary ticks.
+
+Split mutable ownership into CPU and board fabric for the duration of a
+step. The adapter borrows only the fabric. The CPU exposes internal progress
+up to a request, access kind, poll or completion. The fabric advances all
+other devices to that point, waits for completion while servicing other
+masters and returns data, elapsed waits or fault details. The CPU accounts
+for any overlap using its pipeline state. The board may never call the CPU
+recursively. Latch pin changes in the fabric until their defined sample.
+
+The minimum information flow is shown below. These are semantic events,
+not a claim that the existing interpreter implements each callback.
+
+```text
+CPU -> fabric   internal progress to next visible edge
+CPU -> fabric   transfer(id, kind, address, width, lanes, data)
+fabric -> CPU   completion(id, sampled data or fault, elapsed wait)
+CPU -> fabric   poll(edge, fresh or held)
+fabric -> CPU   sampled level or no new sample
+CPU -> fabric   end of step with accounted elapsed interval
+```
+
+A poll that falls inside a transfer must be declared before advancing past
+it or taken from an explicitly timed latch. A step may repeat any supported
+sequence of transfers and polls. No one-to-one mapping between steps and
+bus operations is assumed.
+
+Use one monotonic cursor for elapsed time. The adapter must state whether
+each callback includes fixed bus duration. Count only the interval not yet
+advanced. Never append a nominal instruction total after charging transfers.
+For example, four internal ticks plus an eight-tick beat stalled by eight
+ticks plus four internal ticks end at tick 24 from origin zero. A reported
+nominal cost of 16 is a cross-check. It cannot place the beat.
+
+`sampled_ipl()` returns the latched value. `None` preserves a pending level,
+`Some(0)` explicitly clears it. Test held samples, fresh internal polls, STOP
+wake-up and acknowledge separately. Require explicit evidence for EC020
+prefetch, cache hits, split cycles and internal overlap. If the callback
+stream omits a required edge, stop qualification and propose the smallest
+CPU-side change. Never derive missing bus times from a board opcode table.
+
+## Fences
+
+A fence is after P5, outside the interpreter call, with all work due through
+that tick committed and the next unprocessed instant known. A pending future
+DMA beat is legal. A live Rust call stack is not serializable. A scripted
+requester can expose every tick. An instruction-step adapter exposes only
+settled returns. On guest STOP or HALT the board must still yield fences
+without waiting for a future interrupt.
+
+`run_until(t)` requests the first reachable fence at or after `t`. Return
+the actual tick, reason and consumed input horizon. A trace marker at `t`
+is exact even if the return is later. Queue inputs ahead of execution.
+Resume from the reported cut. Compare runs at common fences and compare raw
+event prefixes at exact requested ticks. Never promise a mid-instruction
+snapshot. A potentially unbounded synchronous wait or insufficient output
+capacity needs a bounded continuation or an explicit unsupported profile
+before execution. Never inject a guest timeout for host convenience.
+
+The simple scheduler visits every tick. A faster implementation may skip only
+to the minimum proven next event across CPU, clocks, devices, reservations,
+input, observation and the requested limit. Advance all residues consistently.
+Prove equality against the simple path with skipping disabled.

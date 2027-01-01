@@ -1,0 +1,68 @@
+# Patterns deliberately UNANCHORED, so that they bite at every level.
+# A leading slash would no longer match in a new subproject.
+# Add project-specific generator output directories before their first run.
+# Canonical inputs and generators stay tracked; reproducible outputs do not.
+
+target/
+**/*.rs.bk
+*.pdb
+
+# Coverage
+lcov.info
+coverage/
+*.profraw
+
+# Node, in case a subproject appears somewhere
+node_modules/
+dist/
+.pnpm-store/
+
+# Environment and state
+.env
+.env.*
+!.env.example
+*.log
+
+# Editor and operating system
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.DocumentRevisions-V100/
+.fseventsd/
+.Spotlight-V100/
+.TemporaryItems/
+.Trashes/
+.VolumeIcon.icns
+.com.apple.timemachine.donotpresent
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+[Dd]esktop.ini
+$RECYCLE.BIN/
+*.stackdump
+.fuse_hidden*
+.directory
+.Trash-*
+.nfs*
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Private emulator inputs, local snapshots and measurements
+private/
+*.[rR][oO][mM]
+*.[aA][dD][fF]
+*.[hH][dD][fF]
+*.[iI][pP][fF]
+*.[dD][mM][sS]
+*.uae
+*.trace
+*.rgb565
+*.vcd
+*.fst
+*.rstate
+__pycache__/

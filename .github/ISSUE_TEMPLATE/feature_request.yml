@@ -1,0 +1,41 @@
+name: Feature request
+description: Propose a reproducible improvement to the emulator core.
+title: "proposal: "
+labels:
+  - enhancement
+body:
+  - type: input
+    id: problem
+    attributes:
+      label: Problem
+      description: Describe the user, operator, compatibility, or engineering problem.
+    validations:
+      required: true
+  - type: input
+    id: roadmap
+    attributes:
+      label: Affected hardware
+      description: Specify the machine profile, chip, register or instruction.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome
+      description: State observable behavior and explicit non-goals.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Acceptance evidence
+      description: Identify a reproducible test and a reference for the expected result.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Constraints and risks
+      description: Describe relevant timing, portability or compatibility constraints.
+    validations:
+      required: false

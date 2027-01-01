@@ -1,0 +1,13 @@
+{
+  "schema_version": "1.0",
+  "workflows": {
+    "speckit": {
+      "name": "Full SDD Cycle",
+      "version": "1.0.2",
+      "description": "Runs specify \u2192 plan \u2192 tasks \u2192 implement with review gates",
+      "source": "bundled",
+      "installed_at": "2027-01-01T12:28:24.699498+00:00",
+      "updated_at": "2027-01-01T12:28:24.699504+00:00"
+    }
+  }
+}
