@@ -307,6 +307,45 @@ fn cold_angle_and_unshifted_pulse_survive_restore() {
     finish(&mut c);
 }
 
+// Reduce the two observed first-block phases (WinUAE 877cde8b
+// disk.cpp DISK_update and custom.cpp dmal_emu_disk). Only move an
+// idle ADKCON strobe by one CCK. The head and DMA start stay fixed.
+#[test]
+fn idle_service_changes_the_receive_phase_before_motor_start() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let image = vec![0x5555; DISK_WORDS];
+    // HP 3 splits the line into 0 + 32 samples, HP 4 into 0 + 31.
+    // Seed 3 adds five transient bits, then 19 selected samples
+    // arrive before DSKLEN. The divider thus starts at 8 or 7.
+    for (adk, depth, time, data) in [(24, 3, 50936, 0xaaaa), (32, 2, 50952, 0x5555)] {
+        let board = Prepared::new(A500[0], &rom, &mut ram)
+            .unwrap()
+            .with_disk(Medium::protected(&image).unwrap())
+            .with_buffered_dd(3);
+        let mut c = MachineController::default();
+        c.start(board).unwrap();
+        put(&mut c, 9, 0xbf_d100, 0x7f00);
+        put(&mut c, 10, 0xbf_d300, 0xff00);
+        put(&mut c, adk, 0xdf_f09e, 0x8100);
+        put(&mut c, 1825, 0xbf_d100, 0x7700);
+        put(&mut c, 1826, 0xdf_f096, 0x8210);
+        put(&mut c, 2848, 0xdf_f024, 0x8040);
+        put(&mut c, 2896, 0xdf_f024, 0x8040);
+        assert_eq!(c.drive().unwrap().position(), (19, 0));
+        c.run_for(50856 - 2896).unwrap();
+        let disk = c.pins().unwrap().disk;
+        assert_eq!(disk.address, 102);
+        assert_eq!(disk.depth, depth);
+        c.run_for(time - 50856 - 1).unwrap();
+        assert_eq!(c.pins().unwrap().disk.address, 102);
+        c.run_for(1).unwrap();
+        assert_eq!(c.pins().unwrap().disk.address, 104);
+        c.suspend().unwrap();
+        assert_eq!(c.capture().unwrap().chip_word(102), Some(data));
+    }
+}
+
 // Buffered DD, WinUAE 877cde8b disk.cpp DISK_update and DISK_start.
 // Independently verify the cell at the second DSKLEN. The guest programs
 // in tools/conformance/cases/disk also check the complete bus sequence.

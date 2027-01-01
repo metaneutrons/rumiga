@@ -85,17 +85,41 @@ class BootTests(unittest.TestCase):
             boot.check_pins("test", 0xFC003E, 0xEE)
 
     def test_first_read_compares_every_write_without_realignment(self):
-        writes = ["RAM 1234 1000", "RAM 1250 1002"]
+        writes = ["RAM 1234 1000 aaaa", "RAM 1250 1002 4489"]
         with patch("sys.stdout", new_callable=io.StringIO) as log:
             self.assertFalse(boot.compare_read(writes, writes))
-            self.assertTrue(boot.compare_read(writes, [writes[0], "RAM 1266 1002"]))
+            self.assertTrue(
+                boot.compare_read(writes, [writes[0], "RAM 1266 1002 4489"])
+            )
             self.assertIn(
                 "word 2 RAM 1250 1002 candidate RAM 1266 1002", log.getvalue()
             )
-            self.assertTrue(boot.compare_read(writes, [writes[0], "RAM 1250 1004"]))
+            self.assertTrue(
+                boot.compare_read(writes, [writes[0], "RAM 1250 1004 4489"])
+            )
+            self.assertTrue(
+                boot.compare_read(writes, ["RAM 1234 1000 aaab", writes[1]])
+            )
+            self.assertIn("data DIFFERENT word 1 aaaa candidate aaab", log.getvalue())
+            self.assertIn("RAM EXACT 2", log.getvalue())
+            with self.assertRaises(ValueError):
+                boot.compare_read(writes, ["RAM 1234 1000"])
             self.assertTrue(boot.compare_read(writes, writes[:1]))
             self.assertTrue(boot.compare_read(writes[:1], writes))
             self.assertTrue(boot.compare_read(writes, []))
+
+    def test_phase_diagnostic_does_not_accept_a_shifted_stream(self):
+        want = ["RAM 1234 1000 8001", "RAM 1250 1002 4489"]
+        got = ["RAM 1234 1000 c000", "RAM 1266 1002 a244"]
+        with patch("sys.stdout", new_callable=io.StringIO) as log:
+            self.assertTrue(boot.compare_read(want, got))
+            self.assertIn("31 overlapping bits", log.getvalue())
+        with patch("sys.stdout", new_callable=io.StringIO) as log:
+            self.assertTrue(boot.compare_read(got, want))
+            self.assertIn("31 overlapping bits", log.getvalue())
+        with patch("sys.stdout", new_callable=io.StringIO) as log:
+            self.assertTrue(boot.compare_read(want, [got[0], "RAM 1266 1002 2244"]))
+            self.assertNotIn("overlapping bits", log.getvalue())
 
     def test_first_read_requires_the_complete_event(self):
         line = (

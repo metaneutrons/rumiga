@@ -31,7 +31,8 @@ struct Replay {
     dma: u64,
     active: bool,
     address: u32,
-    first_read: Vec<(u64, u32)>,
+    pending_read: Option<(u32, u16)>,
+    first_read: Vec<(u64, u32, u16)>,
     inputs: std::collections::VecDeque<(u64, PortInput)>,
     points: std::collections::VecDeque<u64>,
 }
@@ -69,8 +70,9 @@ impl Replay {
                 let file =
                     std::fs::File::create(path.with_extension("dma")).map_err(|e| e.to_string())?;
                 let mut first = BufWriter::new(file);
-                for (tick, address) in self.first_read {
-                    writeln!(first, "RAM {tick} {address:x}").map_err(|e| e.to_string())?;
+                for (tick, address, word) in self.first_read {
+                    writeln!(first, "RAM {tick} {address:x} {word:04x}")
+                        .map_err(|e| e.to_string())?;
                 }
                 first.flush().map_err(|e| e.to_string())?;
             }
@@ -120,7 +122,20 @@ impl Replay {
                 );
             }
             if self.dma == 1 && self.active && self.address != p.disk.address {
-                self.first_read.push((t.0, self.address));
+                let (address, word) = self.pending_read.take().ok_or("missing disk read grant")?;
+                if address != self.address {
+                    return Err("disk grant and pointer disagree".into());
+                }
+                self.first_read.push((t.0, address, word));
+            }
+            // Sample the FIFO head before retirement exposes its successor.
+            // A CPU instruction can span several disk grants.
+            if self.dma == 1
+                && let Some(beat) = p.disk.pending
+                && beat.direction == rumiga_core::DiskDirection::Read
+            {
+                self.pending_read =
+                    Some((beat.address, p.disk_word.ok_or("empty disk FIFO at grant")?));
             }
             self.address = p.disk.address;
             self.active = active;

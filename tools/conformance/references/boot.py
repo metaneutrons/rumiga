@@ -206,7 +206,7 @@ def observe_ram(name, source):
     return source.replace(
         anchor,
         anchor
-        + '\n fprintf(stderr,"RAM %llu %x\\n",(unsigned long long)(get_cycles()*8/CYCLE_UNIT),pt);',
+        + '\n fprintf(stderr,"RAM %llu %x %04x\\n",(unsigned long long)(get_cycles()*8/CYCLE_UNIT),pt,(unsigned)last_custom_value & 65535);',
     )
 
 
@@ -232,14 +232,42 @@ def capture_read(run, root, machine, disk, extra):
 
 
 def compare_read(expected, actual):
+    def split(rows):
+        bus, values = [], []
+        for line in rows:
+            tag, tick, address, word = line.split()
+            if tag != "RAM" or len(word) != 4 or not 0 <= int(word, 16) <= 0xFFFF:
+                raise ValueError(f"Bad DMA sample {line}")
+            bus.append(f"RAM {tick} {address}")
+            values.append(word)
+        return bus, values
+
+    want_bus, want_data = split(expected)
+    got_bus, got_data = split(actual)
+    bus_diff = compare_column("RAM", want_bus, got_bus)
+    data_diff = compare_column("data", want_data, got_data)
+    if data_diff and len(want_data) == len(got_data) >= 2:
+        # Diagnostic only. Check both directions across word boundaries,
+        # without altering the strict comparison or accepting a short read.
+        ref = "".join(f"{int(word, 16):016b}" for word in want_data)
+        got = "".join(f"{int(word, 16):016b}" for word in got_data)
+        for label, left, right in (("candidate", got, ref), ("reference", ref, got)):
+            if left[1:] == right[:-1]:
+                print(
+                    f"{label} leads with one extra bit, {len(ref) - 1} overlapping bits match"
+                )
+    return bus_diff or data_diff
+
+
+def compare_column(label, expected, actual):
     common = min(len(expected), len(actual))
     differences = [i for i in range(common) if expected[i] != actual[i]]
     if not differences and len(expected) == len(actual):
-        print("WinUAE first DMA RAM EXACT", common)
+        print(f"WinUAE first DMA {label} EXACT", common)
         return False
     i = differences[0] if differences else common
     print(
-        "WinUAE first DMA RAM DIFFERENT word",
+        f"WinUAE first DMA {label} DIFFERENT word",
         i + 1,
         expected[i] if i < len(expected) else "END",
         "candidate",
