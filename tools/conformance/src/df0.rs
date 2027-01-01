@@ -5,9 +5,10 @@ use rumiga_core::{
     probe::{Edge, Model, Probe, Trace},
 };
 
-pub const CASES: [(&str, &str); 13] = [
+pub const CASES: [(&str, &str); 14] = [
     ("read", include_str!("../cases/disk/read.txt")),
     ("write", include_str!("../cases/disk/write.txt")),
+    ("latches", include_str!("../cases/disk/latches.txt")),
     ("one", include_str!("../cases/disk/one.txt")),
     ("zero", include_str!("../cases/disk/zero.txt")),
     ("abort", include_str!("../cases/disk/abort.txt")),
@@ -78,6 +79,18 @@ fn blank() -> Vec<u16> {
 }
 
 fn program(name: &str) -> Vec<u8> {
+    if name == "latches" {
+        return rom(
+            0xfc_0008,
+            &format!(
+                "{}{} {}33fc 0020 00df f09c {}4e71 60fe",
+                "4e71 ".repeat(600),
+                include_str!("../roms/latches.hex"),
+                "4e71 ".repeat(2200),
+                "4e71 ".repeat(33000)
+            ),
+        );
+    }
     let setup = include_str!("../roms/df0.hex").replace(
         "8100",
         if name.starts_with("sync") {
@@ -138,7 +151,7 @@ fn program(name: &str) -> Vec<u8> {
     )
 }
 
-fn collect(trace: &Trace, mut before: PinsView, bus: &mut Vec<String>) {
+fn collect(trace: &Trace, mut before: PinsView, bus: &mut Vec<String>, requests: &mut Vec<String>) {
     for &(at, edge) in trace.events() {
         if let Edge::Strobe(0xdf_f024, v) = edge {
             bus.push(format!("{} len {v:x}", at.0));
@@ -162,6 +175,10 @@ fn collect(trace: &Trace, mut before: PinsView, bus: &mut Vec<String>) {
         if p.intreq & 2 != 0 && before.intreq & 2 == 0 {
             bus.push(format!("{t} irq 2"));
         }
+        let rising = p.intreq & !before.intreq & 0x1020;
+        if rising != 0 {
+            requests.push(format!("{t} request {rising:x}"));
+        }
         before = p;
     }
 }
@@ -169,7 +186,7 @@ fn collect(trace: &Trace, mut before: PinsView, bus: &mut Vec<String>) {
 /// # Panics
 /// The start cell must be in range and the program must reach its terminal branch.
 #[must_use]
-pub fn observe(name: &str, cell: usize) -> (Vec<String>, Vec<String>) {
+pub fn observe(name: &str, cell: usize) -> (Vec<String>, Vec<String>, Vec<String>) {
     let image = program(name);
     let mut disk = blank();
     let mut ram = vec![0; 512 * KIB];
@@ -190,6 +207,7 @@ pub fn observe(name: &str, cell: usize) -> (Vec<String>, Vec<String>) {
         at.0, r.pc, r.sr, inputs.intena, inputs.intreq, r.d0, r.d1, r.sp
     )];
     let mut bus = Vec::new();
+    let mut requests = Vec::new();
     if name == "eject" {
         c.schedule(id, rumiga_core::Tick(564_784), rumiga_core::Input::Eject)
             .unwrap();
@@ -199,7 +217,7 @@ pub fn observe(name: &str, cell: usize) -> (Vec<String>, Vec<String>) {
         let before = c.pins().unwrap();
         let step = c.step_cpu(&mut trace).unwrap();
         assert!(!trace.overflowed());
-        collect(&trace, before, &mut bus);
+        collect(&trace, before, &mut bus, &mut requests);
         let p = c.pins().unwrap();
         at = step.end;
         rows.push(format!(
@@ -208,7 +226,7 @@ pub fn observe(name: &str, cell: usize) -> (Vec<String>, Vec<String>) {
         ));
         let offset = step.next_pc as usize & 0x3_ffff;
         if image[offset..offset + 2] == [0x60, 0xfe] {
-            return (rows, bus);
+            return (rows, bus, requests);
         }
     }
     panic!("No terminal branch")

@@ -7,8 +7,8 @@ fn main() {
     };
     println!("cell {cell}");
     for (name, _) in CASES {
-        let (cpu, bus) = observe(name, cell);
-        for row in cpu.iter().chain(&bus) {
+        let (cpu, bus, requests) = observe(name, cell);
+        for row in cpu.iter().chain(&bus).chain(&requests) {
             println!("{name} {row}");
         }
     }

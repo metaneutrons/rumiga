@@ -31,8 +31,23 @@ fn expand(golden: &str) -> (Vec<String>, Vec<String>) {
 fn cold_dma_and_cpu_competition() {
     assert_eq!(rumiga_conformance::df0::insertion_cell(), 29680);
     for (name, fixture) in CASES {
-        let (cpu, bus) = observe(name, rumiga_conformance::df0::insertion_cell());
+        let (cpu, bus, requests) = observe(name, rumiga_conformance::df0::insertion_cell());
         let (expected, events) = expand(fixture);
+        match name {
+            "latches" => assert_eq!(
+                requests,
+                [
+                    "9696 request 1000",
+                    "10144 request 1000",
+                    "43616 request 20",
+                    "564808 request 20"
+                ]
+            ),
+            "unselected" => assert_eq!(requests, ["10528 request 1000"]),
+            "eject" => assert_eq!(requests, ["43616 request 20", "566608 request 1000"]),
+            "syncfast" => assert_eq!(requests, ["5368 request 1000", "43616 request 20"]),
+            _ => {}
+        }
         match name {
             "sync" | "syncshift" | "syncfast" => {
                 // Check the nominal model separately from raw reference equality.
@@ -45,11 +60,23 @@ fn cold_dma_and_cpu_competition() {
                 };
                 let remaining = 31760 - 29680 - (start - motor) / 56;
                 let irq = start + remaining * 56 + 8;
-                let first = cpu
+                let cutoff = match name {
+                    "sync" => 124_176,
+                    "syncshift" => 124_128,
+                    _ => 127_376,
+                };
+                let n = expected
                     .iter()
-                    .find(|row| row.split_whitespace().nth(5) == Some("1000"))
+                    .position(|row| row.starts_with(&format!("{cutoff} pc ")))
                     .unwrap();
-                assert!(first.starts_with(&format!("{irq} pc ")));
+                assert_eq!(compare(&expected[..n], &cpu[..n]), Verdict::Exact, "{name}");
+                if name != "syncfast" {
+                    let first = cpu
+                        .iter()
+                        .find(|row| row.split_whitespace().nth(5) == Some("1020"))
+                        .unwrap();
+                    assert!(first.starts_with(&format!("{irq} pc ")));
+                }
                 assert!(bus.last().unwrap().ends_with(" irq 2"));
                 if name == "syncfast" {
                     // All grants and writes match, completion differs by 16 ticks.
@@ -62,11 +89,8 @@ fn cold_dma_and_cpu_competition() {
                     assert!(cpu.last().unwrap().ends_with(" 4489 aaaa 4000"));
                 }
             }
-            "unselected" => {
-                // The idle DSKSYN interrupt differs. The entire DMA trace must match.
-                assert_eq!(compare(&events, &bus), Verdict::Exact);
-            }
             "eject" => {
+                assert_eq!(compare(&expected, &cpu), Verdict::Exact);
                 assert_eq!(bus, [] as [std::string::String; 0]);
                 assert!(cpu.last().unwrap().ends_with(" ee e2 4000"));
                 assert_eq!(

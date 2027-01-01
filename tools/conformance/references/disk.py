@@ -32,6 +32,16 @@ def programs():
         if name == "abort":
             prog += "33fc 4000 00df f024 "
         yield name, prog + "4e71 " * 650 + "3038 1000 3238 100a 4e71"
+    yield (
+        "latches",
+        "4e71 " * 600
+        + winuae.words("latches")
+        + " "
+        + "4e71 " * 2200
+        + "33fc 0020 00df f09c "
+        + "4e71 " * 33000
+        + "4e71",
+    )
     for pad in (130, 131):
         yield (
             f"race{pad}",
@@ -76,7 +86,7 @@ def observe(name, s):
         s = s.replace(
             key,
             key
-            + '\nif(get_cycles()/CYCLE_UNIT < 50000)fprintf(stderr,"DF %llu '
+            + '\nif(get_cycles()/CYCLE_UNIT < 150000)fprintf(stderr,"DF %llu '
             + kind
             + ' %x\\n",(unsigned long long)(get_cycles()*8/CYCLE_UNIT),(unsigned)('
             + expr
@@ -89,7 +99,7 @@ def observe(name, s):
         after("void DSKLEN(uae_u16 v, int hpos)\n{", "len", "v")
         after("static void disk_dmafinished(void)\n{", "end", "dskpt")
     else:
-        after("void event_doint_delay_do_ext(uae_u32 v)\n{", "irq", "v")
+        after("void event_doint_delay_do_ext(uae_u32 v)\n{", "irq", "v & ~intreq")
         after("uaecptr *pt = disk_getpt(true);", "grant", "nr")
         after(
             "if (dmal_emu_disk(r, r->dskdat & 3, (r->dskdat & 0x100) != 0, false)) {",
@@ -128,7 +138,7 @@ def capture(run, tmp, name, prog, binary, initial=None):
         replay = (
             record.Replay(None, 2, "", swaps=((1, 0),))
             if name == "eject"
-            else record.Replay(None, 1, "")
+            else record.Replay(None, 2 if name == "latches" else 1, "")
         )
         if binary:
             run.BINARY = binary
@@ -154,11 +164,10 @@ def capture(run, tmp, name, prog, binary, initial=None):
         events = [
             l[3:]
             for l in log.splitlines()
-            if l.startswith("DF ")
-            and not l.startswith("DF 0 ")
-            and (" irq " not in l or l.endswith(" irq 2"))
+            if l.startswith("DF ") and not l.startswith("DF 0 ")
         ]
         bus = []
+        requests = []
         first = None
         for event in events:
             tick, kind, value = event.split()
@@ -173,13 +182,19 @@ def capture(run, tmp, name, prog, binary, initial=None):
                     "cell",
                     int(value, 16),
                 )
+            elif kind == "irq":
+                mask = int(value, 16)
+                if mask & 0x1020:
+                    requests.append(f"{tick} request {mask & 0x1020:x}")
+                if mask & 2:
+                    bus.append(f"{tick} irq 2")
             else:
                 bus.append(event)
         if initial is not None and first != initial:
             raise ValueError(
                 f"{name}: expected initial cell {initial}, observed {first}"
             )
-        return trace.read_bytes(), bus
+        return trace.read_bytes(), bus, requests
 
 
 def dispatches(record, cpu):
@@ -248,8 +263,11 @@ def candidate(*args):
     traces = {}
     for line in lines:
         case, row = line.split(" ", 1)
-        cpu, events = traces.setdefault(case, ([], []))
-        (cpu if " pc " in row else events).append(row)
+        cpu, events, requests = traces.setdefault(case, ([], [], []))
+        if " request " in row:
+            requests.append(row)
+        else:
+            (cpu if " pc " in row else events).append(row)
     return initial, traces
 
 
@@ -271,12 +289,12 @@ def compare(run, tmp, fs=None):
     print("WinUAE observer", run.record.digest(tmp / "winuae"))
     different = False
     for name, prog in programs():
-        cpu, _ = capture(run, tmp, name, prog, base)
+        cpu, _, _ = capture(run, tmp, name, prog, base)
         if name == "eject":
             marker = next(r for r in run.record.ROW.iter_unpack(cpu) if r[0] == 1)
             if marker[5] * 4 != 564784:
                 raise ValueError("Unexpected eject field origin")
-        tapped, bus = capture(run, tmp, name, prog, tmp / "winuae", cell)
+        tapped, bus, edges = capture(run, tmp, name, prog, tmp / "winuae", cell)
         if cpu != tapped:
             raise ValueError("Observer changed dispatches")
         rows = list(dispatches(run.record, cpu))
@@ -284,7 +302,12 @@ def compare(run, tmp, fs=None):
         frozen = (HERE.parent / "cases/disk" / (name + ".txt")).read_text().splitlines()
         if measured != frozen:
             raise ValueError("\n".join(difflib.unified_diff(frozen, measured)))
-        dispatch, events = win_cases.pop(name)
+        dispatch, events, requests = win_cases.pop(name)
+        # Native recorder runs to the next field, the guest ends at BRA.S.
+        terminal = int(rows[-1].split()[0])
+        edges = [row for row in edges if int(row.split()[0]) <= terminal]
+        if edges or requests:
+            different |= verdict(name, "WinUAE VERTB/DSKSYN", edges, requests)
         different |= verdict(name, "WinUAE CPU", rows, dispatch)
         if name != "eject":
             different |= verdict(name, "WinUAE disk", bus, events)
@@ -296,10 +319,10 @@ def compare(run, tmp, fs=None):
             )
         if fs:
             run.record.OUT = fs / "plain"
-            cpu, _ = capture(run, tmp, name, prog, None)
+            cpu, _, _ = capture(run, tmp, name, prog, None)
             run.record.OUT = fs
-            dispatch, events = fs_cases.pop(name)
-            repeat, fsbus = capture(run, tmp, name, prog, None, index)
+            dispatch, events, _ = fs_cases.pop(name)
+            repeat, fsbus, _ = capture(run, tmp, name, prog, None, index)
             if name != "eject" and not fsbus:
                 raise ValueError("Missing FS-UAE DSKLEN probe")
             if cpu != repeat:

@@ -1,6 +1,6 @@
 # DF0 on the PAL A500
 
-These thirteen public ROMs isolate the internal DD drive, CIA lines, Paula
+These fourteen public ROMs isolate the internal DD drive, CIA lines, Paula
 serial port and Agnus DMA. The host supplies a blank disk and cold reset.
 The candidate runs the 68000 interpreter, with no supplied bus grants,
 memory patches, IPL, shifter phase correction or timing adjustment.
@@ -8,7 +8,7 @@ memory patches, IPL, shifter phase correction or timing adjustment.
 ## Run
 
 ```sh
-cargo test --locked --test drive --test dmal --test serial --test disk --test df0
+cargo test --locked --test drive --test dmal --test serial --test disk --test requests --test slots --test df0
 python3 -IB tools/conformance/references/disk.py "$REF" --archive "$ARCHIVE"
 ```
 
@@ -36,7 +36,7 @@ print the actual digests on each rebuild.
 | CPU recorder | SHA-256 |
 | --- | --- |
 | WinUAE 877cde8b | `15c5d37b073c706e590fbe561d73d976da67f150ba0b0a1e5c685d5a38b4d37b` |
-| WinUAE plus disk hooks | `5483550b24e0c08d6fd520bee9d21e73a67aba3e34f0743a25aa280485b3f043` |
+| WinUAE plus disk hooks | `2e60f2f9ebc47c05d2719872a3d2ea7d74b641c8365af67dd9aa7a8b8af734d1` |
 | FS-UAE 3.2.35 | `652012c3439828c7a4603938a2c459c92392dbb805b5dde133db22af7df46cb3` |
 | FS-UAE plus disk hooks | `256fd8299ced697608cbe421783ecee513c222b062522b1e35997080f125c540` |
 
@@ -61,8 +61,8 @@ prefix as the [timer tests](../interrupts/README.md).
 It programs the overlay, selects DF0, starts the motor, sets the disk
 pointer to $1000, enables master and disk DMA and selects FAST.
 [Program variants and observer hooks](../../references/disk.py) are public.
-The terminal branch is the last observed dispatch. The ejection case
-spans two recorded fields. All other references record one field.
+The terminal branch is the last observed dispatch. The ejection and
+interrupt latch cases span two recorded fields. All other references record one field.
 
 A line `count tick pc PC SR INTENA INTREQ D0 D1 A7` encodes consecutive
 dispatches with unchanged registers, PC increment 2 and tick increment
@@ -77,6 +77,13 @@ and a hexadecimal argument. Keep events at the same tick in recorded order.
 | ram | Byte address of the DMA transfer |
 | end | Completion with pointer before the final same-tick increment |
 | irq | DSKBLK visible in INTREQ |
+| request | Rising bits of VERTB and DSKSYN in INTREQ, in a separate live comparison |
+
+The WinUAE hook reads the requested mask and old INTREQ before the update
+in `event_doint_delay_do_ext`. Compare rising bits through the guest's
+terminal dispatch. Reassertions while a bit is high do not change INTREQ.
+Keep request edges distinct from the first CPU dispatch observing them.
+FS-UAE supplies only the dispatch observation for these interrupts.
 
 FS-UAE exposes DSKLEN and RAM operations. Its combined DMA function does
 not supply a separate grant. Missing taps remain unobserved. Field 1 of
@@ -98,16 +105,47 @@ CPU and DMA sequence through completion.
 | zero, abort, arm | Exact including immediate completion, explicit abort and single enable |
 | write | Exact including seven RAM fetches, completion at 16352 and DSKBLK at 16368 |
 | one | Exact including completion at 11576 without a RAM strobe and DSKBLK at 11592 |
-| unselected | All 18 disk events match. First CPU difference at 10544 on idle DSKSYN |
-| sync, syncshift | First CPU difference at 43616 on VERTB. First grant at 129032 versus 125416. Both see $4489. Rumiga writes a sixth word ($AAAA), WinUAE leaves it zero |
-| syncfast | First CPU difference at 5384 on idle DSKSYN. Both DSKLEN writes, five grants and five RAM strobes match. End at 127368 versus 127352 |
-| eject | Both read $EE then $E2. First CPU difference at 43624 on VERTB |
+| unselected | Exact CPU, 18 disk events and idle DSKSYN at 10528 |
+| latches | Exact across 35816 dispatches, one DSKLEN and four request edges |
+| sync, syncshift | First DSKSYN at 126688 versus 124176 and 126768 versus 124120 respectively. Both programs first receive a grant at 129032 versus 125416. Rumiga writes a sixth word ($AAAA), WinUAE leaves it zero |
+| syncfast | Idle DSKSYN, VERTB, both DSKLEN writes, five grants and five RAM strobes match. End at 127368 versus 127352. One CPU dispatch differs at 127376 |
+| eject | Exact across 38615 dispatches. Both read $EE then $E2. DSKSYN rises at 566608 |
 
-All thirteen FS-UAE CPU streams first differ at tick 48 on VERTB. Its
-first DSKLEN write is eight ticks earlier. Both CIA-A samples match.
-The final D0/D1 values agree in twelve cases, including $4489 and $2AAA
-for `sync` and `syncshift`. In `syncfast` FS-UAE reads $2AAA from the
-last location and Rumiga reads zero.
+All fourteen FS-UAE CPU streams first differ at tick 48 on VERTB. In
+`latches` the first DSKLEN is 32 ticks later in FS-UAE. In the other DMA
+programs it is eight ticks earlier. Both CIA-A samples match. The final
+D0/D1 values agree in twelve cases. In `syncfast` FS-UAE reads $2AAA
+from the last location and Rumiga reads zero. In `latches` FS-UAE reads
+$20 twice, Rumiga and WinUAE read $1000 then zero.
+
+## Interrupt edges
+
+The [latch probe](../../roms/latches.hex) writes zero to DSKSYNC with
+the shifter at zero. The first request appears at 9696. The guest reads
+INTREQ, acknowledges it, repeats the same pattern and reads INTREQ again.
+A mismatch followed by zero triggers another request at 10144. The guest
+also acknowledges the cold VERTB to expose the next rising edge.
+
+The WinUAE 877cde8b custom.cpp strobe stream at `handle_rga_out` changes
+from STRHOR to STRVBL at 43608 on cold line 25, then again at 564800 on
+line 0. INTREQ changes one CCK later at 43616 and 564808. A longer run
+with a passive request tap also saw the subsequent pulse at 1131400.
+The [restore test](../../../../crates/rumiga-core/tests/requests.rs)
+suspends one tick before the first assertion. FS-UAE 3.2.35 custom.cpp
+instead calls `send_interrupt` at line zero from the first field.
+
+The [hardware manual](https://www.theflatnet.de/pub/cbm/amiga/AmigaDevDocs/hard_8.html)
+distinguishes the sync interrupt from WORDSYNC gating. WinUAE disk.cpp
+`DSKSYNC` evaluates register writes immediately. With DF0 deselected,
+`disk_doupdate_read_reallynothing` checks the idle input during disk
+service. Delaying the first ADKCON strobe past line service moves the
+first interrupt to 10912. A register strobe at 9920 instead produces
+9928. With no CIA-B drive programming, ADKCON alone produces no interrupt.
+The [board model](../../../../specs/001-machine/contracts/bus.md#pal-dd-transfers)
+uses those service edges for idle input only. After ejection the empty
+running drive qualifies at the following line service. This reproduces
+the reference's batching boundary. No physical measurement establishes
+the cold reset phase or the electrical behavior of an open DKRD line.
 
 ## Serial timing and counterprobes
 
@@ -146,6 +184,6 @@ With 300 prefix NOPs and FAST set before selection, `syncfast` places
 motor start eight ticks after the horizontal update. The remaining
 completion difference is two CCK. The WinUAE callback can process
 multiple cells. An exact callback in one program does not prove a
-physical bit edge. The shifter startup noise, idle comparator, analog
+physical bit edge. The shifter startup noise, open-line behavior, analog
 clock recovery, write splice and physical divider origins remain
 unqualified. These measurements cover synthetic programs only.
