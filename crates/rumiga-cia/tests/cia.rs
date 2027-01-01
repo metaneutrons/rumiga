@@ -166,6 +166,49 @@ fn one_shot_high_byte_start_and_stop_preserve_queued_edges() {
     assert_eq!(c.peek(4), Some(3));
 }
 
+// PAL A500, WinUAE 98487502 WriteCIAReg case 8 and CIA_sync_interrupt.
+// Counter low writes compare all 24 live bits, even during a held read.
+// Writes to the alarm bank do not initiate the comparison.
+#[test]
+fn tod_low_write_compares_live_counter_and_rearms_after_icr_read() {
+    let mut c = Cia::default();
+    write(&mut c, 15, 0x80);
+    for r in [10, 9, 8] {
+        write(&mut c, r, 7);
+    }
+    write(&mut c, 15, 0);
+    assert_eq!(c.read(10), Some(0));
+    write(&mut c, 8, 7);
+    write(&mut c, 9, 7);
+    write(&mut c, 8, 7);
+    write(&mut c, 10, 7);
+    assert_eq!(c.read(13), Some(0));
+    for _ in 0..2 {
+        write(&mut c, 8, 7);
+        assert_eq!(c.peek(8), Some(0));
+        assert_eq!(c.read(13), Some(4));
+        assert_eq!(c.read(13), Some(0));
+    }
+}
+
+#[test]
+fn tod_write_and_serial_completion_share_the_sync_edge_without_losing_causes() {
+    let mut c = Cia::default();
+    write(&mut c, 13, 0x8c);
+    write(&mut c, 8, 0);
+    c.receive_serial_byte(0x55);
+    for t in 9825..9904 {
+        c.tick(EPhase::at(Tick(t)));
+        assert_eq!(c.icr(), 0);
+    }
+    let mut restored = c;
+    for chip in [&mut c, &mut restored] {
+        chip.tick(EPhase::at(Tick(9904)));
+        assert_eq!(chip.read(13), Some(0x8c));
+        assert!(!chip.irq());
+    }
+}
+
 #[test]
 fn tod_alarm_write_does_not_change_the_count_deadline() {
     for mask in [0, 4] {
@@ -173,6 +216,8 @@ fn tod_alarm_write_does_not_change_the_count_deadline() {
         for r in [10, 9, 8] {
             write(&mut c, r, 0);
         }
+        // Consume the masked match from writing zero before testing the pulse.
+        assert_eq!(c.read(13), Some(4));
         assert!(c.tod_pulse(Tick(127)));
         write(&mut c, 15, 0x80);
         write(&mut c, 8, 1);

@@ -37,7 +37,7 @@ fixtures, CPU streams and RGB buffers stay under `target/`.
 
 ## Public observations
 
-The [17 programs](../../roms/sync.txt) run twice per reference. The
+The [25 programs](../../roms/sync.txt) run twice per reference. The
 recorder requires identical repeated traces, then compares the CPU
 window through entry to the terminal branch and the corresponding
 register reads. The [compact windows](windows.txt) preserve WinUAE's
@@ -81,12 +81,12 @@ It also checks an in-flight transfer across suspend and external sync.
 The counter delay follows the existing [todtim hypothesis](../interrupts/README.md).
 No physical hardware was measured here.
 
-WinUAE 877cde8b agrees on 13 complete windows. In `horiz` the first difference
+WinUAE 877cde8b agrees on 21 complete windows. In `horiz` the first difference
 is the dispatch at tick 464 after the read at $FC002C. WinUAE returns
 one while Rumiga still returns zero. Three reads differ in total.
 Both WinUAE builds start with the CIA accuracy flag clear. See the
 [reset control](#reset-control) before interpreting these early reads.
-FS-UAE differs on all 17 CPU windows and agrees on all reads in
+FS-UAE differs on all 25 CPU windows and agrees on all reads in
 `mirror` and `writeonly` only.
 
 ### TOD phase controls
@@ -121,7 +121,7 @@ The next increment reaches 1. ICR masks stay clear in all four cases.
   uses continuous CCK deadlines 1,115 and 995. It increments at +504
   in every case. Run `ports.py "$REF" --sync` against the separate
   [builder](#winuae-controls). The runner verifies the complete ordered
-  compact trace against a revision-specific SHA-256. Eleven of 17 CPU
+  compact trace against a revision-specific SHA-256. Nineteen of 25 CPU
   windows agree. Both live comparisons exit 1.
 - FS-UAE executes these reads eight ticks later. Its `CIAA_tod_inc`
   call occurs at tick 9,112 for both field lengths, coincident with
@@ -336,23 +336,60 @@ Use `boot.first_words` and `boot.compare_read` on the first read.
   $1060 starting at 51,606,824. Both enter $FC0D14 at 51,607,040.
 
 Through marker 188 (tick 106,742,376 exclusive), the +4 E control
-matches all 1,332,636 waits. All 2,162,312 instruction starts have the
-same ticks and PCs. Ten differ in SR.Z at $FC46A6. The first is in
-field 150 at tick 85,295,688 after 2,106,753 starts and 158,315 waits.
-The comparison fails. This probe cannot establish agreement for later blocks.
+matches 2,162,312 instruction starts and 1,332,636 waits on all recorded
+columns after the TODLO write correction. Stock timing still differs
+in field 87. This probe cannot establish agreement for later blocks.
 
 ### TOD low-byte write
 
-The first different input to the guest is visible at $FC4688. At tick
-85,295,344 the CIA-A ICR read returns $86 in WinUAE and $82 in the
-+4 E control. Bit 2 survives in the guest byte used by the exclusive
-OR at $FC46A2 in WinUAE only. Its origin is the write of zero to
-TODLO at 48,897,984 with ALARM zero. The cause was masked.
+Before comparing on TODLO writes, the +4 E control had ten differences
+in SR.Z at $FC46A6. All ticks and PCs agreed. The first appeared in
+field 150 at tick 85,295,688 after 2,106,753 starts and 158,315 waits.
+At tick 85,295,344 the CIA-A ICR read at $FC4688 returned $86 in
+WinUAE and $82 in Rumiga. Bit 2 survived in the guest byte used by the
+exclusive OR at $FC46A2 in WinUAE only. The guest had written zero to
+TODLO at 48,897,984 with ALARM zero and the interrupt masked.
 
-Two isolated controls discriminate this from a CPU flags error.
 Omitting only the [WinUAE TODLO comparison](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/cia.cpp#L1831-L1839)
-makes that modified reference agree with the +4 E build. Conversely,
-latching the masked equality on counter low-byte writes in the +4 E
-build matches the original WinUAE stream on every compared column,
-with unchanged first DMA block. Neither experiment changes the
-counter timing evidence or counts as a stock pass.
+in an isolated reference reproduced the old +4 E control on all compared
+columns. Conversely, latching the masked equality in the candidate
+eliminated the ten differences against the unchanged reference.
+Neither modified reference nor shifted timing counts as a stock pass.
+
+A before/after comparison of the stock 4,000-field Workbench replay
+changes only SR.Z in 2,790 recorded starts. Of these, 2,786 are at
+$FC46A6 and four are in an interrupt handler. All dispatch times, PCs,
+STOP samples, the 152-read DMA trace and the five RGB565 checkpoints
+are unchanged between Rumiga builds. The first divergence against
+WinUAE on the wire path remains in field 86.
+
+The eight public `alarm*` cases use 600 NOPs before accessing CIA-A.
+This places the writes after WinUAE enables CIA accuracy. Each program
+reads ICR twice. The second read is always zero. Both WinUAE revisions
+match the full Rumiga dispatch windows. FS-UAE sets the same alarm and
+request bits but also reports a serial event on the first read.
+
+| Program | Stimulus | Rumiga and WinUAE | FS-UAE |
+| --- | --- | --- | --- |
+| alarmzero | Write counter low zero at reset values | 04 | 0C |
+| alarmmiss | Write counter low one | 00 | 08 |
+| alarmbank | Write alarm low zero | 00 | 08 |
+| alarmmatch | Set alarm seven, then counter low seven | 04 | 0C |
+| alarmmid | Write counter middle zero | 00 | 08 |
+| alarmhi | Write counter high zero | 00 | 08 |
+| alarmenabled | Enable cause before equality | 84 | 8C |
+| alarmlate | Enable cause after equality | 84 | 8C |
+
+The first failing dispatch for `alarmzero` was tick 9,864 at $FC04C6.
+For `alarmenabled` the 98487502 CIA strobe is at 9,824, IRQ at 9,904
+and INTREQ at 9,912. For `alarmlate`, enabling the pending cause at
+9,824 asserts IRQ immediately and INTREQ at 9,832. See
+[`CIA_sync_interrupt`](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/cia.cpp#L802-L821).
+The synchronizer retains simultaneous serial and TOD causes. Natural
+counter increments keep their separate transfer and ripple model.
+
+These are emulator measurements. Source inspection of
+[vAmiga 329c1e9b](https://github.com/dirkwhoffmann/vAmiga/blob/329c1e9b20aef030cddd35dcfeca43e7135d6176/Core/Components/CIA/TOD.cpp#L116-L223)
+shows a distinct model that checks transitions into equality on writes
+to either bank. The todtim photographs do not distinguish these write
+semantics. No physical 8520 was tested.

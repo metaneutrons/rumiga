@@ -11,6 +11,9 @@ pub use serial::SerialPins;
 use timer::Timer;
 use tod::Tod;
 
+const ICR_ALARM: u8 = 4;
+const ICR_SERIAL: u8 = 8;
+
 #[derive(Default, Clone, Copy)]
 pub struct Cia {
     port: u8,
@@ -19,8 +22,8 @@ pub struct Cia {
     ddrb: u8,
     grounded: u8,
     serial: Serial,
-    awaiting_sync: bool,
-    synced: bool,
+    awaiting_sync: u8,
+    synced: u8,
     irq: bool,
     timers: [Timer; 2],
     tod: Tod,
@@ -69,23 +72,23 @@ impl Cia {
         let tb = b.cnt_rise(b.cascade());
         self.terminal_events(ta, tb);
         if self.serial.sample() {
-            self.serial_event();
+            self.sync_event(ICR_SERIAL);
         }
     }
 
     /// UAE poll control injects a completed SDR byte without CNT pulses.
     pub const fn receive_serial_byte(&mut self, data: u8) {
         self.serial.complete(data);
-        self.serial_event();
+        self.sync_event(ICR_SERIAL);
     }
 
     // WinUAE 877cde8b cia.cpp CIA_sync_interrupt. Masked events set
     // the cause immediately. Enabled events cross the E synchronizer.
-    const fn serial_event(&mut self) {
-        if self.mask & 8 == 0 {
-            self.icr |= 8;
+    const fn sync_event(&mut self, cause: u8) {
+        if self.mask & cause == 0 {
+            self.icr |= cause;
         } else {
-            self.awaiting_sync = true;
+            self.awaiting_sync |= cause;
         }
     }
 
@@ -96,7 +99,7 @@ impl Cia {
             if self.timers[0].control & 0x68 == 0x40 {
                 let low = !self.serial.pins().cnt;
                 if self.serial.transmit() {
-                    self.serial_event();
+                    self.sync_event(ICR_SERIAL);
                 }
                 let b = &mut self.timers[1];
                 if low && self.serial.pins().cnt && b.cnt_rise(b.cascade()) {
@@ -136,15 +139,12 @@ impl Cia {
         match phase {
             EPhase::Sync => {
                 self.synced = self.awaiting_sync;
-                self.awaiting_sync = false;
+                self.awaiting_sync = 0;
             }
             EPhase::Data => {
                 self.icr |= self.pending;
-                self.pending = 0;
-                if self.synced {
-                    self.pending |= 8;
-                    self.synced = false;
-                }
+                self.pending = self.synced;
+                self.synced = 0;
                 let [a, b] = &mut self.timers;
                 let ta = a.clock(false);
                 let tb = b.clock(b.cascade());
@@ -152,8 +152,8 @@ impl Cia {
             }
             EPhase::Between => {}
         }
-        if self.tod.tick(self.mask & 4 != 0) {
-            self.icr |= 4;
+        if self.tod.tick(self.mask & ICR_ALARM != 0) {
+            self.icr |= ICR_ALARM;
         }
         self.resolve();
     }
@@ -205,7 +205,11 @@ impl Cia {
             2 => self.direction = value,
             3 => self.ddrb = value,
             4..=7 => self.timers[(r - 4) / 2].write_byte(r % 2 == 1, value),
-            8..=10 => self.tod.write(r - 8, value, self.alarm()),
+            8..=10 => {
+                if self.tod.write(r - 8, value, self.alarm()) {
+                    self.sync_event(ICR_ALARM);
+                }
+            }
             12 => self.serial.write(value, self.serial_output()),
             13 => {
                 if value & 0x80 == 0 {

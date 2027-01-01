@@ -55,7 +55,9 @@ impl Tod {
             self.held = None;
         }
     }
-    pub const fn write(&mut self, index: usize, value: u8, alarm: bool) {
+    /// Only a counter low-byte write restarts TOD and compares the live
+    /// value. See `WinUAE` 98487502, `cia.cpp`, `WriteCIAReg` cases 8–10.
+    pub const fn write(&mut self, index: usize, value: u8, alarm: bool) -> bool {
         let dst = if alarm {
             &mut self.alarm
         } else {
@@ -67,5 +69,6 @@ impl Tod {
         let mut bytes = dst.to_le_bytes();
         bytes[index] = value;
         *dst = u32::from_le_bytes(bytes);
+        !alarm && index == 0 && self.count == self.alarm
     }
 }

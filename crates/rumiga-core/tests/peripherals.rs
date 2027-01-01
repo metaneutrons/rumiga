@@ -205,6 +205,9 @@ fn tod_transfer_is_independent_of_polling_and_alarm_prediction() {
             drive(&mut board, 1, Write(0xbf_e800, Lower, 0), Applied);
             drive(&mut board, 2, Write(0xbf_ef00, Lower, 0x80), Applied);
             drive(&mut board, 3, Write(0xbf_e800, Lower, alarm), Applied);
+            // The initial zero matched the reset alarm. Clear that cause
+            // separately so the final ICR still isolates the VSYNC pulse.
+            drive(&mut board, 4, Read(0xbf_ed00), Data(4));
             let edge = 96;
             drive(&mut board, edge, Input::VsyncEnd, Applied);
             if poll {
