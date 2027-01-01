@@ -30,11 +30,54 @@ struct Replay {
     field: u64,
     dma: u64,
     active: bool,
+    address: u32,
+    first_read: Vec<(u64, u32)>,
     inputs: std::collections::VecDeque<(u64, PortInput)>,
     points: std::collections::VecDeque<u64>,
 }
 
 impl Replay {
+    fn load(&mut self, args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<(), String> {
+        self.inputs = recording(
+            &std::fs::read_to_string(args.next().ok_or("missing input")?)
+                .map_err(|e| e.to_string())?,
+        )?
+        .into();
+        self.points = args
+            .next()
+            .ok_or("missing checkpoints")?
+            .to_str()
+            .ok_or("invalid checkpoints")?
+            .split(',')
+            .map(str::parse::<u64>)
+            .collect::<Result<_, _>>()
+            .map_err(|_| "bad checkpoint")?;
+        Ok(())
+    }
+
+    fn finish(
+        self,
+        video: &rumiga_conformance::denise::Capture,
+        path: Option<&Path>,
+    ) -> Result<(), String> {
+        if !self.points.is_empty() || !self.inputs.is_empty() {
+            return Err("unreached checkpoint or input".into());
+        }
+        if let Some(path) = path {
+            save(path, video, video.latest().0)?;
+            if self.dma != 0 {
+                let file =
+                    std::fs::File::create(path.with_extension("dma")).map_err(|e| e.to_string())?;
+                let mut first = BufWriter::new(file);
+                for (tick, address) in self.first_read {
+                    writeln!(first, "RAM {tick} {address:x}").map_err(|e| e.to_string())?;
+                }
+                first.flush().map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
     fn schedule(&mut self, board: &mut MachineController<'_>) -> Result<(), String> {
         if self
             .inputs
@@ -76,6 +119,10 @@ impl Replay {
                     board.drive().ok_or("missing drive")?.track()
                 );
             }
+            if self.dma == 1 && self.active && self.address != p.disk.address {
+                self.first_read.push((t.0, self.address));
+            }
+            self.address = p.disk.address;
             self.active = active;
         }
         if let Some(path) = path
@@ -115,20 +162,14 @@ fn main() -> Result<(), String> {
         machine
             .set_disk_cell(rumiga_conformance::df0::insertion_cell())
             .map_err(|e| format!("{e:?}"))?;
-        replay.inputs = recording(
-            &std::fs::read_to_string(args.next().ok_or("missing input")?)
-                .map_err(|e| e.to_string())?,
-        )?
-        .into();
-        replay.points = args
-            .next()
-            .ok_or("missing checkpoints")?
-            .to_str()
-            .ok_or("invalid checkpoints")?
-            .split(',')
-            .map(str::parse::<u64>)
-            .collect::<Result<_, _>>()
-            .map_err(|_| "bad checkpoint")?;
+        replay.load(&mut args)?;
+    }
+    match (args.next(), args.next()) {
+        (None, None) => {}
+        (Some(flag), None) if flag == "--buffered" => {
+            machine = machine.with_buffered_dd(rumiga_conformance::df0::SEED);
+        }
+        _ => return Err("unexpected arguments".into()),
     }
     let id = board.start(machine).map_err(|e| format!("{e:?}"))?;
     let mut trace = Trace::default();
@@ -188,11 +229,5 @@ fn main() -> Result<(), String> {
     }
     out.flush().map_err(|e| e.to_string())?;
     eprintln!("Rumiga MEASURED {count} starts before tick {limit}");
-    if !replay.points.is_empty() || !replay.inputs.is_empty() {
-        return Err("unreached checkpoint or input".into());
-    }
-    if let Some(path) = path {
-        save(&path, &video, video.latest().0)?;
-    }
-    Ok(())
+    replay.finish(&video, path.as_deref())
 }

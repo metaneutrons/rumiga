@@ -186,16 +186,76 @@ def verify_drive(run, root, extra=None):
 def first_read(log):
     # WinUAE 877cde8b DISK_start, stock case. Preserve the verdict
     # independently of the earlier CPU and later video comparisons.
-    expected = "disk 1 tick 97757880 field 172 Some(Read) words 7358 address 6b14 track 0"
+    expected = (
+        "disk 1 tick 97757880 field 172 Some(Read) words 7358 address 6b14 track 0"
+    )
     actual = next((s for s in log.splitlines() if s.startswith("disk ")), None)
     if actual != expected:
-        print("WinUAE first DMA start DIFFERENT", expected, "candidate", actual or "END")
+        print(
+            "WinUAE first DMA start DIFFERENT", expected, "candidate", actual or "END"
+        )
         return True
     print("WinUAE first DMA start EXACT", actual)
     return False
 
 
-def measure(run, files, fields, archive, root, video, stock):
+def observe_ram(name, source):
+    anchor = winuae.DISK_TRANSFER
+    if name != "custom" or source.count(anchor) != 1:
+        raise ValueError("Unexpected WinUAE disk transfer hook")
+    return source.replace(
+        anchor,
+        anchor
+        + '\n fprintf(stderr,"RAM %llu %x\\n",(unsigned long long)(get_cycles()*8/CYCLE_UNIT),pt);',
+    )
+
+
+def capture_read(run, root, machine, disk, extra):
+    # The 188-field interval includes just the first read, before any input.
+    probe = root / "read"
+    probe.mkdir()
+    winuae.instrument(run.OUT, probe, observe_ram, ("custom",))
+    with patch.object(run, "BINARY", probe / "winuae"):
+        trace = run.capture(
+            probe, probe, machine, disk, run.record.Replay(None, 188, ""), False, extra
+        )
+    if (
+        cold.digest(trace)
+        != "0010520ef716fc4140e1d9578e5e283e43de7c02a23518d9e1b96174fac3745a"
+    ):
+        raise ValueError("Unexpected WinUAE 188-field CPU trace with disk observer")
+    with (probe / "winuae.log").open(errors="replace") as log:
+        writes = [line.strip() for line in log if line.startswith("RAM ")]
+    if len(writes) != 7358:
+        raise ValueError("Incomplete WinUAE first read")
+    return writes
+
+
+def compare_read(expected, actual):
+    common = min(len(expected), len(actual))
+    differences = [i for i in range(common) if expected[i] != actual[i]]
+    if not differences and len(expected) == len(actual):
+        print("WinUAE first DMA RAM EXACT", common)
+        return False
+    i = differences[0] if differences else common
+    print(
+        "WinUAE first DMA RAM DIFFERENT word",
+        i + 1,
+        expected[i] if i < len(expected) else "END",
+        "candidate",
+        actual[i] if i < len(actual) else "END",
+        "mismatched pairs",
+        len(differences),
+        "of",
+        common,
+        "lengths",
+        len(expected),
+        len(actual),
+    )
+    return True
+
+
+def measure(run, files, fields, archive, root, video, stock, buffered=False):
     record = run.record
     rom = files["a500"]
     machine = dataclasses.replace(run.A500, rom=rom)
@@ -208,7 +268,10 @@ def measure(run, files, fields, archive, root, video, stock):
         replay = record.Replay(events, fields, "")
         options = [disk, events, ",".join(map(str, stock["checkpoints"]))]
         extra = run.Extra(settings=("floppy0wp=false",), synchronous_denise=True)
+        if buffered:
+            options.append("--buffered")
         verify_drive(run, root, extra)
+        writes = capture_read(run, root, machine, disk, extra)
         trace = run.capture(root, root, machine, disk, replay, False, extra)
         pixels = run.capture(root, root, machine, disk, replay, True, extra)
     else:
@@ -264,6 +327,11 @@ def measure(run, files, fields, archive, root, video, stock):
         )
     sys.stderr.write(result.stderr)
     dma_difference = stock is not None and first_read(result.stderr)
+    if stock and not result.returncode:
+        captured = root / "window.dma"
+        dma_difference |= compare_read(
+            writes, captured.read_text().splitlines() if captured.exists() else []
+        )
     return check(
         record, root, traces, windows, limits, fields, stock, video, result.returncode
     ) or int(dma_difference)
@@ -303,7 +371,12 @@ def main():
     parser.add_argument(
         "--video", action="store_true", help="also compare the final active PAL window"
     )
+    parser.add_argument(
+        "--buffered", action="store_true", help="use buffered DD timing for --workbench"
+    )
     args = parser.parse_args()
+    if args.buffered and not args.workbench:
+        parser.error("--buffered requires --workbench")
     matrix, _ = cold.definitions()
     stock = matrix["case"]["stock"] if args.workbench else None
     if args.fields is not None and (stock or not 1 <= args.fields <= 256):
@@ -341,6 +414,7 @@ def main():
             Path(tmp),
             args.video or args.workbench,
             stock,
+            args.buffered,
         )
 
 

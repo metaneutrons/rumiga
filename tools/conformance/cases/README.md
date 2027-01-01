@@ -51,8 +51,10 @@ python3 -IB tools/conformance/references/boot.py --workbench --ref "$REF" --arch
 ```
 
 The first invocation of `boot.py` discovers media. The second runs the
-entire 4,000-field case. Omit `--archive` for WinUAE only. A difference
-in CPU, first DMA start or video returns nonzero. Allow 64 GiB free under `target/`
+entire 4,000-field case. Omit `--archive` for WinUAE only. Append
+`--buffered` to select the optional DD reader. A difference in CPU,
+first DMA start, any first-block RAM address or write time, or video
+returns nonzero. Allow 64 GiB free under `target/`
 for the conservative recording budget. The FS-UAE video hook must leave
 its complete CPU recording byte-identical.
 
@@ -91,7 +93,9 @@ The recorders can differ in their treatment of STOP polling.
 
 All differences are in the free-memory digits (x 296–317, y 19–25
 before line doubling). At field 4,000 WinUAE and Rumiga report 350,720
-bytes free and FS-UAE reports 350,696. Changing the write protection
+bytes free and FS-UAE reports 350,696. With the optional buffered DD
+reader all five crops and both disk read counts stay identical to the
+spindle run. The buffered CPU issues 12,380,826 starts. Changing the write protection
 setting on the reference copies left their respective CPU and video
 recordings byte-identical. No pixels are masked in the verdict.
 
@@ -133,11 +137,33 @@ in `custom.cpp`. The extra hooks left the 188-field CPU trace unchanged
 Completion remains different. The first 15 RAM write times and addresses
 agree. Word 16 at $6B32 arrives at 97,773,232 in Rumiga and 97,773,248
 in WinUAE. Rumiga's spindle model writes 7,357 words and finishes at
-104,349,808. WinUAE writes 7,358 and finishes at 104,350,816. A separate
-[buffered reader](disk/README.md#buffered-wordsync) control gets the
-count and end tick right but differs on 1,455 write times, beginning at
-word 56. This is a timing comparison only. The stock run retains the
-spindle model.
+104,349,808. WinUAE writes 7,358 and finishes at 104,350,816. At the
+DMAL sample at 97,773,176 WinUAE has two words queued. The spindle
+reader already queued a third at 97,773,168. This gives it an earlier
+slot. The comparison uses the pre-increment address on each pointer
+advance. It checks timing and addresses, not word contents.
+
+The [buffered reader](disk/README.md#receive-phase) agrees with WinUAE
+on the start cell (96492), word 16, transfer count and last write.
+After correcting receive phase, 549 of 7,358 write times differ, down
+from 1,455. Word 56 at $6B82 is the first difference, tick 97,809,568
+versus 97,809,552 in WinUAE. The spindle remains the default.
+
+For an independent timing check, take the first service at 97,758,624
+and add 1,816 ticks per line. At each service `s`, the cumulative word
+count is `min(7358, (phase + (s - 97757880 - 8) // 56) // 16)`. Place
+new words in successive slots 16 ticks apart ending at `s + 112`.
+This reproduces every observed write in each trace with its own initial
+bit count, seven for WinUAE and six for the buffered reader. No phase
+or grant data enter the candidate.
+
+The one-bit difference already exists before the motor starts.
+After the keyboard divergence, four ADKCON strobes split idle lines.
+For a strobe at horizontal CCK `h`, the two intervals receive
+`h // 7 + (227 - h) // 7` bits. WinUAE positions 202, 156, 111, 71 give
+126 bits. Rumiga positions 19, 201, 156, 111 give 125. Motor start and
+two selected STEP edges then contribute the same 3, 5 and 3 transient
+bits in both runs. These are digital reference observations only.
 
 The first unsupported CPU operations during bring-up were a write to
 Kickstart at $F80000 and reads at $DC0000 and $D80000 while executing

@@ -79,6 +79,17 @@ class BootTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             boot.check_pins("test", 0xFC003E, 0xEE)
 
+    def test_first_read_compares_every_write_without_realignment(self):
+        writes = ["RAM 1234 1000", "RAM 1250 1002"]
+        with patch("sys.stdout", new_callable=io.StringIO) as log:
+            self.assertFalse(boot.compare_read(writes, writes))
+            self.assertTrue(boot.compare_read(writes, [writes[0], "RAM 1266 1002"]))
+            self.assertIn("word 2 RAM 1250 1002 candidate RAM 1266 1002", log.getvalue())
+            self.assertTrue(boot.compare_read(writes, [writes[0], "RAM 1250 1004"]))
+            self.assertTrue(boot.compare_read(writes, writes[:1]))
+            self.assertTrue(boot.compare_read(writes[:1], writes))
+            self.assertTrue(boot.compare_read(writes, []))
+
     def test_first_read_requires_the_complete_event(self):
         line = "disk 1 tick 97757880 field 172 Some(Read) words 7358 address 6b14 track 0"
         with patch("sys.stdout", new_callable=io.StringIO):
@@ -87,6 +98,15 @@ class BootTests(unittest.TestCase):
             self.assertTrue(boot.first_read(line.replace("97757880", "97735600")))
             self.assertTrue(boot.first_read(line.replace("Read", "Write")))
             self.assertTrue(boot.first_read(line.replace("7358", "7357")))
+
+    def test_buffered_needs_a_disk_case(self):
+        with (
+            patch.object(sys, "argv", ["boot.py", "--buffered"]),
+            patch("sys.stderr", new_callable=io.StringIO) as error,
+            self.assertRaises(SystemExit),
+        ):
+            boot.main()
+        self.assertIn("--buffered requires --workbench", error.getvalue())
 
     def test_workbench_requires_the_disk_and_all_checkpoints(self):
         matrix = cold.definitions()
