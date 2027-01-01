@@ -38,10 +38,11 @@ differs at tick 48 on VERTB. Separate tests drive TOD inputs and Paula's
 receive FIFO.
 
 The [DF0 probes](tools/conformance/cases/disk/README.md) exercise PAL DD
-rotation, sync, bidirectional DMA, CPU contention and ejection. Six of
-ten programs match WinUAE across both measured streams. Timing differences
-remain on short reads, write completion and sync. The two references agree
-with Rumiga on disk change. The [workload definitions](tools/conformance/cases/README.md)
+rotation, sync, bidirectional DMA, CPU contention and ejection. Eight of
+thirteen programs match WinUAE across both measured streams, including
+the single-word read and six-word write. Differences remain on WORDSYNC,
+idle DSKSYN and VERTB. Both references agree with Rumiga on disk change.
+The [workload definitions](tools/conformance/cases/README.md)
 freeze five private runs and two independent holdouts. Full raster-driven
 sync, Copper and a bootable system are still pending.
 

@@ -20,12 +20,15 @@ def programs():
     for name, length in (
         ("read", "8006"),
         ("write", "c006"),
+        ("unselected", "c006"),
         ("one", "8001"),
         ("zero", "8000"),
         ("abort", "8006"),
         ("arm", "8006"),
     ):
         prog = setup + f"33fc {length} 00df f024 " * (1 if name == "arm" else 2)
+        if name == "unselected":
+            prog = prog.replace("13fc 0077", "13fc 007f")
         if name == "abort":
             prog += "33fc 4000 00df f024 "
         yield name, prog + "4e71 " * 650 + "3038 1000 3238 100a 4e71"
@@ -39,14 +42,23 @@ def programs():
             + "4e71 " * 650
             + "3038 1000 3238 100a 4e71",
         )
-    yield (
-        "sync",
-        setup.replace("8100", "8500")
-        + "33fc 4489 00df f07e "
+    sync = (
+        "33fc 4489 00df f07e "
         + "33fc 8006 00df f024 " * 2
         + "4e71 " * 24000
-        + "3038 1000 3238 100a 4e71",
+        + "3038 1000 3238 100a 4e71"
     )
+    yield "sync", setup.replace("8100", "8500") + sync
+    # Change spindle start without changing the interval to DSKLEN.
+    yield (
+        "syncshift",
+        setup.replace("8100", "8500").replace("13fc 0077", "4e71 " * 4 + "13fc 0077")
+        + sync,
+    )
+    # Program FAST before selecting DF0, close to the horizontal boundary.
+    early = winuae.words("df0").replace("33fc 8100 00df f09e", "")
+    early = early.replace("13fc 0077", "33fc 8500 00df f09e 13fc 0077")
+    yield "syncfast", "4e71 " * 300 + early + " " + sync
     yield (
         "eject",
         setup
@@ -72,6 +84,8 @@ def observe(name, s):
         )
 
     if name == "disk":
+        after("int r = ((uaerand() >> 4) & 7) + 1;", "motion", "drv->mfmpos")
+        after("static void DISK_start(void)\n{", "start", "floppy[0].mfmpos")
         after("void DSKLEN(uae_u16 v, int hpos)\n{", "len", "v")
         after("static void disk_dmafinished(void)\n{", "end", "dskpt")
     else:
@@ -88,6 +102,8 @@ def observe(name, s):
 def observer_fs(src):
     # FS-UAE exposes the memory operation, without a separate grant hook.
     for file, key, kind, value in [
+        ("disk", "int r = ((uaerand () >> 4) & 7) + 1;", "motion", "drv->mfmpos"),
+        ("disk", "static void DISK_start (void)\n{", "start", "floppy[0].mfmpos"),
         ("disk", "void DSKLEN (uae_u16 v, int hpos)\n{", "len", "v"),
         ("custom", "DSKDAT (dat);", "ram", "pt"),
         ("custom", "chipmem_wput_indirect (pt, dat);", "ram", "pt"),
@@ -104,7 +120,7 @@ def observer_fs(src):
         path.write_text(s.replace(key, key + code))
 
 
-def capture(run, tmp, name, prog, binary):
+def capture(run, tmp, name, prog, binary, initial=None):
     record = run.record
     with tempfile.TemporaryDirectory(dir=tmp) as path:
         root = Path(path)
@@ -135,13 +151,35 @@ def capture(run, tmp, name, prog, binary):
                 del os.environ["RUMIGA_DISK_LOG"]
             trace = root / record.reference_name(False)
             log = sink.read_text() if sink.exists() else ""
-        return trace.read_bytes(), [
+        events = [
             l[3:]
             for l in log.splitlines()
             if l.startswith("DF ")
             and not l.startswith("DF 0 ")
             and (" irq " not in l or l.endswith(" irq 2"))
         ]
+        bus = []
+        first = None
+        for event in events:
+            tick, kind, value = event.split()
+            if kind in ("motion", "start"):
+                if first is None:
+                    first = int(value, 16)
+                print(
+                    name,
+                    "WinUAE" if binary else "FS-UAE",
+                    kind,
+                    tick,
+                    "cell",
+                    int(value, 16),
+                )
+            else:
+                bus.append(event)
+        if initial is not None and first != initial:
+            raise ValueError(
+                f"{name}: expected initial cell {initial}, observed {first}"
+            )
+        return trace.read_bytes(), bus
 
 
 def dispatches(record, cpu):
@@ -199,17 +237,29 @@ def verdict(case, stream, expected, actual):
     return True
 
 
-def compare(run, tmp, fs=None):
+def candidate(*args):
     raw = subprocess.check_output(
-        ["cargo", "run", "--locked", "--quiet", "--example", "df0"],
+        ["cargo", "run", "--locked", "--quiet", "--example", "df0", "--", *args],
         text=True,
         cwd=HERE.parents[2],
     )
-    candidate = {}
-    for line in raw.splitlines():
+    angle, *lines = raw.splitlines()
+    initial = int(angle.removeprefix("cell "))
+    traces = {}
+    for line in lines:
         case, row = line.split(" ", 1)
-        candidate.setdefault(case, []).append(row)
+        cpu, events = traces.setdefault(case, ([], []))
+        (cpu if " pc " in row else events).append(row)
+    return initial, traces
 
+
+def compare(run, tmp, fs=None):
+    # Both cold inputs are fixed before executing the references.
+    cell, win_cases = candidate()
+    if fs:
+        index, fs_cases = candidate("--index")
+        if fs_cases.keys() != win_cases.keys():
+            raise ValueError("Different candidate program sets")
     run.verify_build()
     base = run.BINARY
     print("WinUAE baseline", run.record.digest(base))
@@ -226,7 +276,7 @@ def compare(run, tmp, fs=None):
             marker = next(r for r in run.record.ROW.iter_unpack(cpu) if r[0] == 1)
             if marker[5] * 4 != 564784:
                 raise ValueError("Unexpected eject field origin")
-        tapped, bus = capture(run, tmp, name, prog, tmp / "winuae")
+        tapped, bus = capture(run, tmp, name, prog, tmp / "winuae", cell)
         if cpu != tapped:
             raise ValueError("Observer changed dispatches")
         rows = list(dispatches(run.record, cpu))
@@ -234,9 +284,7 @@ def compare(run, tmp, fs=None):
         frozen = (HERE.parent / "cases/disk" / (name + ".txt")).read_text().splitlines()
         if measured != frozen:
             raise ValueError("\n".join(difflib.unified_diff(frozen, measured)))
-        data = candidate.pop(name)
-        dispatch = [row for row in data if " pc " in row]
-        events = [row for row in data if " pc " not in row]
+        dispatch, events = win_cases.pop(name)
         different |= verdict(name, "WinUAE CPU", rows, dispatch)
         if name != "eject":
             different |= verdict(name, "WinUAE disk", bus, events)
@@ -250,7 +298,8 @@ def compare(run, tmp, fs=None):
             run.record.OUT = fs / "plain"
             cpu, _ = capture(run, tmp, name, prog, None)
             run.record.OUT = fs
-            repeat, fsbus = capture(run, tmp, name, prog, None)
+            dispatch, events = fs_cases.pop(name)
+            repeat, fsbus = capture(run, tmp, name, prog, None, index)
             if name != "eject" and not fsbus:
                 raise ValueError("Missing FS-UAE DSKLEN probe")
             if cpu != repeat:
@@ -275,8 +324,8 @@ def compare(run, tmp, fs=None):
                 "candidate",
                 dispatch[-1],
             )
-    if candidate:
-        raise ValueError(f"Unknown candidate cases {list(candidate)}")
+    if win_cases:
+        raise ValueError(f"Unknown candidate cases {list(win_cases)}")
     return int(different)
 
 

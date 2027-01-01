@@ -29,32 +29,42 @@ fn expand(golden: &str) -> (Vec<String>, Vec<String>) {
 
 #[test]
 fn cold_dma_and_cpu_competition() {
+    assert_eq!(rumiga_conformance::df0::insertion_cell(), 29680);
     for (name, fixture) in CASES {
-        let (cpu, bus) = observe(name);
+        let (cpu, bus) = observe(name, rumiga_conformance::df0::insertion_cell());
         let (expected, events) = expand(fixture);
         match name {
-            "write" => {
-                // The completion edge remains under investigation.
-                assert_eq!(compare(&expected, &cpu), Verdict::Exact);
-                let access = |rows: Vec<String>| {
-                    rows.into_iter()
-                        .filter(|l| !l.contains(" end ") && !l.contains(" irq "))
-                        .collect::<Vec<_>>()
+            "sync" | "syncshift" | "syncfast" => {
+                // Check the nominal model separately from raw reference equality.
+                // The second DSKLEN starts a new window. The first marker on
+                // this track ends at (350 + 3*544 + 3)*16, cell 31760.
+                let (motor, start) = match name {
+                    "sync" => (10184, 10760),
+                    "syncshift" => (10264, 10840),
+                    _ => (5464, 5960),
                 };
-                assert_eq!(access(bus), access(events));
-            }
-            "one" => {
-                assert_eq!(&bus[..2], &events[..2]);
-                assert!(
-                    !bus.iter()
-                        .any(|e| e.contains(" ram ") || e.contains(" grant "))
-                );
+                let remaining = 31760 - 29680 - (start - motor) / 56;
+                let irq = start + remaining * 56 + 8;
+                let first = cpu
+                    .iter()
+                    .find(|row| row.split_whitespace().nth(5) == Some("1000"))
+                    .unwrap();
+                assert!(first.starts_with(&format!("{irq} pc ")));
                 assert!(bus.last().unwrap().ends_with(" irq 2"));
+                if name == "syncfast" {
+                    // All grants and writes match, completion differs by 16 ticks.
+                    assert_eq!(&bus[..12], &events[..12]);
+                    assert_eq!(bus.len(), 14);
+                    assert!(cpu.last().unwrap().ends_with(" 4489 0 4000"));
+                } else {
+                    assert_eq!(&bus[..2], &events[..2]);
+                    assert_eq!(bus[2], "129032 grant 1");
+                    assert!(cpu.last().unwrap().ends_with(" 4489 aaaa 4000"));
+                }
             }
-            "sync" => {
-                assert_eq!(&bus[..2], &events[..2]);
-                assert!(cpu.last().unwrap().contains(" 4489 "));
-                assert!(bus.last().unwrap().ends_with(" irq 2"));
+            "unselected" => {
+                // The idle DSKSYN interrupt differs. The entire DMA trace must match.
+                assert_eq!(compare(&events, &bus), Verdict::Exact);
             }
             "eject" => {
                 assert_eq!(bus, [] as [std::string::String; 0]);

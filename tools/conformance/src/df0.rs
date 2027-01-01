@@ -5,7 +5,7 @@ use rumiga_core::{
     probe::{Edge, Model, Probe, Trace},
 };
 
-pub const CASES: [(&str, &str); 10] = [
+pub const CASES: [(&str, &str); 13] = [
     ("read", include_str!("../cases/disk/read.txt")),
     ("write", include_str!("../cases/disk/write.txt")),
     ("one", include_str!("../cases/disk/one.txt")),
@@ -13,10 +13,34 @@ pub const CASES: [(&str, &str); 10] = [
     ("abort", include_str!("../cases/disk/abort.txt")),
     ("arm", include_str!("../cases/disk/arm.txt")),
     ("sync", include_str!("../cases/disk/sync.txt")),
+    ("syncshift", include_str!("../cases/disk/syncshift.txt")),
+    ("syncfast", include_str!("../cases/disk/syncfast.txt")),
+    ("unselected", include_str!("../cases/disk/unselected.txt")),
     ("race130", include_str!("../cases/disk/race130.txt")),
     ("race131", include_str!("../cases/disk/race131.txt")),
     ("eject", include_str!("../cases/disk/eject.txt")),
 ];
+
+/// Initial angular position for the pinned A500 recorder.
+///
+/// `rndseed=34952`, `memory_pattern=false`. `WinUAE`
+/// 877cde8b main.cpp xorshift32 and disk.cpp `drive_insert`. The four
+/// insertions end on draws 9, 12, 14 and 16. Use only the final pair.
+/// This is an input to a fresh board, independent of the guest program.
+#[must_use]
+pub fn insertion_cell() -> usize {
+    let mut x = 34952u32;
+    let mut draw = || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x
+    };
+    for _ in 0..14 {
+        draw();
+    }
+    ((draw() | (draw() << 16)) & 0x00ff_ffff) as usize % (TRACK_WORDS * 16)
+}
 
 // Blank DD ADF. Each sector consists of sync, odd/even header, zero
 // label, header checksum, zero data checksum and zero payload.
@@ -54,8 +78,22 @@ fn blank() -> Vec<u16> {
 }
 
 fn program(name: &str) -> Vec<u8> {
-    let setup = include_str!("../roms/df0.hex")
-        .replace("8100", if name == "sync" { "8500" } else { "8100" });
+    let setup = include_str!("../roms/df0.hex").replace(
+        "8100",
+        if name.starts_with("sync") {
+            "8500"
+        } else {
+            "8100"
+        },
+    );
+    let setup = match name {
+        "unselected" => setup.replace("13fc 0077", "13fc 007f"),
+        "syncshift" => setup.replace("13fc 0077", "4e71 4e71 4e71 4e71 13fc 0077"),
+        "syncfast" => setup
+            .replace("33fc 8500 00df f09e", "")
+            .replace("13fc 0077", "33fc 8500 00df f09e 13fc 0077"),
+        _ => setup,
+    };
     let body = if name == "eject" {
         format!(
             "13fc 0076 00bf d100 13fc 0077 00bf d100 1039 00bf e001 {}1239 00bf e001 4e71",
@@ -63,7 +101,7 @@ fn program(name: &str) -> Vec<u8> {
         )
     } else {
         let length = match name {
-            "write" => 0xc006,
+            "write" | "unselected" => 0xc006,
             "one" => 0x8001,
             "zero" => 0x8000,
             _ => 0x8006,
@@ -76,7 +114,7 @@ fn program(name: &str) -> Vec<u8> {
             ""
         };
         let wait = match name {
-            "sync" => "4e71 ".repeat(24000),
+            "sync" | "syncshift" | "syncfast" => "4e71 ".repeat(24000),
             "race130" | "race131" => format!(
                 "{}3038 1000 {}",
                 "4e71 ".repeat(if name == "race130" { 130 } else { 131 }),
@@ -84,7 +122,7 @@ fn program(name: &str) -> Vec<u8> {
             ),
             _ => "4e71 ".repeat(650),
         };
-        let sync = if name == "sync" {
+        let sync = if name.starts_with("sync") {
             "33fc 4489 00df f07e "
         } else {
             ""
@@ -93,7 +131,10 @@ fn program(name: &str) -> Vec<u8> {
     };
     rom(
         0xfc_0008,
-        &format!("{}{setup} {body} 60fe", "4e71 ".repeat(600)),
+        &format!(
+            "{}{setup} {body} 60fe",
+            "4e71 ".repeat(if name == "syncfast" { 300 } else { 600 })
+        ),
     )
 }
 
@@ -126,20 +167,18 @@ fn collect(trace: &Trace, mut before: PinsView, bus: &mut Vec<String>) {
 }
 
 /// # Panics
-/// The selected public program must reach its terminal branch.
+/// The start cell must be in range and the program must reach its terminal branch.
 #[must_use]
-pub fn observe(name: &str) -> (Vec<String>, Vec<String>) {
+pub fn observe(name: &str, cell: usize) -> (Vec<String>, Vec<String>) {
     let image = program(name);
     let mut disk = blank();
     let mut ram = vec![0; 512 * KIB];
     let mut c = MachineController::default();
-    let id = c
-        .start(
-            Prepared::new(A500[0], &image, &mut ram)
-                .unwrap()
-                .with_disk(Medium::writable(&mut disk).unwrap()),
-        )
-        .unwrap();
+    let mut board = Prepared::new(A500[0], &image, &mut ram)
+        .unwrap()
+        .with_disk(Medium::writable(&mut disk).unwrap());
+    board.set_disk_cell(cell).unwrap();
+    let id = c.start(board).unwrap();
     let mut trace = Trace::default();
     let mut at = c
         .connect(id, Probe::new(Model::M68000, 0), &mut trace)
