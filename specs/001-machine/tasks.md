@@ -15,11 +15,11 @@ reviewed changes. [Verification](verification.md) defines the tests.
 
 ## M2 CPU decision
 
-- [ ] T007 [US2] Add exact and deliberately corrupted streams in `tools/conformance/tests/compare.rs`. Implement first-difference reporting in `tools/conformance/src/compare.rs` and public timing probes in `tools/conformance/references/`.
-- [ ] T008 [US2] Implement the synthetic rollover fixture in `crates/rumiga-core/tests/bus.rs` and real refresh and Copper contention probes in `crates/rumiga-agnus/tests/slots.rs` with the arbiter in `crates/rumiga-agnus/src/lib.rs`.
-- [ ] T009 [US2] Audit and pin the interpreter in `crates/rumiga-cpu/Cargo.toml`. Exercise access, wait and poll callbacks in `crates/rumiga-cpu/tests/edges.rs` against original programs in `tools/conformance/roms/`.
-- [ ] T010 [US2] Connect the adapter in `crates/rumiga-cpu/src/lib.rs` and `crates/rumiga-core/src/cpu_bus.rs`. Prove 68000 contention and EC020 fetch/cache timing including a split cycle.
-- [ ] T011 [US3] Add STOP, sample hold, pending grant and resume tests in `crates/rumiga-core/tests/fences.rs`. Resolve any missing interpreter edges or state on isolated CPU topics before accepting SC-02.
+- [x] T007 [US2] Add exact and deliberately corrupted streams in `tools/conformance/tests/compare.rs`. Implement first-difference reporting in `tools/conformance/src/compare.rs` and public timing probes in `tools/conformance/references/`.
+- [x] T008 [US2] Implement the synthetic rollover fixture in `crates/rumiga-core/tests/bus.rs` and real refresh and Copper contention probes in `crates/rumiga-agnus/tests/slots.rs` with the arbiter in `crates/rumiga-agnus/src/lib.rs`.
+- [x] T009 [US2] Audit and pin the interpreter in `crates/rumiga-cpu/Cargo.toml`. Exercise access, wait and poll callbacks in `crates/rumiga-cpu/tests/edges.rs` against original programs in `tools/conformance/roms/`.
+- [x] T010 [US2] Connect the adapter in `crates/rumiga-cpu/src/lib.rs` and `crates/rumiga-core/src/cpu_bus.rs`. Prove 68000 contention and EC020 fetch/cache timing including a split cycle.
+- [x] T011 [US3] Add STOP, sample hold, pending grant and resume tests in `crates/rumiga-core/tests/fences.rs`. Resolve any missing interpreter edges or state on isolated CPU topics before accepting SC-02.
 
 ## M3 Classic boards
 

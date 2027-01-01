@@ -3,13 +3,14 @@
 A portable Amiga motherboard simulator in Rust, in development for 1.0.0.
 There is no bootable emulator yet.
 
-## Run the A500 bench
+## Run the board and CPU probes
 
 With Rustup installed, run the following from the repository root.
 Cargo selects the pinned compiler. The tests use synthetic ROM contents.
 
 ```sh
-cargo test --locked -p rumiga-core --test session
+cargo test --locked -p rumiga-core --test session --test fences
+cargo test --locked --test reference --test edges
 cargo test --locked --workspace
 cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
 ```
@@ -19,13 +20,15 @@ and the overlay line at explicit ticks. The [session tests](crates/rumiga-core/t
 switch between 512 KiB Chip RAM alone and the same board with 512 KiB
 slow RAM. Restore repeats a pending read across an E-clock edge.
 The [storage tests](tools/conformance/tests/storage.rs) rotate two caller-owned
-buffers and measure allocations. The hardware crates have no allocator or OS
-dependency. The allocation counter is confined to the host test package.
+buffers and measure allocations. The host owns the allocation counter.
 
-Timing here is synthetic. The requester supplies strobe times, one pending
-input at a time. No CPU, arbitration, drive or CIA is simulated. The dirty
-medium fixture preserves supplied bytes across rejected changes. Persistence
-and media writes are outside this bench.
+The [CPU probes](tools/conformance/references/README.md) run the
+[portable m68k interpreter](https://github.com/metaneutrons/m68k-rs/tree/13d4491703081ffd125fe2232beb52b979e776d8)
+and compare twelve short windows with WinUAE. They cover 68000 bus
+contention and an experimental EC020 instruction port for sequential NOP
+and MOVE.L (An),Dn. Interrupt and resume tests use controlled input pins.
+The scripted requester remains available independently. No drive, CIA,
+complete Copper or bootable A1200 is simulated yet.
 
 ## Architecture
 

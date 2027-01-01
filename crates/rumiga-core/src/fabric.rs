@@ -32,7 +32,7 @@ pub struct Interval {
 pub struct Fabric {
     pub now: Tick,
     e: Clock,
-    overlay: bool,
+    pub overlay: bool,
     pending: Option<(Tick, Input)>,
 }
 
@@ -48,6 +48,9 @@ impl Default for Fabric {
 }
 
 impl Fabric {
+    pub const fn busy(&self) -> bool {
+        self.pending.is_some()
+    }
     pub const fn schedule(&mut self, at: Tick, input: Input) -> Result<(), Error> {
         if at.0 <= self.now.0 {
             return Err(Error::Late);
@@ -81,7 +84,7 @@ impl MachineState<'_> {
         Ok(result)
     }
 
-    fn apply(&mut self, input: Input) -> Reply {
+    pub(crate) fn apply(&mut self, input: Input) -> Reply {
         let (address, write) = match input {
             Input::Overlay(level) => {
                 self.fabric.overlay = level;

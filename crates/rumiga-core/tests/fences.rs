@@ -1,0 +1,319 @@
+use rumiga_core::{
+    A500, Error, Input, KIB, Lanes, MachineController, Prepared, Tick,
+    probe::{Edge, Model, Probe, Trace},
+};
+
+fn rom(pc: u32, words: &str) -> Vec<u8> {
+    let mut rom = vec![0; 256 * KIB];
+    rom[..4].copy_from_slice(&0x4000_u32.to_be_bytes());
+    rom[4..8].copy_from_slice(&pc.to_be_bytes());
+    for (i, s) in words.split_whitespace().enumerate() {
+        let offset = (pc as usize & 0x3_ffff) + i * 2;
+        rom[offset..offset + 2].copy_from_slice(&u16::from_str_radix(s, 16).unwrap().to_be_bytes());
+    }
+    rom
+}
+const RMW: &str = include_str!("../../../tools/conformance/roms/rmw.hex");
+const STOP: &str = include_str!("../../../tools/conformance/roms/stop.hex");
+#[test]
+fn ipl_hold_survives_writeback_and_restore() {
+    let image = rom(0xfc_0008, RMW);
+    let mut ram = vec![0; 512 * KIB];
+    let mut spare = ram.clone();
+    let mut machine = MachineController::default();
+    let id = machine
+        .start(Prepared::new(A500[0], &image, &mut ram).unwrap())
+        .unwrap();
+    let mut trace = Trace::default();
+    let mut config = Probe::new(Model::M68000, 0x04_0000);
+    machine
+        .schedule(id, Tick(1), Input::Overlay(false))
+        .unwrap();
+    machine.run_for(128).unwrap();
+    config.ipl = Some((Tick(192), 3));
+    machine.connect(id, config, &mut trace).unwrap();
+    assert_eq!(machine.suspend().unwrap(), Tick(160));
+    let state = machine
+        .capture()
+        .unwrap()
+        .copy_into(&image, &mut spare)
+        .unwrap();
+    machine.resume().unwrap();
+    trace.clear();
+    let step = machine.step_cpu(&mut trace).unwrap();
+    assert!(
+        trace.events().contains(&(Tick(192), Edge::Hold(0))),
+        "{:?}",
+        trace.events()
+    );
+    assert!(!trace.events().contains(&(Tick(192), Edge::Sample(3))));
+    let replay = trace.clone();
+    let _change = machine.change(id).unwrap().restore(state);
+    machine.resume().unwrap();
+    trace.clear();
+    assert_eq!(step, machine.step_cpu(&mut trace).unwrap());
+    assert_eq!(trace.events(), replay.events());
+}
+#[test]
+fn stop_waits_then_acknowledges_at_the_bus_edge() {
+    for cut in 0..=2 {
+        check_stop_replay(cut);
+    }
+}
+
+fn check_stop_replay(cut: usize) {
+    let image = rom(0xfc_0008, STOP);
+    let mut ram = vec![0; 512 * KIB];
+    let mut spare = ram.clone();
+    let mut machine = MachineController::default();
+    let id = machine
+        .start(Prepared::new(A500[0], &image, &mut ram).unwrap())
+        .unwrap();
+    for (time, event) in [
+        (1, Input::Overlay(false)),
+        (2, Input::Write(0x68, Lanes::Both, 0xfc)),
+        (3, Input::Write(0x6a, Lanes::Both, 12)),
+    ] {
+        machine.schedule(id, Tick(time), event).unwrap();
+        machine.run_for(1).unwrap();
+    }
+    machine.run_for(157).unwrap();
+    let mut config = Probe::new(Model::M68000, 0);
+    config.ipl = Some((Tick(240), 2));
+    let mut trace = Trace::default();
+    machine.connect(id, config, &mut trace).unwrap();
+    for _ in 0..cut {
+        assert!(machine.step_cpu(&mut trace).unwrap().stopped);
+    }
+    assert_eq!(
+        machine.suspend().unwrap(),
+        [Tick(192), Tick(208), Tick(224)][cut]
+    );
+    let state = machine
+        .capture()
+        .unwrap()
+        .copy_into(&image, &mut spare)
+        .unwrap();
+    machine.resume().unwrap();
+    trace.clear();
+    for _ in cut..2 {
+        assert!(machine.step_cpu(&mut trace).unwrap().stopped);
+    }
+    let step = machine.step_cpu(&mut trace).unwrap();
+    assert!(!step.stopped);
+    assert_eq!(step.end, Tick(416));
+    let data: Vec<_> = trace
+        .events()
+        .iter()
+        .filter_map(|(t, e)| match e {
+            Edge::Strobe(a, v) => Some((t.0, *a, *v)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        data,
+        [
+            (272, 0x3ffe, 12),
+            (320, 0x3ffa, 0x2000),
+            (336, 0x3ffc, 0xfc),
+            (352, 0x68, 0xfc),
+            (368, 0x6a, 12),
+            (384, 0xfc_000c, 0x4e71),
+            (408, 0xfc_000e, 0)
+        ]
+    );
+    let iacks: Vec<_> = trace
+        .events()
+        .iter()
+        .filter_map(|(t, e)| match e {
+            Edge::Acknowledge(level) => Some((t.0, *level)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(iacks, [(296, 2)]);
+    let _change = machine.change(id).unwrap().restore(state);
+    machine.resume().unwrap();
+    let mut replay = Trace::default();
+    for _ in cut..2 {
+        assert!(machine.step_cpu(&mut replay).unwrap().stopped);
+    }
+    assert_eq!(machine.step_cpu(&mut replay).unwrap(), step);
+    assert_eq!(trace.events(), replay.events());
+    assert_eq!(machine.run_for(1), Err(Error::InvalidTransition));
+}
+
+#[test]
+fn ec020_snapshot_retains_the_queue_cache_and_overlap() {
+    let image = rom(0xf8_0008, &"4e71 ".repeat(96));
+    let mut ram = vec![0; 512 * KIB];
+    let mut spare = ram.clone();
+    let mut c = MachineController::default();
+    let id = c
+        .start(Prepared::new(A500[0], &image, &mut ram).unwrap())
+        .unwrap();
+    let mut trace = Trace::default();
+    c.connect(id, Probe::new(Model::Ec020 { cache: true }, 0), &mut trace)
+        .unwrap();
+    assert_eq!(c.step_cpu(&mut trace).unwrap().end, Tick(34));
+    c.suspend().unwrap();
+    let saved = c.capture().unwrap().copy_into(&image, &mut spare).unwrap();
+    c.resume().unwrap();
+    trace.clear();
+    let first = [0; 10].map(|_| c.step_cpu(&mut trace).unwrap());
+    let _change = c.change(id).unwrap().restore(saved);
+    c.resume().unwrap();
+    let mut copy = Trace::default();
+    assert_eq!(first, [0; 10].map(|_| c.step_cpu(&mut copy).unwrap()));
+    assert_eq!(trace.events(), copy.events());
+    for _ in 0..55 {
+        c.step_cpu(&mut copy).unwrap();
+    }
+    assert!(copy.overflowed());
+    copy.clear();
+    assert!(!copy.overflowed());
+}
+
+#[test]
+fn movem_long_and_byte_writes_preserve_word_order_and_strobes() {
+    // MOVEQ #1,D0 / MOVEQ #2,D1 / MOVEM.L D0-D1,(A0) / MOVE.B D1,(A0) / MOVE.B (A0),D0
+    let image = rom(
+        0xfc_0008,
+        include_str!("../../../tools/conformance/roms/movem.hex"),
+    );
+    let mut ram = vec![0; 512 * KIB];
+    let mut c = MachineController::default();
+    let id = c
+        .start(Prepared::new(A500[0], &image, &mut ram).unwrap())
+        .unwrap();
+    c.schedule(id, Tick(1), Input::Overlay(false)).unwrap();
+    c.run_for(128).unwrap();
+    let mut trace = Trace::default();
+    c.connect(id, Probe::new(Model::M68000, 0x100), &mut trace)
+        .unwrap();
+    for _ in 0..4 {
+        c.step_cpu(&mut trace).unwrap();
+    }
+    let writes: Vec<_> = trace
+        .events()
+        .iter()
+        .filter_map(|(_, edge)| match edge {
+            Edge::Strobe(a, v) if *a < 0x200 => Some((*a, *v)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        writes,
+        [(0x100, 0), (0x102, 1), (0x104, 0), (0x106, 2), (0x100, 2)]
+    );
+    assert_eq!(c.step_cpu(&mut trace).unwrap().d0, 2);
+}
+
+#[test]
+fn divider_polls_ipl_two_cpu_clocks_before_the_final_fetch() {
+    // MOVEQ #100,D0 / MOVEQ #-3,D1 / DIVS.W D1,D0
+    let image = rom(0xfc_0008, "7064 72fd 81c1 4e71 4e71");
+    for (tick, level) in [(639, 3), (640, 3), (641, 0)] {
+        let mut ram = vec![0; 512 * KIB];
+        let mut c = MachineController::default();
+        let id = c
+            .start(Prepared::new(A500[0], &image, &mut ram).unwrap())
+            .unwrap();
+        let mut trace = Trace::default();
+        let mut probe = Probe::new(Model::M68000, 0);
+        probe.ipl = Some((Tick(tick), 3));
+        c.connect(id, probe, &mut trace).unwrap();
+        for _ in 0..2 {
+            c.step_cpu(&mut trace).unwrap();
+        }
+        trace.clear();
+        c.step_cpu(&mut trace).unwrap();
+        assert_eq!(
+            trace.events(),
+            [
+                (Tick(64), Edge::Internal(144)),
+                (Tick(640), Edge::Sample(level)),
+                (Tick(640), Edge::Hold(level)),
+                (Tick(640), Edge::Internal(2)),
+                (
+                    Tick(648),
+                    Edge::Request(rumiga_core::probe::Access {
+                        kind: rumiga_core::probe::Kind::Fetch,
+                        addr: 0xfc_0010,
+                        width: rumiga_core::probe::Width::Word,
+                        value: 0
+                    })
+                ),
+                (Tick(656), Edge::Strobe(0xfc_0010, 0x4e71)),
+                (Tick(664), Edge::Ready(0xfc_000e))
+            ]
+        );
+    }
+}
+
+#[test]
+fn stop_sample_distinguishes_the_ticks_immediately_before_and_after() {
+    let image = rom(0xfc_0008, STOP);
+    for (tick, wake) in [(239, 240), (240, 240), (241, 256)] {
+        let mut ram = vec![0; 512 * KIB];
+        let mut c = MachineController::default();
+        let id = c
+            .start(Prepared::new(A500[0], &image, &mut ram).unwrap())
+            .unwrap();
+        c.schedule(id, Tick(1), Input::Overlay(false)).unwrap();
+        c.run_for(160).unwrap();
+        let mut trace = Trace::default();
+        let mut probe = Probe::new(Model::M68000, 0);
+        probe.ipl = Some((Tick(tick), 2));
+        c.connect(id, probe, &mut trace).unwrap();
+        assert!(c.step_cpu(&mut trace).unwrap().stopped);
+        assert!(c.step_cpu(&mut trace).unwrap().stopped);
+        trace.clear();
+        let step = c.step_cpu(&mut trace).unwrap();
+        if tick > 240 {
+            assert!(step.stopped);
+            assert_eq!(trace.events(), [(Tick(240), Edge::Sample(0))]);
+            c.step_cpu(&mut trace).unwrap();
+        } else {
+            assert!(!step.stopped);
+        }
+        assert!(trace.events().contains(&(Tick(wake), Edge::Sample(2))));
+        assert!(
+            trace
+                .events()
+                .contains(&(Tick(wake + 56), Edge::Acknowledge(2)))
+        );
+    }
+}
+
+#[test]
+fn unsupported_access_ends_the_probe_and_blocks_scripted_time() {
+    let image = rom(0xf8_0008, "2010 4e71 4e71 4e71 4e71");
+    for addr in [0x04_0001, 0xa0_0000] {
+        let mut ram = vec![0; 512 * KIB];
+        let mut c = MachineController::default();
+        let id = c
+            .start(Prepared::new(A500[0], &image, &mut ram).unwrap())
+            .unwrap();
+        let mut trace = Trace::default();
+        let probe = Probe::new(Model::Ec020 { cache: false }, addr);
+        c.schedule(id, Tick(1), Input::Overlay(false)).unwrap();
+        assert_eq!(
+            c.connect(id, probe, &mut trace),
+            Err(Error::InvalidTransition)
+        );
+        c.run_for(1).unwrap();
+        c.connect(id, probe, &mut trace).unwrap();
+        assert_eq!(
+            c.schedule(id, Tick(80), Input::Read(0)),
+            Err(Error::InvalidTransition)
+        );
+        trace.clear();
+        assert_eq!(c.step_cpu(&mut trace), Err(Error::UnsupportedPort));
+        assert!(
+            matches!(trace.events(), [(_,Edge::Request(a))] if a.addr==addr),
+            "{:?}",
+            trace.events()
+        );
+        assert_eq!(c.step_cpu(&mut trace), Err(Error::InvalidTransition));
+    }
+}

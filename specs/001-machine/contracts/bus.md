@@ -105,7 +105,11 @@ probe must establish actual grant eligibility and propagation independently.
 
 ## CPU interface
 
-The initial source to audit is the [interpreter port](https://github.com/metaneutrons/m68k-rs/blob/17a68aa372b58ccf168cbe6d098a27b25d2c86d9/src/core/memory.rs).
+The original port was the [interpreter port](https://github.com/metaneutrons/m68k-rs/blob/17a68aa372b58ccf168cbe6d098a27b25d2c86d9/src/core/memory.rs).
+The [M2 adapter](../../../tools/conformance/references/README.md) uses
+the fork's separate 68000 prefetch and sequential EC020 advance callbacks.
+The interpreter owns decoding. The adapter owns the experimental EC020
+instruction port until more interpreter edges have been qualified.
 Its `AddressBus` callbacks are synchronous. `step_with_hle_handler` is an
 instruction entry point. Do not assume it can yield at arbitrary ticks.
 

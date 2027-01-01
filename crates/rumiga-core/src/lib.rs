@@ -1,4 +1,4 @@
-//! Portable board bench. No CPU, chipset timing or boot support yet.
+//! Portable board bench. Scripted and interpreter-driven probes share one clock.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -9,6 +9,8 @@ pub use rumiga_signals::{Lanes, Tick};
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Error {
     UnsupportedExpansion,
+    UnsupportedPort,
+    MissingEdge(rumiga_cpu::Missing),
     RomGeometry,
     RamCapacity,
     WrongRom,
@@ -28,3 +30,8 @@ mod state;
 pub use controller::{Activation, Change, Generation, MachineController, Mode};
 pub use fabric::{Input, Interval, Reply};
 pub use state::{MachineState, Prepared};
+mod boundary;
+pub use boundary::{Beat, Boundary};
+
+#[path = "cpu_bus.rs"]
+pub mod probe;

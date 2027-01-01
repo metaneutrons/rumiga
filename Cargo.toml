@@ -14,6 +14,8 @@ keywords = ["amiga", "emulator", "m68k"]
 categories = ["emulators"]
 
 [workspace.dependencies]
+rumiga-agnus = { path = "crates/rumiga-agnus" }
+rumiga-cpu = { path = "crates/rumiga-cpu" }
 rumiga-signals = { path = "crates/rumiga-signals" }
 rumiga-gary = { path = "crates/rumiga-gary" }
 rumiga-memory = { path = "crates/rumiga-memory" }

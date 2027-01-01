@@ -22,6 +22,7 @@ impl<'a> Prepared<'a> {
             ram,
             fabric: Fabric::default(),
             dirty: None,
+            engine: None,
         }))
     }
 
@@ -40,6 +41,7 @@ pub struct MachineState<'a> {
     pub(crate) rom: &'a [u8],
     pub(crate) ram: &'a mut [u8],
     pub(crate) fabric: Fabric,
+    pub(crate) engine: Option<crate::probe::Engine>,
     pub(crate) dirty: Option<&'a [u8]>,
 }
 
@@ -75,6 +77,7 @@ impl<'a> MachineState<'a> {
             ram,
             fabric: self.fabric,
             dirty: self.dirty,
+            engine: self.engine.clone(),
         })
     }
 }

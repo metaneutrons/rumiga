@@ -121,10 +121,47 @@ impl<'a> MachineController<'a> {
             .ok_or(Error::InvalidTransition)
     }
 
+    fn running(&mut self) -> Result<&mut MachineState<'a>, Error> {
+        self.session
+            .as_mut()
+            .filter(|s| !s.paused)
+            .map(|s| &mut s.machine)
+            .ok_or(Error::InvalidTransition)
+    }
+
+    /// Connect a CPU probe in place of the scripted requester.
+    /// # Errors
+    /// Requires a live, current, running board with no pending stimulus.
+    pub fn connect(
+        &mut self,
+        id: Generation,
+        config: crate::probe::Probe,
+        trace: &mut crate::probe::Trace,
+    ) -> Result<Tick, Error> {
+        self.check(id)?;
+        self.running()?.connect(config, trace)
+    }
+
+    /// # Errors
+    /// An inactive or unqualified CPU port cannot produce an instruction fence.
+    pub fn step_cpu(
+        &mut self,
+        trace: &mut crate::probe::Trace,
+    ) -> Result<crate::probe::Step, Error> {
+        self.running()?.cpu_step(trace)
+    }
+
     /// # Errors
     /// Rejects stale generations, stopped boards, late input and a full slot.
     pub fn schedule(&mut self, id: Generation, at: Tick, input: Input) -> Result<(), Error> {
         self.check(id)?;
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.machine.engine.is_some())
+        {
+            return Err(Error::InvalidTransition);
+        }
         self.session
             .as_mut()
             .ok_or(Error::InvalidTransition)?
@@ -136,12 +173,11 @@ impl<'a> MachineController<'a> {
     /// # Errors
     /// Requires a running session and a representable end tick.
     pub fn run_for(&mut self, ticks: u64) -> Result<Interval, Error> {
-        self.session
-            .as_mut()
-            .filter(|s| !s.paused)
-            .ok_or(Error::InvalidTransition)?
-            .machine
-            .advance(ticks)
+        let machine = self.running()?;
+        if machine.engine.is_some() {
+            return Err(Error::InvalidTransition);
+        }
+        machine.advance(ticks)
     }
 }
 

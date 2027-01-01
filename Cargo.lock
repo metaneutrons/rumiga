@@ -9,6 +9,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "beb9e990c0a33699f1984d85a6abead615ccc72dd8130bf3e15dcabe2ca149c9"
 
 [[package]]
+name = "m68k"
+version = "0.20.0"
+source = "git+https://github.com/metaneutrons/m68k-rs?rev=13d4491703081ffd125fe2232beb52b979e776d8#13d4491703081ffd125fe2232beb52b979e776d8"
+
+[[package]]
+name = "rumiga-agnus"
+version = "1.0.0-dev.1"
+dependencies = [
+ "rumiga-signals",
+]
+
+[[package]]
 name = "rumiga-conformance"
 version = "1.0.0-dev.1"
 dependencies = [
@@ -20,8 +32,18 @@ dependencies = [
 name = "rumiga-core"
 version = "1.0.0-dev.1"
 dependencies = [
+ "rumiga-agnus",
+ "rumiga-cpu",
  "rumiga-gary",
  "rumiga-memory",
+ "rumiga-signals",
+]
+
+[[package]]
+name = "rumiga-cpu"
+version = "1.0.0-dev.1"
+dependencies = [
+ "m68k",
  "rumiga-signals",
 ]
 

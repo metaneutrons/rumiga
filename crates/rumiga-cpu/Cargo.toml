@@ -1,0 +1,19 @@
+[package]
+name = "rumiga-cpu"
+description = "Portable Motorola instruction adapter for Rumiga"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rumiga-signals.workspace = true
+m68k = { git = "https://github.com/metaneutrons/m68k-rs", rev = "13d4491703081ffd125fe2232beb52b979e776d8", default-features = false, features = ["no_std"] }

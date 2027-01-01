@@ -18,3 +18,5 @@ workspace = true
 rumiga-signals.workspace = true
 rumiga-gary.workspace = true
 rumiga-memory.workspace = true
+rumiga-agnus.workspace = true
+rumiga-cpu.workspace = true

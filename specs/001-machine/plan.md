@@ -28,7 +28,7 @@ signals                    -> no workspace dependencies
 | --- | --- | --- |
 | `rumiga-signals` | Tick, phase, line levels, strobes, widths, byte lanes, bus identities and transaction tokens | Value types only. Keep register maps, policies, profiles and logging elsewhere. |
 | `rumiga-core` | Board catalog, validated wiring, sole timeline, CPU bus bridge, reset distribution, input queue, controller and MachineState | Connects components and resolves shared wires. No opcode timing, private device transitions or second slot table. |
-| `rumiga-cpu` | Adapter, CPU pin protocol and complete CPU state transfer | Interpreter owns registers, exceptions, cache, prefetch and instruction microtiming. Keep interpreter types out of the public board API. |
+| `rumiga-cpu` | Adapter, CPU pin protocol and complete CPU state transfer | Interpreter owns registers, exceptions, decoding and instruction microtiming. Keep cache and prefetch on the CPU side. See the [M2 port](contracts/bus.md#cpu-interface). Keep interpreter types out of the public board API. |
 | `rumiga-memory` | ROM and RAM storage, bank geometry, masked byte-lane reads and writes | Responds to selects. No model selection or arbitration. |
 | `rumiga-gary` | Gary selects, overlays, address aliases, bus termination and delays for its wiring | Consumes board straps and input lines. No memory backing. |
 | `rumiga-gayle` | Gayle variant decoding, IDE and card register behavior, IRQ routing and waits | Model only evidenced functions. Unimplemented populated devices make a profile unavailable. |

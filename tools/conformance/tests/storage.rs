@@ -1,9 +1,9 @@
 #[test]
 fn allocator_counter_detects_a_host_allocation() {
-    let count = allocation_counter::measure(|| {
+    let count = rumiga_conformance::allocations(|| {
         core::hint::black_box(alloc_probe());
     });
-    assert!(count.count_total > 0);
+    assert!(count > 0);
 }
 
 #[inline(never)]
@@ -41,7 +41,7 @@ fn no_allocations_in_steady_execution_or_state_transfer() {
         let id = board
             .start(Prepared::new(config, &rom, &mut ram).unwrap())
             .unwrap();
-        let count = allocation_counter::measure(|| {
+        let count = rumiga_conformance::allocations(|| {
             board.schedule(id, Tick(1), Input::Overlay(false)).unwrap();
             board.run_for(1).unwrap();
             for i in 1..=4096_u16 {
@@ -67,7 +67,7 @@ fn no_allocations_in_steady_execution_or_state_transfer() {
             board.resume().unwrap();
             assert_eq!(board.run_for(40).unwrap().e_edges, 1);
         });
-        assert_eq!(count.count_total, 0);
+        assert_eq!(count, 0);
     }
 }
 
@@ -94,5 +94,27 @@ fn two_buffers_support_repeated_cold_reconfiguration() {
             Reply::NoSelect
         };
         assert_eq!(c.run_for(1).unwrap().observation, Some((Tick(1), expected)));
+    }
+}
+
+#[test]
+fn interpreter_steps_and_trace_drain_do_not_allocate() {
+    use rumiga_core::probe::{Model, Probe, Trace};
+    let image = rumiga_conformance::rom(0xfc_0008, &"4e71 ".repeat(1028));
+    for model in [Model::M68000, Model::Ec020 { cache: true }] {
+        let mut ram = vec![0; 512 * KIB];
+        let mut c = MachineController::default();
+        let id = c
+            .start(Prepared::new(A500[0], &image, &mut ram).unwrap())
+            .unwrap();
+        let mut trace = Trace::default();
+        c.connect(id, Probe::new(model, 0), &mut trace).unwrap();
+        let count = rumiga_conformance::allocations(|| {
+            for _ in 0..1024 {
+                c.step_cpu(&mut trace).unwrap();
+                trace.clear();
+            }
+        });
+        assert_eq!(count, 0);
     }
 }

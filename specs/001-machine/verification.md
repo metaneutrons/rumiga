@@ -4,6 +4,9 @@ Qualification targets extend beyond the implemented board bench. Record source i
 from execution. Keep synthetic fixtures, assertions and small authorized
 inputs in the repository. Keep private captures local and regenerable.
 
+The [M2 probe guide](../../tools/conformance/references/README.md) specifies
+the executed WinUAE windows, controlled inputs and independent replay checks.
+
 ## Evidence model
 
 Each case fixes a mechanism, initial state, external input sequence, expected
