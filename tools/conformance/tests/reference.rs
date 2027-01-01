@@ -157,10 +157,40 @@ fn chip_longword_alignment_changes_real_beats_not_just_nominal_cost() {
 
 #[test]
 fn active_copper_takes_the_first_even_request_slot() {
-    let mut config = Probe::new(Model::M68000, 0x04_0000);
-    for (name, enabled) in [("copper", true), ("idle", false)] {
-        config.copper = enabled;
-        check(name, 0xfc_006e, RMW, 1240, config, 3);
+    use rumiga_conformance::copper::{image, programs};
+    for (name, case) in [("copper", "busy"), ("idle", "idle")] {
+        let (_, loader) = programs().find(|&(key, _)| key == case).unwrap();
+        let rom = image(loader);
+        let mut ram = vec![0; 512 * KIB];
+        let mut c = MachineController::default();
+        let id = c
+            .start(Prepared::new(A500[0], &rom, &mut ram).unwrap())
+            .unwrap();
+        let mut trace = Trace::default();
+        c.connect(id, Probe::new(Model::M68000, 0), &mut trace)
+            .unwrap();
+        let mut actual = vec![name.to_owned()];
+        for _ in 0..24 {
+            trace.clear();
+            let step = c.step_cpu(&mut trace).unwrap();
+            assert!(!trace.overflowed());
+            for &(at, event) in trace.events() {
+                match event {
+                    Edge::Ready(pc @ 0xfc_006e..=0xfc_0074) => {
+                        actual.push(format!("{}:pc:{pc:x}", at.0));
+                    }
+                    Edge::Grant(0x04_0000) => actual.push(format!("{}:strobe:40000", at.0)),
+                    _ => {}
+                }
+            }
+            if step.next_pc == 0xfc_0074 {
+                break;
+            }
+        }
+        assert_eq!(
+            actual.join(" "),
+            WINDOWS.lines().find(|row| row.starts_with(name)).unwrap()
+        );
     }
 }
 

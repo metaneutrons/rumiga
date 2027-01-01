@@ -1,0 +1,69 @@
+//! Shared cold PAL 68000 observer and frozen dispatch expansion.
+use rumiga_core::{
+    MachineController, PinsView,
+    probe::{Model, Probe, Trace},
+};
+
+pub(crate) fn run(
+    c: &mut MachineController<'_>,
+    image: &[u8],
+    stimulus: Option<(rumiga_core::Tick, rumiga_core::Input)>,
+    mut collect: impl FnMut(&Trace, PinsView),
+) -> Vec<String> {
+    let mut trace = Trace::default();
+    let mut at = c
+        .connect(c.generation(), Probe::new(Model::M68000, 0), &mut trace)
+        .unwrap();
+    if let Some((at, input)) = stimulus {
+        c.schedule(c.generation(), at, input).unwrap();
+    }
+    let r = trace.initial.unwrap();
+    let inputs = c.pins().unwrap();
+    let mut rows = vec![format!(
+        "{} pc {:x} {:x} {:x} {:x} {:x} {:x} {:x}",
+        at.0, r.pc, r.sr, inputs.intena, inputs.intreq, r.d0, r.d1, r.sp
+    )];
+    for _ in 0..40000 {
+        trace.clear();
+        let before = c.pins().unwrap();
+        let step = c.step_cpu(&mut trace).unwrap();
+        assert!(!trace.overflowed());
+        collect(&trace, before);
+        let (intena, intreq) = trace.dispatch_interrupts.unwrap();
+        at = step.end;
+        rows.push(format!(
+            "{} pc {:x} {:x} {:x} {:x} {:x} {:x} {:x}",
+            at.0, step.next_pc, step.sr, intena, intreq, step.d0, step.d1, step.sp
+        ));
+        let offset = step.next_pc as usize & 0x3_ffff;
+        if image[offset..offset + 2] == [0x60, 0xfe] {
+            return rows;
+        }
+    }
+    panic!("No terminal branch")
+}
+
+/// # Panics
+/// The input must be a validated CPU and bus fixture.
+#[must_use]
+pub fn expand(golden: &str) -> (Vec<String>, Vec<String>) {
+    let mut cpu = Vec::new();
+    let mut bus = Vec::new();
+    for line in golden.lines() {
+        let mut fields = line.split_whitespace();
+        let n = fields.next().unwrap().parse::<u64>().unwrap();
+        let second = fields.next().unwrap();
+        if second.parse::<u64>().is_err() {
+            bus.push(line.to_owned());
+            continue;
+        }
+        let start = second.parse::<u64>().unwrap();
+        assert_eq!(fields.next(), Some("pc"));
+        let pc = u64::from_str_radix(fields.next().unwrap(), 16).unwrap();
+        let regs = fields.collect::<Vec<_>>().join(" ");
+        for i in 0..n {
+            cpu.push(format!("{} pc {:x} {regs}", start + 16 * i, pc + 2 * i));
+        }
+    }
+    (cpu, bus)
+}

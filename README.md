@@ -13,6 +13,7 @@ cargo test --locked -p rumiga-core --test session --test fences
 cargo test --locked --test reference --test edges
 cargo test --locked --test interrupts --test cia --test paula --test peripherals
 cargo test --locked --test drive --test dmal --test serial --test disk --test df0
+cargo test --locked --test sequencer --test copper_bus --test copper
 python3 -IB tools/conformance/references/test_cases.py
 cargo test --locked --workspace
 cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
@@ -44,9 +45,15 @@ expose different sampling times. The optional buffered DD reader matches
 all 16 programs on the measured streams. FS-UAE raises VERTB earlier
 and handles the final DMA word differently. Both references agree with
 Rumiga on disk change.
+
+The [Copper probes](tools/conformance/cases/copper/README.md) execute
+22 lists from cold reset on the PAL A500. CPU dispatches, Chip RAM grants,
+reads and register writes match WinUAE. FS-UAE 3.2.35 diverges during
+the initial CIA setup. The board has no Blitter or display pipeline yet.
+
 The [workload definitions](tools/conformance/cases/README.md)
 freeze five private runs and two independent holdouts. Full raster-driven
-sync, Copper and a bootable system are still pending.
+sync and a bootable system are still pending.
 
 ## Architecture
 

@@ -12,6 +12,7 @@ const STROBE: u64 = SLOTS - 1;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Raster {
     line: u16,
+    comparator_line: u16,
     blank: bool,
 }
 
@@ -20,6 +21,7 @@ impl Raster {
     /// the strobe by two slots on the same horizontal time base.
     #[must_use]
     pub const fn clock(&mut self, at: Tick) -> Option<LineStrobe> {
+        self.comparator_line = self.line;
         if Self::line_start(at) {
             self.line += 1;
             if self.line == 312 {
@@ -120,3 +122,33 @@ impl Pal {
 
 mod disk;
 pub use disk::{Beat, Command, DiskDma};
+
+mod copper;
+pub use copper::{Copper, CopperBeat};
+
+/// Shared DMACON latch. All channel enables include the master bit.
+#[derive(Clone, Copy, Default)]
+pub struct DmaControl(u16);
+
+impl DmaControl {
+    #[must_use]
+    pub const fn value(self) -> u16 {
+        self.0
+    }
+    #[must_use]
+    pub const fn disk(self) -> bool {
+        self.0 & 0x210 == 0x210
+    }
+    #[must_use]
+    pub const fn copper(self) -> bool {
+        self.0 & 0x280 == 0x280
+    }
+
+    pub const fn write(&mut self, value: u16) {
+        if value & 0x8000 != 0 {
+            self.0 |= value & 0x7ff;
+        } else {
+            self.0 &= !value;
+        }
+    }
+}

@@ -6,7 +6,6 @@ use rumiga_signals::{DiskDirection, Tick};
 
 #[derive(Default, Clone, Copy)]
 pub struct DiskDma {
-    control: u16,
     last: u16,
     pointer: u32,
     remaining: u16,
@@ -31,14 +30,6 @@ pub enum Command {
 
 impl DiskDma {
     #[must_use]
-    pub const fn control(self) -> u16 {
-        self.control
-    }
-    #[must_use]
-    pub const fn enabled(self) -> bool {
-        self.control & 0x210 == 0x210
-    }
-    #[must_use]
     pub const fn direction(self) -> Option<DiskDirection> {
         self.direction
     }
@@ -55,13 +46,6 @@ impl DiskDma {
         self.pending
     }
 
-    pub const fn dmacon(&mut self, v: u16) {
-        if v & 0x8000 != 0 {
-            self.control |= v & 0x7ff;
-        } else {
-            self.control &= !v;
-        }
-    }
     pub const fn pointer(&mut self, high: bool, v: u16) {
         if high {
             self.pointer = (self.pointer & 0xffff) | (((v & 7) as u32) << 16);
@@ -100,7 +84,7 @@ impl DiskDma {
     }
     /// Sample FIFO occupancy once at the line strobe. Read requests occupy
     /// the trailing slots. Writes fetch into the leading free slots.
-    pub fn grant(&mut self, at: Tick, used: u8) -> Option<Beat> {
+    pub fn grant(&mut self, at: Tick, used: u8, control: super::DmaControl) -> Option<Beat> {
         let h = Pal::from_reset(at).0 / CCK;
         let direction = self.direction?;
         if h == 0 {
@@ -116,7 +100,7 @@ impl DiskDma {
             10 => 2,
             _ => return None,
         };
-        if !self.enabled() || self.requests & (1 << slot) == 0 || self.pending.is_some() {
+        if !control.disk() || self.requests & (1 << slot) == 0 || self.pending.is_some() {
             return None;
         }
         self.requests &= !(1 << slot);

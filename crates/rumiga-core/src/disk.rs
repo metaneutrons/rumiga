@@ -60,11 +60,10 @@ impl Io {
             self.idle_sync(present);
         }
         match (reg, data) {
-            (0x002, None) => return Reply::Data(self.dma.control()),
             (0x010, None) => return Reply::Data(self.paula.adkconr()),
             (0x01a, None) => {
                 return Reply::Data(self.paula.byter(
-                    self.dma.enabled() && self.dma.direction().is_some(),
+                    self.control.disk() && self.dma.direction().is_some(),
                     self.dma.direction() == Some(Write),
                 ));
             }
@@ -85,7 +84,6 @@ impl Io {
                 }
             },
             (0x07e, Some(v)) => self.paula.dsksync(v),
-            (0x096, Some(v)) => self.dma.dmacon(v),
             (0x09e, Some(v)) => self.paula.adkcon(v),
             _ => return Reply::NoSelect,
         }
@@ -93,7 +91,7 @@ impl Io {
     }
 
     pub(crate) const fn channel(&self) -> Option<DiskDirection> {
-        if self.dma.enabled() {
+        if self.control.disk() {
             self.dma.direction()
         } else {
             None
@@ -152,7 +150,7 @@ impl Io {
                 }
             }
         }
-        self.dma.grant(now, self.paula.occupied());
+        self.dma.grant(now, self.paula.occupied(), self.control);
     }
 }
 

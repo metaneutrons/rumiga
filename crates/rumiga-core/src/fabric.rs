@@ -81,13 +81,13 @@ impl Fabric {
 
 impl MachineState<'_> {
     pub(crate) fn advance(&mut self, ticks: u64) -> Result<Interval, Error> {
-        self.advance_observed(ticks, |_, _| {})
+        self.advance_observed(ticks, |_, _, _| {})
     }
 
     pub(crate) fn advance_observed(
         &mut self,
         ticks: u64,
-        mut observe: impl FnMut(Tick, &Io),
+        mut observe: impl FnMut(Tick, &Io, (u16, u16)),
     ) -> Result<Interval, Error> {
         let end = self.fabric.now.after(ticks).ok_or(Error::TimeOverflow)?;
         let mut result = Interval {
@@ -106,15 +106,35 @@ impl MachineState<'_> {
                 result.observation = Some((now, self.apply(Input::Eject)));
             }
             self.disk_tick(now);
+            // The dispatch tap precedes this CCK's custom write. A settled
+            // pin view includes that write, even on a shared timestamp.
+            let paula = &self.fabric.io.paula;
+            let interrupts = (paula.enabled(), paula.requests());
+            if now.0.is_multiple_of(rumiga_signals::CCK) {
+                self.copper_tick(now);
+            }
             if let Some((at, input)) = self.fabric.pending
                 && at == self.fabric.now
             {
                 self.fabric.pending = None;
                 result.observation = Some((at, self.apply(input)));
             }
-            observe(now, &self.fabric.io);
+            observe(now, &self.fabric.io, interrupts);
         }
         Ok(result)
+    }
+
+    fn copper_tick(&mut self, now: Tick) {
+        let io = &mut self.fabric.io;
+        let data = io.copper.address().map_or(0, |address| {
+            sample(&self.ram[..self.board.chip_bytes()], address as usize).expect("OCS Chip RAM")
+        });
+        let write = io.copper.retire(data);
+        // No blitter on the current bench. Its busy input stays low.
+        io.copper.clock(now, &io.raster, io.control, false);
+        if let Some((reg, value)) = write {
+            self.transfer_word(Select::Custom(reg), Lanes::Both, Some(value));
+        }
     }
 
     fn apply(&mut self, input: Input) -> Reply {
@@ -150,6 +170,21 @@ impl MachineState<'_> {
     }
 
     pub(crate) fn strobe_word(&mut self, select: Select, lanes: Lanes, data: Option<u16>) -> Reply {
+        let reply = self.transfer_word(select, lanes, data);
+        if matches!(
+            select,
+            Select::Chip(_) | Select::Slow(_) | Select::Custom(_)
+        ) {
+            if let Some(value) = data {
+                self.fabric.io.chip_latch = value;
+            } else if let Reply::Data(value) = reply {
+                self.fabric.io.chip_latch = value;
+            }
+        }
+        reply
+    }
+
+    fn transfer_word(&mut self, select: Select, lanes: Lanes, data: Option<u16>) -> Reply {
         let (chip, slow) = self.ram.split_at_mut(self.board.chip_bytes());
         let (bank, offset) = match select {
             Select::CiaA(reg) => {

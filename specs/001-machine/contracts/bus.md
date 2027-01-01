@@ -68,6 +68,28 @@ a second interrupt. The next STRHOR arms the detector. Raster state,
 detector state and the interrupt delay all survive suspension. The field
 marker and the separately driven TOD pins do not generate VERTB.
 
+### PAL OCS Copper
+
+Agnus uses the same raster for refresh and [Copper comparisons](../../../tools/conformance/cases/copper/README.md).
+The comparator samples the line before the horizontal trigger increments
+it. Bit 7 of the vertical position always participates. Bit 15 of the
+second instruction word bypasses the blitter busy input. WAIT rechecks
+until satisfied. SKIP samples at the grant for the next instruction and
+can suppress its MOVE without suppressing the two reads.
+
+A single DMACON latch gates both Copper and disk requests. A Copper
+address grant reserves a read one CCK later. At the PAL rollover the
+extra read from address zero neither loads the instruction registers
+nor advances the list pointer. A reload reads the old pointer before
+installing COP1LC or COP2LC. Field wrap strobes COP1LC independently
+of Paula's VERTB. Preserve pending grants, restart delay, the CPU chip
+bus latch and both instruction words across suspension.
+
+A MOVE presents its register strobe on the second data phase. The
+68000 dispatch probe samples interrupt registers before a coincident
+MOVE. The settled board view includes the new register value and Paula
+delivers the corresponding IPL change one CCK later.
+
 ## PAL DD transfers
 
 Drive selection latches the motor. The spindle advances while deselected.

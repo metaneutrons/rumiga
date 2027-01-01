@@ -12,6 +12,8 @@ pub struct PinsView {
     pub intreq: u16,
     pub ipl: u8,
     pub disk: crate::DiskView,
+    pub copper_address: Option<u32>,
+    pub copper: Option<rumiga_agnus::CopperBeat>,
     pub disk_word: Option<u16>,
 }
 
@@ -22,11 +24,15 @@ const STOP: usize = 2 * SETUP;
 #[derive(Clone, Copy, Default)]
 pub struct Io {
     cia: [Cia; 2],
-    raster: rumiga_agnus::Raster,
+    pub(crate) raster: rumiga_agnus::Raster,
+    pub(crate) copper: rumiga_agnus::Copper,
+    pub(crate) control: rumiga_agnus::DmaControl,
     pub(crate) paula: Paula,
     pub(crate) drive: crate::Drive,
     pub(crate) buffered: Option<crate::buffered::Clock>,
     pub(crate) dma: rumiga_agnus::DiskDma,
+    // Last CPU transfer on the shared 16-bit bus. ROM prefetches are local.
+    pub(crate) chip_latch: u16,
     history: [u8; STOP],
     next: usize,
 }
@@ -40,6 +46,8 @@ impl Io {
             intreq: self.paula.requests(),
             ipl: self.paula.level(),
             disk: self.disk_view(),
+            copper_address: self.copper.address(),
+            copper: self.copper.bus(),
             disk_word: self.paula.front(),
         }
     }
@@ -139,6 +147,19 @@ impl Io {
         medium: Option<&crate::Medium<'_>>,
     ) -> Reply {
         match (reg, lanes, write) {
+            (0x002, Lanes::Both, None) => Reply::Data(self.control.value()),
+            (0x096, Lanes::Both, Some(command)) => {
+                self.control.write(command);
+                Reply::Applied
+            }
+            (0x02e | 0x080..=0x08a, Lanes::Both, Some(value)) => {
+                self.copper.write(reg, value);
+                Reply::Applied
+            }
+            (0x088 | 0x08a, Lanes::Both, None) => {
+                self.copper.write(reg, self.chip_latch);
+                Reply::Data(self.chip_latch)
+            }
             (0x01c, Lanes::Both, None) => Reply::Data(self.paula.enabled()),
             (0x01e, Lanes::Both, None) => Reply::Data(self.paula.requests()),
             (0x09a, Lanes::Both, Some(command)) => {

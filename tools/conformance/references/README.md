@@ -58,10 +58,10 @@ No commercial ROM, game or real computer is needed.
   pin, A0 and the initial time, then executes the operand read, prefetch
   and write itself. `movem` adds register setup, four ordered writes
   and two byte accesses. The first dispatch after setup is tick 312.
-- `copper` and `idle` differ only in Copper DMA enable on the reference.
-  The reference installs a list in RAM. The candidate supplies continuous
-  Copper demand or no demand starting at the controlled window. It does
-  not execute the list. The first RMW takes 56 versus 48 ticks.
+- `copper` and `idle` differ only in Copper DMA enable. Both machines
+  install a list in Chip RAM from reset. The first RMW takes 56 versus
+  48 ticks. The [full list probes](../cases/copper/README.md) also
+  compare the preceding setup and subsequent bus activity.
   The separate exclusive-port rollover at tick 800 is synthetic.
 - `cold` starts with reset vector values already available, a cold queue
   and cache disabled. Compare six external fetches and nine dispatches.
@@ -90,6 +90,6 @@ No timing inference from a nominal 020 total is permitted.
 directly. They check the pinned interpreter's `service_interrupt`,
 `enter_stop_68000` and `finish_m68000_div` contracts, including the
 already charged four-clock acknowledge. These are synthetic callback and
-stack checks. The WinUAE windows do not measure interrupt pins. FS-UAE
-is a source cross-check for the Copper slot rule only. No physical
-hardware measurement is claimed.
+stack checks. The WinUAE windows do not measure interrupt pins. The M2
+slot rule uses FS-UAE source inspection. The separate list probes execute
+both references. No physical hardware measurement is claimed.

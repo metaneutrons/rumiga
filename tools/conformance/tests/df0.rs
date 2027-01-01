@@ -3,29 +3,8 @@
 use rumiga_conformance::{
     compare::{Verdict, compare},
     df0::{CASES, Reader, insertion_cell, observe},
+    pal::expand,
 };
-
-fn expand(golden: &str) -> (Vec<String>, Vec<String>) {
-    let mut cpu = Vec::new();
-    let mut bus = Vec::new();
-    for line in golden.lines() {
-        let mut fields = line.split_whitespace();
-        let n = fields.next().unwrap().parse::<u64>().unwrap();
-        let second = fields.next().unwrap();
-        if second.parse::<u64>().is_err() {
-            bus.push(line.to_owned());
-            continue;
-        }
-        let start = second.parse::<u64>().unwrap();
-        assert_eq!(fields.next(), Some("pc"));
-        let pc = u64::from_str_radix(fields.next().unwrap(), 16).unwrap();
-        let regs = fields.collect::<Vec<_>>().join(" ");
-        for i in 0..n {
-            cpu.push(format!("{} pc {:x} {regs}", start + 16 * i, pc + 2 * i));
-        }
-    }
-    (cpu, bus)
-}
 
 #[test]
 fn buffered_dma_and_cpu_competition() {

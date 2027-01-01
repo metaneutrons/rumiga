@@ -10,7 +10,6 @@ use rumiga_gary::{CIA_RELEASE, Select, cia_wait};
 pub struct Probe {
     pub model: Model,
     pub operand: u32,
-    pub copper: bool,
     pub ipl: Option<(Tick, u8)>,
 }
 impl Probe {
@@ -19,7 +18,6 @@ impl Probe {
         Self {
             model,
             operand,
-            copper: false,
             ipl: None,
         }
     }
@@ -34,6 +32,8 @@ pub struct Trace {
     used: usize,
     overflow: bool,
     pub initial: Option<Registers>,
+    /// INTENA and INTREQ at the last tick before its DMA register write.
+    pub dispatch_interrupts: Option<(u16, u16)>,
 }
 impl Default for Trace {
     fn default() -> Self {
@@ -44,6 +44,7 @@ impl Default for Trace {
             used: 0,
             overflow: false,
             initial: None,
+            dispatch_interrupts: None,
         }
     }
 }
@@ -53,6 +54,7 @@ impl Trace {
         self.changed = 0;
         self.overflow = false;
         self.initial = None;
+        self.dispatch_interrupts = None;
     }
     #[must_use]
     pub fn events(&self) -> &[(Tick, Edge)] {
@@ -198,7 +200,7 @@ impl Port<'_, '_> {
         // Re-evaluate the *current* slot after every wait, never predict a line.
         while self.fault.is_none() {
             let phase = Pal::from_reset(self.now());
-            if Pal::owner(phase, self.config.copper) == Owner::Cpu
+            if Pal::owner(phase, self.machine.fabric.io.copper.bus().is_some()) == Owner::Cpu
                 && !self.machine.fabric.io.dma.occupied()
             {
                 break;
@@ -215,7 +217,8 @@ impl Pins for Port<'_, '_> {
             let mut last = self.machine.fabric.io.pins();
             self.fault = self
                 .machine
-                .advance_observed(dt, |tick, io| {
+                .advance_observed(dt, |tick, io, interrupts| {
+                    self.trace.dispatch_interrupts = Some(interrupts);
                     let pins = io.pins();
                     self.trace.change(tick, last, pins);
                     last = pins;

@@ -2,7 +2,7 @@
 use crate::rom;
 use rumiga_core::{
     A500, DISK_WORDS, KIB, MachineController, Medium, PinsView, Prepared, TRACK_WORDS,
-    probe::{Edge, Model, Probe, Trace},
+    probe::{Edge, Trace},
 };
 
 pub const CASES: [(&str, &str); 16] = [
@@ -214,39 +214,13 @@ pub fn observe(name: &str, cell: usize, reader: Reader) -> (Vec<String>, Vec<Str
         board = board.with_buffered_dd(SEED);
     }
     board.set_disk_cell(cell).unwrap();
-    let id = c.start(board).unwrap();
-    let mut trace = Trace::default();
-    let mut at = c
-        .connect(id, Probe::new(Model::M68000, 0), &mut trace)
-        .unwrap();
-    let r = trace.initial.unwrap();
-    let inputs = c.pins().unwrap();
-    let mut rows = vec![format!(
-        "{} pc {:x} {:x} {:x} {:x} {:x} {:x} {:x}",
-        at.0, r.pc, r.sr, inputs.intena, inputs.intreq, r.d0, r.d1, r.sp
-    )];
+    c.start(board).unwrap();
     let mut bus = Vec::new();
     let mut requests = Vec::new();
-    if name == "eject" {
-        c.schedule(id, rumiga_core::Tick(564_784), rumiga_core::Input::Eject)
-            .unwrap();
-    }
-    for _ in 0..40000 {
-        trace.clear();
-        let before = c.pins().unwrap();
-        let step = c.step_cpu(&mut trace).unwrap();
-        assert!(!trace.overflowed());
-        collect(&trace, before, &mut bus, &mut requests);
-        let p = c.pins().unwrap();
-        at = step.end;
-        rows.push(format!(
-            "{} pc {:x} {:x} {:x} {:x} {:x} {:x} {:x}",
-            at.0, step.next_pc, step.sr, p.intena, p.intreq, step.d0, step.d1, step.sp
-        ));
-        let offset = step.next_pc as usize & 0x3_ffff;
-        if image[offset..offset + 2] == [0x60, 0xfe] {
-            return (rows, bus, requests);
-        }
-    }
-    panic!("No terminal branch")
+    let stimulus =
+        (name == "eject").then_some((rumiga_core::Tick(564_784), rumiga_core::Input::Eject));
+    let rows = crate::pal::run(&mut c, &image, stimulus, |trace, before| {
+        collect(trace, before, &mut bus, &mut requests);
+    });
+    (rows, bus, requests)
 }
