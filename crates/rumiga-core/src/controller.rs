@@ -282,7 +282,7 @@ impl<'a> MachineController<'a> {
         if machine.engine.is_some() {
             return Err(Error::InvalidTransition);
         }
-        machine.advance_observed(ticks, video, |_, _, _| {})
+        machine.advance_observed(ticks, false, video, |_, _, _| {})
     }
 }
 

@@ -489,3 +489,29 @@ fn buffered_disk_keeps_time_while_raster_is_held() {
     let _retired = c.change(id).unwrap().restore(saved);
     finish(&mut c);
 }
+
+// WinUAE 877cde8b, disk.cpp DISK_update, DISK_start, DISK_hsync.
+// phaseedge starts at cell 29736. The hpos 1 write precedes service
+// of the previous line's final nine CCK. The old fraction is discarded.
+#[test]
+fn buffered_start_at_horizontal_service() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let image = vec![0xaaaa; DISK_WORDS];
+    let mut b = Prepared::new(A500[0], &rom, &mut ram)
+        .unwrap()
+        .with_buffered_dd(34952)
+        .with_disk(Medium::protected(&image).unwrap());
+    b.set_disk_cell(29680).unwrap();
+    let mut c = MachineController::default();
+    c.start(b).unwrap();
+    put(&mut c, 9944, 0xbf_d100, 0x7f00);
+    put(&mut c, 10064, 0xbf_d300, 0xff00);
+    put(&mut c, 10184, 0xbf_d100, 0x7700);
+    put(&mut c, 10440, 0xdf_f096, 0x8210);
+    put(&mut c, 10520, 0xdf_f09e, 0x8100);
+    put(&mut c, 10824, 0xdf_f024, 0x8006);
+    assert_eq!(c.drive().unwrap().position(), (29736, 8));
+    put(&mut c, 10904, 0xdf_f024, 0x8006);
+    assert_eq!(c.drive().unwrap().position(), (29737, 16));
+}

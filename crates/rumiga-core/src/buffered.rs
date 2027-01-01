@@ -8,6 +8,7 @@ use rumiga_signals::{DD_CELL, TICKS_PER_CCK};
 #[derive(Clone, Copy)]
 pub struct Clock {
     elapsed: u16,
+    split_line: bool,
     until_sample: u8,
     random: u32,
 }
@@ -16,6 +17,7 @@ impl Clock {
     pub(crate) const fn new(seed: u32) -> Self {
         Self {
             elapsed: 0,
+            split_line: false,
             until_sample: DD_CELL,
             random: if seed == 0 { 1 } else { seed },
         }
@@ -106,6 +108,19 @@ impl Io {
             clock.elapsed += 1;
         }
         if service {
+            // At hpos 1 a register can precede DISK_hsync. If an earlier
+            // strobe already advanced disk_hpos to >= 1, DISK_update(1)
+            // does nothing. Finish the idle tail after the bus strobe so
+            // a new transfer resets its fractional window first.
+            if clock.elapsed <= PAL_LINE_TICKS
+                && self.dma.direction().is_none()
+                && self.drive.running()
+                && self.drive.selected()
+                && disk.is_some()
+            {
+                clock.split_line = true;
+                return;
+            }
             self.close_read(disk, true);
             return;
         }
@@ -119,12 +134,24 @@ impl Io {
             clock.elapsed -= u16::from(DD_CELL);
             clock.until_sample = DD_CELL;
             let jitter = clock.next_jitter();
+            // WinUAE 877cde8b DISK_update_predict schedules a disk
+            // service for the last serial word, before the FIFO drains.
+            // A line service already closes its own interval above.
+            let last =
+                self.dma.remaining() == 1 && self.channel() == Some(crate::DiskDirection::Read);
             self.read_batch(disk, u16::from(DD_CELL), jitter);
+            if last && self.dma.remaining() == 0 {
+                self.close_read(disk, false);
+            }
         }
     }
 
     pub(crate) fn close_read(&mut self, disk: Option<&Medium<'_>>, line: bool) {
         if let Some(clock) = &mut self.buffered {
+            if clock.split_line && !line {
+                return;
+            }
+            clock.split_line = false;
             let jitter = clock.next_jitter();
             let ticks = clock.close(line);
             if !self.transmitting() {
@@ -162,6 +189,24 @@ impl Io {
             for _ in 0..ticks / u16::from(DD_CELL) {
                 self.serial(None, self.channel());
             }
+        }
+    }
+}
+
+impl crate::MachineState<'_> {
+    pub(crate) fn settle_disk_line(&mut self) {
+        if self
+            .fabric
+            .io
+            .buffered
+            .is_some_and(|clock| clock.split_line)
+        {
+            let disk = if self.fabric.removed {
+                None
+            } else {
+                self.disk.as_ref()
+            };
+            self.fabric.io.close_read(disk, true);
         }
     }
 }

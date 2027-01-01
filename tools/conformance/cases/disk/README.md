@@ -1,6 +1,6 @@
 # DF0 on the PAL A500
 
-These twenty public ROMs isolate the internal DD drive, CIA lines, Paula
+These twenty-two public ROMs isolate the internal DD drive, CIA lines, Paula
 serial port and Agnus DMA. The host supplies a blank disk and cold reset.
 The candidate runs the 68000 interpreter, with no supplied bus grants,
 memory patches, IPL, shifter state or timing adjustment from a capture.
@@ -102,9 +102,10 @@ the data slot returned $AAAA at tick 12840. WinUAE returned zero at 12832.
 The adjacent `race131` reads $AAAA at 12848. Both tests retain the full
 CPU and DMA sequence through completion.
 
-With `--buffered` all 20 programs match WinUAE across 223454 CPU
-dispatches, 435 disk events and 24 rising request masks. The default
-reader matches the eleven programs outside the WORDSYNC and phase probes.
+With `--buffered` all 22 programs match WinUAE across 226931 CPU
+dispatches, 481 disk events and 24 rising request masks. The default
+reader matches the eleven programs outside the WORDSYNC and phase probes
+and the recorded CPU and bus streams in `phaseedge`.
 
 | Program | WinUAE comparison |
 | --- | --- |
@@ -118,13 +119,15 @@ reader matches the eleven programs outside the WORDSYNC and phase probes.
 | syncfast | Buffered end at 127352, DSKBLK at 127368. Idle DSKSYN remains set |
 | syncack | Acknowledging the idle request exposes the marker at 122024 |
 | syncwrap | Motor starts before line service and FAST follows it. Block ends during the final RAM strobe at 129056 |
+| phaseread | Two six-word reads with STEP between them, second DSKBLK at 31008 |
+| phaseedge | Second DSKLEN at 10904 coincides with horizontal service, end at 16464 |
 | phasestep | Two STEP pulses, DMA begins on cell 29871, end at 47336 |
 | phaseidle | Motor running across deselection, idle DSKSYN at 12728, end at 52784 |
 | phaseclock | ADKCON during deselection, idle DSKSYN at 14544, end at 45632 |
 | phasehold | External sync hold before selection, VERTB at 83784, end at 84096 |
 | eject | Exact across 38615 dispatches. Both read $EE then $E2. DSKSYN rises at 566608 |
 
-All twenty FS-UAE CPU streams first differ at tick 48 on VERTB. In
+All twenty-two FS-UAE CPU streams first differ at tick 48 on VERTB. In
 `latches` and `phasehold` the first DSKLEN is 32 ticks later in FS-UAE. In the other DMA
 programs it is eight ticks earlier. Both CIA-A samples match. FS-UAE
 reads $20 twice in `latches`, Rumiga and WinUAE read $1000 then zero.
@@ -195,7 +198,7 @@ motor edge and the second DSKLEN. Positions below count raw cells.
 
 ## Receive phase
 
-The [four phase programs](../../roms/df0-phase.txt) use the same blank DD
+The first four [phase programs](../../roms/df0-phase.txt) use the same blank DD
 surface and 32-word read. Each `*N` expands to N NOPs. The guest reads
 the first and last destinations. Before the fix, `phasestep` and
 `phaseidle` returned $AAAA instead of $5555 at the first destination. The other
@@ -210,6 +213,25 @@ service, independently of the rotating disk fraction. In `custom.cpp`,
 beam. The [board test](../../../../crates/rumiga-core/tests/disk.rs)
 extends the hold to forty line periods and restores between services.
 These tests do not qualify rapid STEP rejection or analog head settling.
+
+### Successive reads
+
+In WinUAE 877cde8b `disk.cpp DISK_update_predict` schedules `DISK_DMAEND`
+when the last word reaches the receiver. This can split a line before the
+final FIFO transfer. Omitting that service changes the next draw used by
+`rand_shifter`. In `phaseread` the guest acknowledges DSKBLK, steps and
+reads again. The starts are at ticks 10680 and 25928 on cells 29733 and
+30005. Without the extra service the second DSKBLK is absent at tick 31008.
+The regression compares both CPU and DMA traces through the guest reads.
+
+In `phaseedge` the two DSKLEN writes occur at 10824 and 10904. The first
+leaves eight ticks of cell phase. The second arrives at horizontal position
+one, before `DISK_hsync`. The previous `disk_hpos` is already past one,
+so `DISK_update(1)` consumes no time or jitter draw. `DISK_start` clears
+the open fraction at cell 29736. The remaining nine CCK advance one cell
+and leave 16 ticks. Closing the line first loses those 16 ticks even though
+the short guest trace still matches. Check the fraction both with scheduled
+writes and at the first CPU dispatch after the grant.
 
 ## Index gap
 

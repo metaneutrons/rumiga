@@ -54,9 +54,10 @@ The first invocation of `boot.py` discovers media. The second runs the
 entire 4,000-field case. Omit `--archive` for WinUAE only. Append
 `--buffered` to select the optional DD reader. The independent
 `--polled-keyboard` switch selects the [byte polling control](sync/README.md#byte-polling-control).
-A difference in CPU,
-first DMA start, any first-block RAM address, data word, write time or video
-returns nonzero. Allow 64 GiB free under `target/`
+A difference in CPU, any DMA start, block length, RAM address, data word,
+write time or video returns nonzero. The comparison pairs reads in order.
+Each `DISK_start` opens a block. DSKLEN alone cannot delimit the records
+because the last word can be dropped on an empty FIFO. Allow 64 GiB free under `target/`
 for the conservative recording budget. The FS-UAE video hook must leave
 its complete CPU recording byte-identical.
 
@@ -96,8 +97,11 @@ The recorders can differ in their treatment of STOP polling.
 All differences are in the free-memory digits (x 296–317, y 19–25
 before line doubling). At field 4,000 WinUAE and Rumiga report 350,720
 bytes free and FS-UAE reports 350,696. With the optional buffered DD
-reader all five crops and both disk read counts stay identical to the
-spindle run. With the wire keyboard, the buffered CPU issues 12,343,805
+reader the read counts stay the same. With both keyboard settings,
+the buffered captures differ from WinUAE by 134 samples at each of
+the first three desktop checkpoints and 50 at the last one. They differ
+from FS-UAE by 80 and 84 respectively. The changed samples are confined
+to the same digits. The buffered CPU with wire keyboard issues 12,359,827
 starts. Changing the write protection setting on the reference copies
 left their respective CPU and video
 recordings byte-identical. No pixels are masked in the verdict.
@@ -183,9 +187,8 @@ There are still 549 timing differences. The first is now word 52 at
 $6B7A, tick 97,805,920 against 97,805,936. Matching the keyboard alone
 does not recover the reference disk phase.
 
-The combined control records 12,382,717 CPU starts and 152 disk reads.
-With the buffered gap model, both keyboards reproduce the pixel table
-above. Both differ from WinUAE on all 7,358 first-block words at their
+The combined control records 12,395,189 CPU starts and 152 disk reads.
+Both keyboard settings differ from WinUAE on all 7,358 first-block words at their
 original boundaries. Removing the first bit of the candidate stream
 (polled) or the reference stream (wire) leaves 117,727 matching bits
 against the opposite prefix. This is diagnostic only. Both verdicts
@@ -214,6 +217,49 @@ values still differed, starting at word 656. With the gap all 7,358
 values agree in this control. The control is excluded from normal
 verdicts. The [CIA evidence](sync/README.md#tod-polling-and-alarm-audit)
 does not justify changing the board's TOD timing.
+
+### All 152 reads
+
+The stock runner records WinUAE `DISK_start` and the bus latch after
+`dmal_emu_disk`, and FS-UAE 3.2.35 `DISK_start` and `chipmem_wput_indirect`
+in the disk DMA path. The full CPU recordings with the observers match
+their uninstrumented counterparts. The two references retire 1,118,358
+and 1,118,416 writes respectively. Both agree with Rumiga on track,
+programmed length and destination at all 152 starts. No complete block
+matches either reference with the buffered reader and normal TOD timing.
+
+Retesting the previous core (`9e4b17d`) with the same observer and the
+wire keyboard makes the regression visible. With the buffered reader,
+matching WinUAE start ticks fall from 22 to 16. Of the paired writes,
+988,849 previously differed in time and 935,473 in value. Now 1,020,557
+differ in time and 961,951 in value. Paired destination addresses still
+match. There were 1,118,320 pairs before and 1,118,319 after. This is
+an end-to-end comparison after the keyboard divergence, independent of
+the controlled cases below. The default spindle remains unchanged.
+
+The [successive read probes](disk/README.md#successive-reads) isolate two
+errors independently of the phase difference at the first start.
+
+- WinUAE services the receiver at tick 104,350,288 before the final
+  RAM write at 104,350,816. The next motor and STEP transients now
+  contribute 4, 4 and 6 bits. Block 2 starts at 150,774,600 on cell 28768.
+  With the wire keyboard its first timing difference is word 58, 16 ticks
+  late. With polling it is word 54, 16 ticks early. Both still have
+  549 differences in write time.
+- In the isolated three-group TOD control above, block 4 starts at 190,131,280.
+  The two DSKLEN writes straddle the line boundary at positions 222 and 1.
+  Starting before the five-CCK tail preserves cell 18723 and phase seven.
+  The first 25 blocks in this control now match WinUAE in full.
+
+In that control, the first timing difference in block 26 is word 2
+at tick 433,039,536 versus 433,039,520. The first data difference is
+word 46. Earlier STEP writes are already delayed. At 431,452,256
+and 431,782,768 the head and fractional position agree, but WinUAE
+samples a selected drive while Rumiga sees it deselected. With 48
+ticks carried into a 1,816-tick line the selected receiver clocks
+33 bits and the idle receiver 32. This accounts for phase six versus
+eight on the same cell 99912. All five WinUAE video checkpoints match
+in this control despite the disk differences. It is not a passing run.
 
 ### Initial bus accesses
 

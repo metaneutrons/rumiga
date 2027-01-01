@@ -5,7 +5,9 @@ use rumiga_core::{
     probe::{Edge, Trace},
 };
 
-pub const CASES: [(&str, &str); 20] = [
+pub const CASES: [(&str, &str); 22] = [
+    ("phaseread", include_str!("../cases/disk/phaseread.txt")),
+    ("phaseedge", include_str!("../cases/disk/phaseedge.txt")),
     ("phasestep", include_str!("../cases/disk/phasestep.txt")),
     ("phaseidle", include_str!("../cases/disk/phaseidle.txt")),
     ("phasehold", include_str!("../cases/disk/phasehold.txt")),
@@ -266,4 +268,31 @@ pub fn observe(name: &str, cell: usize, reader: Reader) -> (Vec<String>, Vec<Str
         collect(trace, before, &mut bus, &mut requests);
     });
     (rows, bus, requests)
+}
+
+// The frozen grant trace alone cannot detect a lost partial cell.
+// Exercise the same collision as the board test through a real CPU grant.
+#[test]
+fn phaseedge_retains_tail_at_next_dispatch() {
+    use rumiga_core::probe::{Model, Probe};
+    let image = program("phaseedge");
+    let mut disk = blank();
+    let mut ram = vec![0; 512 * KIB];
+    let mut board = Prepared::new(A500[0], &image, &mut ram)
+        .unwrap()
+        .with_buffered_dd(SEED)
+        .with_disk(adf_medium(&mut disk).unwrap());
+    board.set_disk_cell(insertion_cell()).unwrap();
+    let mut c = MachineController::default();
+    let id = c.start(board).unwrap();
+    let mut trace = Trace::default();
+    let mut at = c
+        .connect(id, Probe::new(Model::M68000, 0), &mut trace)
+        .unwrap();
+    while at.0 < 10928 {
+        trace.clear();
+        at = c.step_cpu(&mut trace).unwrap().end;
+    }
+    assert_eq!(at.0, 10928);
+    assert_eq!(c.drive().unwrap().position(), (29737, 16));
 }

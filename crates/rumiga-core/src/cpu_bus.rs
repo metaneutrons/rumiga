@@ -236,8 +236,33 @@ impl<V: FnMut(Tick, u16)> Port<'_, '_, V> {
         )
     }
 
-    fn chip_address(&mut self, addr: u32) {
-        self.idle(CCK);
+    fn advance(&mut self, dt: u64, custom_at_end: bool) {
+        if self.fault.is_none() {
+            let mut last = self.machine.fabric.io.pins();
+            self.fault = self
+                .machine
+                .advance_observed(
+                    dt,
+                    custom_at_end,
+                    &mut self.video,
+                    |tick, io, interrupts| {
+                        self.trace.dispatch_interrupts = Some(interrupts);
+                        if tick.0.is_multiple_of(CCK)
+                            && io.raster.field_start(io.raster.phase(tick))
+                        {
+                            self.trace.field_start = Some(tick);
+                        }
+                        let pins = io.pins();
+                        self.trace.change(tick, last, pins);
+                        last = pins;
+                    },
+                )
+                .err();
+        }
+    }
+
+    fn chip_address(&mut self, addr: u32, custom: bool) {
+        self.advance(CCK, custom);
         // Re-evaluate the *current* slot after every wait, never predict a line.
         while self.fault.is_none() {
             if self.machine.fabric.io.cpu_slot(self.now()) {
@@ -245,7 +270,10 @@ impl<V: FnMut(Tick, u16)> Port<'_, '_, V> {
             }
             let wait = &mut self.machine.fabric.io.cpu_wait;
             *wait = wait.saturating_add(1);
-            self.idle(CCK);
+            if custom {
+                self.machine.settle_disk_line();
+            }
+            self.advance(CCK, custom);
         }
         self.machine.fabric.io.cpu_wait = 0;
         self.observe(Edge::Grant(addr));
@@ -254,21 +282,7 @@ impl<V: FnMut(Tick, u16)> Port<'_, '_, V> {
 
 impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
     fn idle(&mut self, dt: u64) {
-        if self.fault.is_none() {
-            let mut last = self.machine.fabric.io.pins();
-            self.fault = self
-                .machine
-                .advance_observed(dt, &mut self.video, |tick, io, interrupts| {
-                    self.trace.dispatch_interrupts = Some(interrupts);
-                    if tick.0.is_multiple_of(CCK) && io.raster.field_start(io.raster.phase(tick)) {
-                        self.trace.field_start = Some(tick);
-                    }
-                    let pins = io.pins();
-                    self.trace.change(tick, last, pins);
-                    last = pins;
-                })
-                .err();
-        }
+        self.advance(dt, false);
     }
     fn now(&self) -> Tick {
         self.machine.fabric.now
@@ -315,6 +329,7 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
         if a.kind == Kind::Vector {
             return self.transfer(Access { addr: address, ..a }, select);
         }
+        let custom = matches!(select, Select::Custom(_) | Select::LocalCustom(_));
         let release = match select {
             Select::CiaA(_) | Select::CiaB(_)
                 if self.config.model == Model::M68000 && a.width != Width::Long =>
@@ -331,7 +346,7 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
                 return 0;
             }
             Select::Chip(_) | Select::Slow(_) | Select::Custom(_) => {
-                self.chip_address(a.addr);
+                self.chip_address(a.addr, custom);
                 CCK
             }
             // Unpopulated I/O including the clock still consumes a chip cycle.
@@ -340,7 +355,7 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
             Select::VacantChipBus
                 if self.config.model == Model::M68000 && a.kind != Kind::Fetch =>
             {
-                self.chip_address(a.addr);
+                self.chip_address(a.addr, custom);
                 CCK
             }
             Select::EmptyExtension
@@ -350,7 +365,7 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
                 CCK
             }
             Select::LocalCustom(_) | Select::Rom(_) if self.config.model == Model::M68000 => {
-                self.idle(CCK);
+                self.advance(CCK, custom);
                 CCK
             }
             Select::Rom(_) => 6,
@@ -364,6 +379,9 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
         }
         let before = self.machine.fabric.io.pins();
         let data = self.transfer(a, select);
+        if custom {
+            self.machine.settle_disk_line();
+        }
         // WinUAE 877cde8b memory.cpp dummy_get_safe. No ROM data is
         // driven onto the open bus. Otherwise retain the prefetch word.
         if a.kind == Kind::Fetch && self.config.model == Model::M68000 {

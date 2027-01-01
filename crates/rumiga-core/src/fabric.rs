@@ -92,6 +92,7 @@ impl MachineState<'_> {
     pub(crate) fn advance_observed(
         &mut self,
         ticks: u64,
+        custom_at_end: bool,
         mut video: impl FnMut(Tick, u16),
         mut observe: impl FnMut(Tick, &Io, (u16, u16)),
     ) -> Result<Interval, Error> {
@@ -137,6 +138,9 @@ impl MachineState<'_> {
             {
                 self.fabric.pending = None;
                 result.observation = Some((now, self.apply(input)));
+            }
+            if service && !(custom_at_end && now == end) {
+                self.settle_disk_line();
             }
             observe(now, &self.fabric.io, interrupts);
         }

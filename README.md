@@ -47,9 +47,9 @@ receive FIFO.
 
 The [DF0 probes](tools/conformance/cases/disk/README.md) exercise PAL DD
 rotation, sync, bidirectional DMA, CPU contention and ejection. The default
-spindle reader matches WinUAE in 11 of 20 programs. Five WORDSYNC probes
-and four receive phase probes expose different sampling times or data.
-The optional buffered DD reader matches all 20 programs on the measured
+spindle reader matches WinUAE in 12 of 22 programs. Five WORDSYNC probes
+and five receive phase probes expose different sampling times or data.
+The optional buffered DD reader matches all 22 programs on the measured
 streams. FS-UAE raises VERTB earlier
 and handles the final DMA word differently. Both references agree with
 Rumiga on disk change.
@@ -100,10 +100,12 @@ first VERTB observation. With `--polled-keyboard` the first WinUAE
 difference moves to a CIA-A TOD read in field 87.
 
 The [Workbench replay](tools/conformance/cases/README.md#workbench-13d)
-runs 4,000 PAL fields. With the default keyboard all five sampled pictures
-match WinUAE pixel for pixel.
-Only the free-memory digits differ from FS-UAE at the four desktop
-checkpoints. The CPU traces diverge at the same events as with empty DF0.
+runs 4,000 PAL fields and checks all 152 disk reads. With the default
+spindle and keyboard all five sampled pictures match WinUAE pixel for
+pixel. The free-memory digits differ from FS-UAE at the four desktop
+checkpoints. With the buffered reader those digits also differ from
+WinUAE. Neither reader reproduces the complete DMA trace. The CPU
+traces diverge at the same events as with empty DF0.
 Full workload qualification and the independent holdouts remain open.
 
 ## Architecture
