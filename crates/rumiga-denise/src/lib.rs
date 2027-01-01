@@ -4,6 +4,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod joy;
 mod sprites;
 
 // Short PAL lines. In the board phase used by Agnus, HSTART clears the
@@ -16,6 +17,7 @@ const BURST: core::ops::Range<u16> = (0x40 * 2)..(0x52 * 2);
 pub struct Denise {
     colors: [u16; 32],
     sprites: sprites::Sprites,
+    joy: [joy::Counters; 2],
     mode: u16,
     priority: u16,
     next_priority: Option<u16>,
@@ -42,6 +44,11 @@ impl Denise {
     /// A word strobe on the custom bus. DIW vertical edges belong to Agnus.
     pub fn write(&mut self, reg: u16, value: u16) -> bool {
         match reg {
+            0x036 => {
+                for counter in &mut self.joy {
+                    counter.preset(value);
+                }
+            }
             0x08e | 0x090 => self.window[usize::from(reg == 0x090)] = value.to_le_bytes()[0],
             0x098 | 0x140..=0x17e if reg & 1 == 0 => self.sprites.write(reg, value),
             0x100 => self.mode = value,

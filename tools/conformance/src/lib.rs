@@ -28,4 +28,5 @@ pub mod copper;
 pub mod denise;
 pub mod df0;
 pub mod pal;
+pub mod ports;
 pub mod sprites;

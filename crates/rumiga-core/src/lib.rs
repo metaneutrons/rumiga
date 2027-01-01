@@ -34,7 +34,10 @@ pub enum Error {
 mod controller;
 mod fabric;
 mod io;
+mod keyboard;
+mod ports;
 pub use io::PinsView;
+pub use ports::{Buttons, Direction, GamePort, PortInput};
 mod state;
 
 pub use controller::{Activation, Change, Generation, MachineController, Mode};

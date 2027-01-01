@@ -27,15 +27,15 @@ signals                    -> no workspace dependencies
 | Package | Owns | Boundary |
 | --- | --- | --- |
 | `rumiga-signals` | Tick, phase, line levels, strobes, widths, byte lanes, bus identities and transaction tokens | Value types only. Keep register maps, policies, profiles and logging elsewhere. |
-| `rumiga-core` | Board catalog, validated wiring, sole timeline, CPU bus bridge, reset distribution, input queue, controller and MachineState | Connects components and resolves shared wires. No opcode timing, private device transitions or second slot table. |
+| `rumiga-core` | Board catalog, validated wiring, sole timeline, CPU bus bridge, reset distribution, input queue, keyboard wire source, game port wiring, controller and MachineState | Connects components and resolves shared wires. No opcode timing, private device transitions or second slot table. |
 | `rumiga-cpu` | Adapter, CPU pin protocol and complete CPU state transfer | Interpreter owns registers, exceptions, decoding and instruction microtiming. Keep cache and prefetch on the CPU side. See the [M2 port](contracts/bus.md#cpu-interface). Keep interpreter types out of the public board API. |
 | `rumiga-memory` | ROM and RAM storage, bank geometry, masked byte-lane reads and writes | Responds to selects. No model selection or arbitration. |
 | `rumiga-gary` | Gary selects, overlays, address aliases, bus termination and delays for its wiring | Consumes board straps and input lines. No memory backing. |
 | `rumiga-gayle` | Gayle variant decoding, IDE and card register behavior, IRQ routing and waits | Model only evidenced functions. Unimplemented populated devices make a profile unavailable. |
 | `rumiga-agnus` | Agnus/Alice raster, refresh, chip bus grants, DMA address generation, Copper and Blitter engines | Sole chip slot authority. Fetch results leave on wires. No framebuffer or direct RAM access. |
-| `rumiga-denise` | Denise/Lisa display latches, bitplane shift, sprite priority, collisions, palette and timed pixel output | No scheduling of memory fetches, scaling or CRT filter. |
-| `rumiga-paula` | Disk shift, sync and FIFO, audio channels, serial, interrupt enables, requests and priority output | Requests DMA and consumes handshakes. No media rotation or direct memory writes. |
-| `rumiga-cia` | One 8520, instantiated twice, with ports, E-clock sampling, counters, ICR and TOD synchronizer | Board supplies actual input transitions for each instance. No implicit field callback. |
+| `rumiga-denise` | Denise/Lisa quadrature counters, display latches, bitplane shift, sprite priority, collisions, palette and timed pixel output | No scheduling of memory fetches, scaling or CRT filter. |
+| `rumiga-paula` | Disk shift, sync and FIFO, POT lines and counters, audio channels, serial, interrupt enables, requests and priority output | Requests DMA and consumes handshakes. No media rotation or direct memory writes. |
+| `rumiga-cia` | One 8520, instantiated twice, with parallel ports, serial shift register, E-clock sampling, counters, ICR and TOD synchronizer | Board supplies actual input transitions for each instance. No implicit field callback. |
 | `rumiga-floppy` | Drive motor, head, index, rotational phase, track bits and mutable medium | Emits and receives bits. Host decodes containers and owns backing files. |
 | `hosts/*` | Config parsing, ROM lookup, image codecs, snapshot codecs, durable writes, pacing, rendering and audio delivery | Drives the controller through typed values. No hardware decision depends on host time. |
 

@@ -187,3 +187,41 @@ fn tod_alarm_write_does_not_change_the_count_deadline() {
         }
     }
 }
+#[test]
+fn serial_input_clocks_msb_first_and_interrupts_after_eight_edges() {
+    let mut c = Cia::default();
+    write(&mut c, 13, 0x88);
+    for i in (0..8).rev() {
+        assert_eq!(c.peek(12), Some(0));
+        c.cnt_rise(0xbfu8 & (1 << i) != 0);
+        c.tick(false);
+        assert!(!c.irq());
+    }
+    assert_eq!(c.read(12), Some(0xbf));
+    c.tick(true);
+    assert!(!c.irq());
+    c.tick(true);
+    assert!(c.irq());
+    assert_eq!(c.read(13), Some(0x88));
+    assert_eq!(c.read(13), Some(0));
+    assert!(!c.irq());
+}
+
+#[test]
+fn changing_serial_direction_discards_partial_input() {
+    let mut c = Cia::default();
+    c.cnt_rise(true);
+    write(&mut c, 14, 0x40);
+    c.cnt_rise(true);
+    write(&mut c, 12, 0x55);
+    write(&mut c, 14, 0);
+    for _ in 0..7 {
+        c.cnt_rise(false);
+        assert_eq!(c.peek(12), Some(0x55));
+    }
+    c.cnt_rise(true);
+    assert_eq!(c.peek(12), Some(1));
+    assert_eq!(c.peek(13), Some(8));
+    write(&mut c, 13, 0x88);
+    assert_eq!(c.read(13), Some(0x88));
+}

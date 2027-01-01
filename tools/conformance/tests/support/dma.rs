@@ -1,6 +1,6 @@
 use rumiga_conformance::{
     compare::{Verdict, compare},
-    pal::expand,
+    pal::window,
 };
 
 pub fn check(
@@ -10,14 +10,8 @@ pub fn check(
 ) {
     let mut windows = fixture.lines().peekable();
     for (name, program) in programs {
-        assert_eq!(windows.next(), Some(name));
-        let mut sample = String::new();
-        while windows.peek().is_some_and(|s| s.contains(' ')) {
-            sample.push_str(windows.next().unwrap());
-            sample.push('\n');
-        }
+        let (expected, events) = window(&mut windows, name);
         let (cpu, bus) = observe(program);
-        let (expected, events) = expand(&sample);
         assert_eq!(compare(&expected, &cpu), Verdict::Exact, "{name}");
         if events.is_empty() {
             assert!(bus.is_empty(), "{name} produced unexpected transfers");

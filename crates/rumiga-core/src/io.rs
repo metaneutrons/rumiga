@@ -28,6 +28,8 @@ const STOP: usize = 2 * SETUP;
 #[derive(Clone, Copy, Default)]
 pub struct Io {
     cia: [Cia; 2],
+    pub(crate) ports: crate::ports::Ports,
+    pub(crate) keyboard: crate::keyboard::Keyboard,
     pub(crate) raster: rumiga_agnus::Raster,
     pub(crate) denise: rumiga_denise::Denise,
     pub(crate) sprites: rumiga_agnus::Sprites,
@@ -87,6 +89,10 @@ impl Io {
             && let Some(signal) = self.raster.clock(at)
         {
             self.paula.strobe(signal);
+            self.pot_sample(true);
+        }
+        if let Some(bit) = self.keyboard.tick(self.cia[0].serial_output()) {
+            self.cia[0].cnt_rise(bit);
         }
         let edge = cia_edge(at);
         for chip in &mut self.cia {
@@ -125,7 +131,7 @@ impl Io {
         self.resolve();
     }
     pub(crate) const fn status(&mut self, pins: u8) {
-        self.cia[0].input_a(pins);
+        self.cia[0].input_a(self.ports.pra(pins));
     }
     pub(crate) const fn drive_lines(&self) -> u8 {
         self.cia[1].port_b()
@@ -138,6 +144,9 @@ impl Io {
         let lane = if b { Lanes::Upper } else { Lanes::Lower };
         if lanes != Lanes::Both && lanes != lane {
             return Reply::NoSelect;
+        }
+        if !b && reg == 0 && write.is_none() {
+            self.pot_sample(false);
         }
         let chip = &mut self.cia[usize::from(b)];
         let index = usize::from(!b);
@@ -180,6 +189,16 @@ impl Io {
             }
         }
         match (reg, lanes, write) {
+            (0x00a | 0x00c, Lanes::Both, None) => Reply::Data(self.denise.joydat(reg == 0x00c)),
+            (0x012 | 0x014, Lanes::Both, None) => Reply::Data(self.paula.potdat(reg == 0x014)),
+            (0x016, Lanes::Both, None) => {
+                self.pot_sample(false);
+                Reply::Data(self.paula.potgor())
+            }
+            (0x034, Lanes::Both, Some(value)) => {
+                self.paula.potgo(value);
+                Reply::Applied
+            }
             (0x00e, Lanes::Both, None) => Reply::Data(self.denise.read_collisions()),
             (0x002, Lanes::Both, None) => Reply::Data(self.control.value() | self.blitter.status()),
             (0x096, Lanes::Both, Some(command)) => {

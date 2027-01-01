@@ -237,7 +237,7 @@ impl<'a> MachineController<'a> {
             if machine.medium().is_none() {
                 return Err(Error::DriveEmpty);
             }
-        } else if machine.engine.is_some() {
+        } else if machine.engine.is_some() && !matches!(input, Input::Port(..) | Input::Key(_)) {
             return Err(Error::InvalidTransition);
         }
         machine.fabric.schedule(at, input)

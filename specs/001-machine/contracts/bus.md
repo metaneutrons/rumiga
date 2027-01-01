@@ -53,6 +53,34 @@ strobe. The 68000 port instead submits a request and waits for the hardware.
   busy leaves that transfer intact. A disk word stays in Paula until
   accepted. Both pending signals and FIFO order survive a state transfer.
 
+### PAL A500 game ports and keyboard
+
+A scheduled input changes connector state at its tick after the regular
+device edges. The next bus read samples the resolved pins. The controller
+accepts one pending event, including while the 68000 is connected. A key
+also reserves capacity in a sixteen-code queue. Reject overflow before
+changing state. Capture queue order, line phases, pending input, serial
+shift progress, interrupt delay and partial capacitor charge at the fence.
+
+- Denise counts completed mouse transitions separately per axis, modulo
+  256. Apply stick contacts in pin order supplied by the host. JOYTEST
+  changes only the upper six bits of each counter on both sockets.
+- CIA-A samples grounded fire lines on PA6 and PA7 alongside DF0 status.
+  Resolve each pin against the data direction and output latch.
+- Paula samples P5 and P9 at the line strobe and on POTGOR and CIA-A PRA
+  reads. The line strobe clocks POT counters. A digital capacitor step
+  on a guest read is distinct from a debugger peek. Pull-ups default to
+  present on port zero and absent on port one.
+- The keyboard presents SP at rising CNT edges. Shift MSB first after
+  rotating the raw code left once and inverting it. The eighth edge
+  transfers SDR. A masked source sets ICR bit 3 immediately. With the
+  source enabled the current model uses two E edges for delivery.
+  CIA-A CRA bit 6 drives the handshake and resets the receive phase on
+  direction changes. Keyboard timing is independent of raster strobes.
+
+See the [input cases](../../../tools/conformance/cases/ports/README.md)
+for independent reads, IRQ timing limits and divergent reference behavior.
+
 ### PAL OCS refresh strobes
 
 Use the [cold and wrapped probes](../../../tools/conformance/cases/disk/README.md#interrupt-edges)

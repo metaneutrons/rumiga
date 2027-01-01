@@ -12,7 +12,21 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cold
 import denise
+import ports
 import sprites
+
+
+class PortTests(unittest.TestCase):
+    def test_move_width_register_and_pc_are_observable(self):
+        rows = [
+            "32 pc fc0008 2700 0 0 0 0 4000",
+            "152 pc fc000e 2708 0 0 abcd55 0 4000",
+            "224 pc fc0014 2708 0 0 abcd55 12fabc 4000",
+        ]
+        program = "1039 00bf ec01 3239 00df f012"
+        self.assertEqual(ports.reads(program, rows), ["fc0008 55", "fc000e fabc"])
+        with self.assertRaises(ValueError):
+            ports.reads(program.replace("3239", "4e75"), rows)
 
 
 class VideoTests(unittest.TestCase):

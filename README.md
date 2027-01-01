@@ -18,6 +18,7 @@ cargo test --locked --test blits --test blitter_bus --test blitter
 cargo test --locked --test playfield --test bitplane_bus --test bitplanes
 cargo test --locked --test shifters --test video --test denise
 cargo test --locked --test sprite_slots --test sprite_mixer --test sprites
+cargo test --locked --test joy --test pot --test ports --test inputs
 python3 -IB tools/conformance/references/test_cases.py
 cargo test --locked --workspace
 cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
@@ -78,6 +79,15 @@ All 50 programs match WinUAE on CPU dispatches, sprite bus stages,
 CLXDAT reads and pixels. FS-UAE agrees on 48 fields and on both
 collision reads in 20 programs. Its first sprite fetch in the basic
 case occurs one PAL line later.
+
+The [input probes](tools/conformance/cases/ports/README.md) cover mouse
+motion, stick contacts, buttons, digital POT lines and serial keyboard
+input. Queue `Input::Port` or `Input::Key` at a future board tick with
+`MachineController::schedule`. WinUAE agrees on 26 of 28 CPU windows.
+Two differ during keyboard synchronization. FS-UAE differs on all CPU
+windows. Its register reads agree in 7 programs with mouse pull-ups and
+24 with port-zero pull-ups disconnected. Both references agree with
+Rumiga on all 11 reads in the acknowledged key press and release test.
 
 The [workload definitions](tools/conformance/cases/README.md)
 freeze five private runs and two independent holdouts. Full raster-driven

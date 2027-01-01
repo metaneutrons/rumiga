@@ -15,6 +15,10 @@ pub struct Cia {
     prb: u8,
     ddrb: u8,
     grounded: u8,
+    sdr: u8,
+    received: u8,
+    bits: u8,
+    serial_irq: u8,
     timers: [Timer; 2],
     tod: Tod,
     pending: u8,
@@ -25,7 +29,7 @@ impl Cia {
     /// Port A with undriven inputs pulled high on the bare bench.
     #[must_use]
     pub const fn port_a(&self) -> u8 {
-        (self.port & self.direction) | (!self.direction & !self.grounded)
+        (self.port | !self.direction) & !self.grounded
     }
     pub const fn input_a(&mut self, lines: u8) {
         self.grounded = !lines;
@@ -34,6 +38,30 @@ impl Cia {
     pub const fn port_b(&self) -> u8 {
         self.prb | !self.ddrb
     }
+    #[must_use]
+    pub const fn serial_output(&self) -> bool {
+        self.timers[0].control & 0x40 != 0
+    }
+
+    /// The rising CNT edge clocks SP into the input shift register.
+    /// SDR stays readable while the next byte is assembled.
+    pub const fn cnt_rise(&mut self, high: bool) {
+        if self.serial_output() {
+            return;
+        }
+        self.received = (self.received << 1) | high as u8;
+        self.bits += 1;
+        if self.bits == 8 {
+            self.sdr = self.received;
+            self.bits = 0;
+            if self.mask & 8 == 0 {
+                self.icr |= 8;
+            } else {
+                self.serial_irq = 2;
+            }
+        }
+    }
+
     pub const fn flag(&mut self) {
         self.icr |= 16;
         self.resolve();
@@ -54,6 +82,12 @@ impl Cia {
     /// Clock the timing pipelines by one board tick. E gates both timers.
     pub const fn tick(&mut self, e: bool) {
         if e {
+            if self.serial_irq != 0 {
+                self.serial_irq -= 1;
+                if self.serial_irq == 0 {
+                    self.icr |= 8;
+                }
+            }
             self.icr |= self.pending;
             let [a, b] = &mut self.timers;
             let cascade = b.cascade();
@@ -89,6 +123,7 @@ impl Cia {
             3 => self.ddrb,
             4..=7 => self.timers[(r - 4) / 2].count.to_le_bytes()[r % 2],
             8..=10 => self.tod.peek(r - 8),
+            12 => self.sdr,
             13 => self.icr,
             14 | 15 => self.timers[r - 14].control,
             _ => return None,
@@ -105,7 +140,8 @@ impl Cia {
         Some(value)
     }
 
-    /// No external CNT pulses or serial transmitter in the current population.
+    /// Serial output mode drives the keyboard handshake. Timer-driven
+    /// transmit is outside this input implementation.
     pub fn write(&mut self, reg: u8, value: u8) -> bool {
         let r = usize::from(reg);
         match r {
@@ -115,6 +151,7 @@ impl Cia {
             3 => self.ddrb = value,
             4..=7 => self.timers[(r - 4) / 2].write_byte(r % 2 == 1, value),
             8..=10 => self.tod.write(r - 8, value, self.alarm()),
+            12 => self.sdr = value,
             13 => {
                 if value & 0x80 == 0 {
                     self.mask &= !value;
@@ -123,7 +160,13 @@ impl Cia {
                 }
                 self.resolve();
             }
-            14 => self.timers[0].configure(value & 0x7f),
+            14 => {
+                if (value & 0x40 != 0) != self.serial_output() {
+                    self.bits = 0;
+                    self.received = 0;
+                }
+                self.timers[0].configure(value & 0x7f);
+            }
             15 => self.timers[1].configure(value),
             _ => return false,
         }

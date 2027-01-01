@@ -16,23 +16,28 @@ pub(crate) fn dma(image: &[u8], collect: impl FnMut(&Trace, PinsView)) -> Vec<St
 pub(crate) fn run(
     c: &mut MachineController<'_>,
     image: &[u8],
-    stimulus: Option<(rumiga_core::Tick, rumiga_core::Input)>,
+    stimulus: impl IntoIterator<Item = (rumiga_core::Tick, rumiga_core::Input)>,
     mut collect: impl FnMut(&Trace, PinsView),
 ) -> Vec<String> {
     let mut trace = Trace::default();
     let mut at = c
         .connect(c.generation(), Probe::new(Model::M68000, 0), &mut trace)
         .unwrap();
-    if let Some((at, input)) = stimulus {
-        c.schedule(c.generation(), at, input).unwrap();
-    }
+    let mut stimulus = stimulus.into_iter().peekable();
     let r = trace.initial.unwrap();
     let inputs = c.pins().unwrap();
     let mut rows = vec![format!(
         "{} pc {:x} {:x} {:x} {:x} {:x} {:x} {:x}",
         at.0, r.pc, r.sr, inputs.intena, inputs.intreq, r.d0, r.d1, r.sp
     )];
+    let mut scheduled = None;
     for _ in 0..40000 {
+        if scheduled.is_none_or(|tick| tick <= at)
+            && let Some((edge, input)) = stimulus.next()
+        {
+            c.schedule(c.generation(), edge, input).unwrap();
+            scheduled = Some(edge);
+        }
         trace.clear();
         let before = c.pins().unwrap();
         let step = c.step_cpu(&mut trace).unwrap();
@@ -46,6 +51,7 @@ pub(crate) fn run(
         ));
         let offset = step.next_pc as usize & 0x3_ffff;
         if image[offset..offset + 2] == [0x60, 0xfe] {
+            assert!(stimulus.peek().is_none() && scheduled.is_none_or(|tick| tick <= at));
             return rows;
         }
     }
@@ -75,4 +81,20 @@ pub fn expand(golden: &str) -> (Vec<String>, Vec<String>) {
         }
     }
     (cpu, bus)
+}
+
+/// Consume exactly one named window.
+/// # Panics
+/// The fixture must follow the program order and dispatch encoding.
+pub fn window(
+    windows: &mut std::iter::Peekable<std::str::Lines<'_>>,
+    name: &str,
+) -> (Vec<String>, Vec<String>) {
+    assert_eq!(windows.next(), Some(name));
+    let mut sample = String::new();
+    while windows.peek().is_some_and(|s| s.contains(' ')) {
+        sample.push_str(windows.next().unwrap());
+        sample.push('\n');
+    }
+    expand(&sample)
 }

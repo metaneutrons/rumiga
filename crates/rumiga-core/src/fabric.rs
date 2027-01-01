@@ -8,6 +8,9 @@ use rumiga_signals::E_PERIOD;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Input {
     Overlay(bool),
+    Port(crate::GamePort, crate::PortInput),
+    /// Raw Amiga make or break code (bit 7 is release), before wire encoding.
+    Key(u8),
     /// Rising edges on the active-low sync outputs, independently driven.
     VsyncEnd,
     HsyncEnd,
@@ -71,7 +74,7 @@ impl Fabric {
         if at.0 <= self.now.0 {
             return Err(Error::Late);
         }
-        if self.pending.is_some() {
+        if self.pending.is_some() || (matches!(input, Input::Key(_)) && self.io.keyboard.full()) {
             return Err(Error::Full);
         }
         self.pending = Some((at, input));
@@ -202,6 +205,14 @@ impl MachineState<'_> {
                 return Reply::Applied;
             }
             Input::DiskAccept => return self.fabric.io.take_word(),
+            Input::Port(port, event) => {
+                self.fabric.io.port_input(port, event);
+                return Reply::Applied;
+            }
+            Input::Key(code) => {
+                self.fabric.io.keyboard.enqueue(code);
+                return Reply::Applied;
+            }
             Input::Overlay(level) => {
                 self.fabric.overlay = level;
                 return Reply::Applied;

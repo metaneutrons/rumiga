@@ -2,6 +2,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 mod disk;
+mod pot;
 pub use disk::WritePulse;
 use rumiga_signals::{LineStrobe, TICKS_PER_CCK};
 
@@ -40,6 +41,7 @@ pub struct Paula {
     fifo: [u16; 3],
     used: u8,
     serial: disk::Serial,
+    pots: pot::Pots,
 }
 
 impl Paula {

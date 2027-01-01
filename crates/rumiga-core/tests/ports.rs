@@ -1,0 +1,196 @@
+// PAL OCS cold register program "joytest", WinUAE 877cde8b
+// inputdevice.cpp JOYTEST. CIA-B drive select and CIA-A fire share inputs.
+use rumiga_core::{
+    A500, Buttons, Error, GamePort, Input, KIB, Lanes, MachineController, PortInput, Prepared,
+    Reply, Tick,
+};
+
+fn drive(board: &mut MachineController<'_>, at: u64, input: Input) -> Reply {
+    let now = board.run_for(0).unwrap().end.0;
+    board.schedule(board.generation(), Tick(at), input).unwrap();
+    board.run_for(at - now).unwrap().observation.unwrap().1
+}
+
+#[test]
+fn joytest_writes_both_upper_fields_and_leaves_phase_bits() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut board = MachineController::default();
+    board
+        .start(Prepared::new(A500[0], &rom, &mut ram).unwrap())
+        .unwrap();
+    assert_eq!(
+        drive(&mut board, 1, Input::Write(0xdf_f036, Lanes::Both, 0xabcd)),
+        Reply::Applied
+    );
+    for reg in [0x00a, 0x00c] {
+        assert_eq!(
+            drive(
+                &mut board,
+                reg,
+                Input::Read(0xdf_f000 + u32::try_from(reg).unwrap())
+            ),
+            Reply::Data(0xa8cc)
+        );
+    }
+}
+
+#[test]
+fn pot_output_and_sdr_readback() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut board = MachineController::default();
+    board
+        .start(Prepared::new(A500[0], &rom, &mut ram).unwrap())
+        .unwrap();
+    assert_eq!(
+        drive(&mut board, 1, Input::Write(0xdf_f034, Lanes::Both, 0xff00)),
+        Reply::Applied
+    );
+    assert_eq!(
+        drive(&mut board, 2, Input::Read(0xdf_f016)),
+        Reply::Data(0x5500)
+    );
+    assert_eq!(drive(&mut board, 3, Input::Read(0xbf_ec00)), Reply::Data(0));
+}
+
+#[test]
+fn both_fire_lines_share_pra_with_df0() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut c = MachineController::default();
+    c.start(Prepared::new(A500[0], &rom, &mut ram).unwrap())
+        .unwrap();
+    let press = PortInput::Buttons(Buttons {
+        fire: true,
+        ..Buttons::default()
+    });
+    for (tick, event) in [
+        (1, Input::Write(0xbf_d100, Lanes::Upper, 0x7f00)),
+        (2, Input::Write(0xbf_d300, Lanes::Upper, 0xff00)),
+        (3, Input::Write(0xbf_d100, Lanes::Upper, 0x7700)),
+        (4, Input::Port(GamePort::Zero, press)),
+        (5, Input::Port(GamePort::One, press)),
+    ] {
+        assert_eq!(drive(&mut c, tick, event), Reply::Applied);
+    }
+    assert_eq!(drive(&mut c, 6, Input::Read(0xbf_e000)), Reply::Data(0x23));
+    drive(
+        &mut c,
+        7,
+        Input::Port(GamePort::Zero, PortInput::Buttons(Buttons::default())),
+    );
+    assert_eq!(drive(&mut c, 8, Input::Read(0xbf_e000)), Reply::Data(0x63));
+}
+
+#[test]
+fn secondary_buttons_ground_p9_and_p5_on_separate_sockets() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut c = MachineController::default();
+    c.start(Prepared::new(A500[0], &rom, &mut ram).unwrap())
+        .unwrap();
+    drive(&mut c, 1, Input::Write(0xdf_f034, Lanes::Both, 0xff00));
+    for (tick, port, second) in [(2, GamePort::Zero, true), (3, GamePort::One, false)] {
+        let buttons = Buttons {
+            fire: false,
+            second,
+            third: !second,
+        };
+        assert_eq!(
+            drive(&mut c, tick, Input::Port(port, PortInput::Buttons(buttons))),
+            Reply::Applied
+        );
+    }
+    assert_eq!(
+        drive(&mut c, 4, Input::Read(0xdf_f016)),
+        Reply::Data(0x4100)
+    );
+    for (tick, port) in [(5, GamePort::Zero), (6, GamePort::One)] {
+        drive(
+            &mut c,
+            tick,
+            Input::Port(port, PortInput::Buttons(Buttons::default())),
+        );
+    }
+    assert_eq!(
+        drive(&mut c, 7, Input::Read(0xdf_f016)),
+        Reply::Data(0x5500)
+    );
+}
+
+#[test]
+fn restore_mid_byte_with_a_pending_port_change() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut spare = ram.clone();
+    let mut c = MachineController::default();
+    let id = c
+        .start(Prepared::new(A500[0], &rom, &mut ram).unwrap())
+        .unwrap();
+    for (tick, reg, value) in [
+        (1, 0xbf_ed00, 0x88),
+        (2000, 0xbf_ee00, 0x40),
+        (4600, 0xbf_ee00, 0),
+    ] {
+        assert_eq!(
+            drive(&mut c, tick, Input::Write(reg, Lanes::Lower, value)),
+            Reply::Applied
+        );
+    }
+    c.run_for(5400).unwrap();
+    c.schedule(
+        id,
+        Tick(11000),
+        Input::Port(GamePort::One, PortInput::Motion { dx: -1, dy: 2 }),
+    )
+    .unwrap();
+    assert_eq!(c.suspend().unwrap(), Tick(10000));
+    let state = c.capture().unwrap().copy_into(&rom, &mut spare).unwrap();
+    for restore in [None, Some(state)] {
+        if let Some(snapshot) = restore {
+            let _retired = c.change(id).unwrap().restore(snapshot);
+        }
+        c.resume().unwrap();
+        assert_eq!(
+            c.run_for(8500).unwrap().observation,
+            Some((Tick(11000), Reply::Applied))
+        );
+        assert_eq!(c.pins().unwrap().intreq & 8, 8);
+        for (tick, reg, val) in [
+            (18501, 0xbf_ec00, 4),
+            (18502, 0xbf_ed00, 0x88),
+            (18503, 0xbf_ed00, 0),
+            (18504, 0xdf_f00c, 0x2ff),
+        ] {
+            assert_eq!(drive(&mut c, tick, Input::Read(reg)), Reply::Data(val));
+        }
+        c.suspend().unwrap();
+    }
+}
+
+#[test]
+fn a_full_keyboard_does_not_block_port_input() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut c = MachineController::default();
+    let id = c
+        .start(Prepared::new(A500[0], &rom, &mut ram).unwrap())
+        .unwrap();
+    for i in 1..=16 {
+        assert_eq!(drive(&mut c, i, Input::Key(0x40)), Reply::Applied);
+    }
+    assert_eq!(c.schedule(id, Tick(17), Input::Key(0xc0)), Err(Error::Full));
+    assert_eq!(
+        drive(
+            &mut c,
+            17,
+            Input::Port(GamePort::Zero, PortInput::Pullups(false))
+        ),
+        Reply::Applied
+    );
+    assert_eq!(
+        drive(&mut c, 200_000, Input::Read(0xdf_f016)),
+        Reply::Data(0)
+    );
+}
