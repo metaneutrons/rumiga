@@ -2,7 +2,8 @@
 
 Read the [constitution](.specify/memory/constitution.md) and the relevant
 [design](specs/001-machine/plan.md) before editing. The product is **Rumiga**.
-The first release target is 1.0.0. The first executable scope is the scripted board bench.
+The first release target is 1.0.0. Use the scripted board and controlled
+interpreter probes for early timing work.
 
 ## Implementation rules
 
@@ -62,10 +63,11 @@ The first release target is 1.0.0. The first executable scope is the scripted bo
   commits on topic branches without AI trailers. Disclose sources and assistance
   in PRs. Audit every issue and PR from the receiving maintainer's perspective.
   Keep unrelated changes separate. Review local Codacy findings before a push.
-- Check the current base and worktree first. Never push, open an external issue
-  or PR, change forge settings or merge without specific
-  approval. Each upstream PR requires explicit approval for that PR. No red
-  check bypass. Preserve authorship and third-party notices. Owner `metaneutrons`
+- Check the current base and worktree first. The owner authorizes pushes,
+  dependency pins and PR merges on their own repositories and forks within
+  the requested scope. Require green checks. Obtain separate approval for
+  external issues, each upstream PR, forge settings.
+  Preserve authorship and third-party notices. Owner `metaneutrons`
   needs no CLA comment or sign-off for their own work, including forks.
   Follow the [contribution licence](CONTRIBUTING.md#contribution-licence) for
   every external participant. Never sign for someone else.
