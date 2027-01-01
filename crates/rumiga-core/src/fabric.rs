@@ -42,13 +42,19 @@ pub struct Interval {
     pub observation: Option<(Tick, Reply)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    At(Tick),
+    Wrap,
+}
+
 #[derive(Clone, Copy)]
 pub struct Fabric {
     pub now: Tick,
     pub(crate) io: Io,
     pub overlay: bool,
     pub(crate) removed: bool,
-    pending: Option<(Tick, Input)>,
+    pending: Option<(Trigger, Input)>,
 }
 
 impl Default for Fabric {
@@ -70,8 +76,8 @@ impl Fabric {
     pub const fn busy(&self) -> bool {
         self.pending.is_some()
     }
-    pub const fn schedule(&mut self, at: Tick, input: Input) -> Result<(), Error> {
-        if at.0 <= self.now.0 {
+    pub const fn schedule(&mut self, at: Trigger, input: Input) -> Result<(), Error> {
+        if matches!(at, Trigger::At(t) if t.0<=self.now.0) {
             return Err(Error::Late);
         }
         if self.pending.is_some() || (matches!(input, Input::Key(_)) && self.io.keyboard.full()) {
@@ -108,7 +114,7 @@ impl MachineState<'_> {
             }
             self.fabric.io.tick(now);
             // The drive disconnects before the next possible cell sample.
-            if self.fabric.pending == Some((now, Input::Eject)) {
+            if self.fabric.pending == Some((Trigger::At(now), Input::Eject)) {
                 self.fabric.pending = None;
                 result.observation = Some((now, self.apply(Input::Eject)));
             }
@@ -120,11 +126,17 @@ impl MachineState<'_> {
             if now.0.is_multiple_of(rumiga_signals::CCK) && !self.fabric.io.raster.held() {
                 self.chip_tick(now);
             }
-            if let Some((at, input)) = self.fabric.pending
-                && at == self.fabric.now
+            if let Some((trigger, input)) = self.fabric.pending
+                && match trigger {
+                    Trigger::At(t) => t == now,
+                    Trigger::Wrap => {
+                        let raster = &self.fabric.io.raster;
+                        raster.field_start(raster.phase(now))
+                    }
+                }
             {
                 self.fabric.pending = None;
-                result.observation = Some((at, self.apply(input)));
+                result.observation = Some((now, self.apply(input)));
             }
             observe(now, &self.fabric.io, interrupts);
         }
@@ -283,7 +295,7 @@ impl MachineState<'_> {
                 };
                 return self.fabric.io.custom(reg, lanes, data, medium);
             }
-            Select::EmptyExtension => return Reply::NoSelect,
+            Select::VacantChipBus | Select::EmptyExtension => return Reply::NoSelect,
             Select::Chip(i) => (chip, i),
             Select::Slow(i) => (slow, i),
             Select::Rom(i) => {

@@ -240,7 +240,28 @@ impl<'a> MachineController<'a> {
         } else if machine.engine.is_some() && !matches!(input, Input::Port(..) | Input::Key(_)) {
             return Err(Error::InvalidTransition);
         }
-        machine.fabric.schedule(at, input)
+        machine
+            .fabric
+            .schedule(crate::fabric::Trigger::At(at), input)
+    }
+
+    /// Drive a connector at the next actual Agnus wrap, including mid-instruction.
+    /// The host owns the recording and field count.
+    /// # Errors
+    /// Rejects stale generations, stopped boards and a full stimulus slot.
+    pub fn schedule_port_at_wrap(
+        &mut self,
+        id: Generation,
+        port: crate::GamePort,
+        event: crate::PortInput,
+    ) -> Result<(), Error> {
+        self.check(id)?;
+        self.session
+            .as_mut()
+            .ok_or(Error::InvalidTransition)?
+            .machine
+            .fabric
+            .schedule(crate::fabric::Trigger::Wrap, Input::Port(port, event))
     }
 
     /// # Errors

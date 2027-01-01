@@ -35,6 +35,14 @@ The [cold interrupt probes](../../../tools/conformance/cases/interrupts/README.m
 exercise the following initial model. The scripted port drives an explicit
 strobe. The 68000 port instead submits a request and waits for the hardware.
 
+- On the stock 68000, Gary terminates writes to Kickstart ROM without
+  changing its contents. An unpopulated $D80000–$DDFFFF data port
+  still needs a chip bus grant. Empty extension reads at $E80000–$F7FFFF
+  occupy the local bus. Preserve the most recent instruction prefetch
+  word in the CPU adapter for undriven data reads, or zero for a ROM
+  fetch. The [board probes](../../../tools/conformance/cases/sync/README.md)
+  qualify specific byte and word reads. A scripted strobe still reports
+  an absent device or read-only memory to its caller.
 - A CIA request qualifies at the first tick with residue 8 modulo 40,
   including the current tick. Strobe 16 ticks later and release after another
   24 ticks. At residue 24, advance the CIA timer pipeline before the strobe.
@@ -60,8 +68,11 @@ strobe. The 68000 port instead submits a request and waits for the hardware.
 
 A scheduled input changes connector state at its tick after the regular
 device edges. The next bus read samples the resolved pins. The controller
-accepts one pending event, including while the 68000 is connected. A key
-also reserves capacity in a sixteen-code queue. Reject overflow before
+accepts one pending event, including while the 68000 is connected.
+A host can reserve that same slot for a connector change on the next
+actual Agnus field wrap. Resolve it inside the bus interval even when
+the CPU is mid-instruction. A change to field length changes the event
+time. The host owns the recording and field index. A key also reserves capacity in a sixteen-code queue. Reject overflow before
 changing state. Capture queue order, line phases, pending input, serial
 shift progress, interrupt delay and partial capacitor charge at the fence.
 

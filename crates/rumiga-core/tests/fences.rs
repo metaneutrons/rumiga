@@ -346,3 +346,66 @@ fn single_movem_fits_the_trace_sink() {
         32
     );
 }
+
+// WinUAE 877cde8b, memory.cpp kickmem_wput. A write to the A500
+// ROM completes on the bus. The same word remains at either alias.
+#[test]
+fn rom_write_completes_without_modifying_either_alias() {
+    let image = rom(
+        0xfc_0008,
+        "7000 33c0 00f8 0004 3039 00fc 0004 3239 00f8 0004 4e71 4e71",
+    );
+    let mut ram = vec![0; 512 * KIB];
+    let mut c = MachineController::default();
+    let id = c
+        .start(Prepared::new(A500[0], &image, &mut ram).unwrap())
+        .unwrap();
+    let mut trace = Trace::default();
+    c.connect(id, Probe::new(Model::M68000, 0), &mut trace)
+        .unwrap();
+    c.step_cpu(&mut trace).unwrap();
+    let write = c.step_cpu(&mut trace).unwrap();
+    assert_eq!(write.end, Tick(112));
+    assert!(
+        trace
+            .events()
+            .iter()
+            .any(|(_, e)| matches!(e, Edge::Strobe(0xf8_0004, 0)))
+    );
+    assert_eq!(c.step_cpu(&mut trace).unwrap().d0, 0xfc);
+    assert_eq!(c.step_cpu(&mut trace).unwrap().d1, 0xfc);
+}
+
+// WinUAE 877cde8b and FS-UAE 3.2.35, PAL A500 without RTC.
+// Copy a program into Chip RAM and observe the prefetched instruction
+// on a word read and an odd byte read of the unpopulated clock socket.
+#[test]
+fn empty_clock_reads_the_prefetched_word_from_chip_execution() {
+    for bank in ["00d8", "00db", "00dc", "00dd"] {
+        let code = concat!(
+            "13fc 0003 00bf e201 13fc 0002 00bf e001 ",
+            "23fc 3039 00dc 0000 0400 23fc 0000 72aa 0000 0404 ",
+            "23fc 1039 00dc 0000 0408 23fc 0001 72bb 0000 040c ",
+            "23fc 60fe 4e71 0000 0410 4ef9 0000 0400",
+        )
+        .replace("00dc", bank);
+        let image = rom(0xfc_0008, &code);
+        let mut ram = vec![0; 512 * KIB];
+        let mut c = MachineController::default();
+        let id = c
+            .start(Prepared::new(A500[0], &image, &mut ram).unwrap())
+            .unwrap();
+        let mut trace = Trace::default();
+        c.connect(id, Probe::new(Model::M68000, 0), &mut trace)
+            .unwrap();
+        for _ in 0..8 {
+            trace.clear();
+            c.step_cpu(&mut trace).unwrap();
+        }
+        let word = c.step_cpu(&mut trace).unwrap();
+        assert_eq!((word.end, word.d0), (Tick(936), 0x72aa));
+        c.step_cpu(&mut trace).unwrap();
+        let byte = c.step_cpu(&mut trace).unwrap();
+        assert_eq!((byte.end, byte.d0), (Tick(1016), 0x72bb));
+    }
+}

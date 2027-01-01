@@ -100,7 +100,7 @@ pub(crate) struct Engine {
     cpu: Cpu,
     config: Probe,
     failed: bool,
-    rom_fetch: bool,
+    undriven: u16,
 }
 
 struct Port<'s, 'a, V> {
@@ -109,7 +109,7 @@ struct Port<'s, 'a, V> {
     config: Probe,
     trace: &'s mut Trace,
     fault: Option<Error>,
-    rom_fetch: bool,
+    undriven: u16,
 }
 
 impl MachineState<'_> {
@@ -128,7 +128,7 @@ impl MachineState<'_> {
             config,
             trace,
             fault: None,
-            rom_fetch: false,
+            undriven: 0,
         };
         let cpu = Cpu::reset(&mut port, config.model, config.operand);
         let fault = port.fault;
@@ -137,7 +137,7 @@ impl MachineState<'_> {
             cpu,
             config,
             failed: fault.is_some(),
-            rom_fetch: port.rom_fetch,
+            undriven: port.undriven,
         });
         if let Some(error) = fault {
             return Err(error);
@@ -159,10 +159,10 @@ impl MachineState<'_> {
                 config: engine.config,
                 trace,
                 fault: None,
-                rom_fetch: engine.rom_fetch,
+                undriven: engine.undriven,
             };
             let step = engine.cpu.step(&mut port);
-            engine.rom_fetch = port.rom_fetch;
+            engine.undriven = port.undriven;
             port.fault
                 .map_or_else(|| step.map_err(Error::MissingEdge), Err)
         };
@@ -176,7 +176,12 @@ impl<V: FnMut(Tick, u16)> Port<'_, '_, V> {
     fn drive_word(&mut self, select: Select, lanes: Lanes, write: Option<u16>) -> u16 {
         match self.machine.strobe_word(select, lanes, write) {
             Reply::Data(value) => value,
-            Reply::Applied => 0,
+            Reply::NoSelect if matches!(select, Select::EmptyExtension | Select::VacantChipBus) => {
+                self.undriven
+            }
+            // The ROM has no write enable, but Gary still terminates
+            // this cycle. Retain ReadOnly for the scripted observer.
+            Reply::Applied | Reply::ReadOnly => 0,
             _ => {
                 self.fault = Some(Error::UnsupportedPort);
                 0
@@ -310,9 +315,6 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
         if a.kind == Kind::Vector {
             return self.transfer(Access { addr: address, ..a }, select);
         }
-        if a.kind == Kind::Fetch {
-            self.rom_fetch = matches!(select, Select::Rom(_));
-        }
         let release = match select {
             Select::CiaA(_) | Select::CiaB(_)
                 if self.config.model == Model::M68000 && a.width != Width::Long =>
@@ -332,15 +334,20 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
                 self.chip_address(a.addr);
                 CCK
             }
-            // WinUAE 877cde8b memory.cpp dummy_get_safe, 68000 ROM
-            // execution. The absent expansion completes on the local bus.
+            // Unpopulated I/O including the clock still consumes a chip cycle.
+            // Expansion space is on the local bus. WinUAE 877cde8b,
+            // memory.cpp fill_ce_banks and cia.cpp clock_wget.
+            Select::VacantChipBus
+                if self.config.model == Model::M68000 && a.kind != Kind::Fetch =>
+            {
+                self.chip_address(a.addr);
+                CCK
+            }
             Select::EmptyExtension
-                if self.config.model == Model::M68000 && self.rom_fetch && a.kind == Kind::Read =>
+                if self.config.model == Model::M68000 && a.kind == Kind::Read =>
             {
                 self.idle(CCK);
-                self.observe(Edge::Strobe(a.addr, 0));
-                self.idle(CCK);
-                return 0;
+                CCK
             }
             Select::LocalCustom(_) | Select::Rom(_) if self.config.model == Model::M68000 => {
                 self.idle(CCK);
@@ -357,6 +364,16 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
         }
         let before = self.machine.fabric.io.pins();
         let data = self.transfer(a, select);
+        // WinUAE 877cde8b memory.cpp dummy_get_safe. No ROM data is
+        // driven onto the open bus. Otherwise retain the prefetch word.
+        if a.kind == Kind::Fetch && self.config.model == Model::M68000 {
+            let [lo, hi, ..] = data.to_le_bytes();
+            self.undriven = if matches!(select, Select::Rom(_)) {
+                0
+            } else {
+                u16::from_le_bytes([lo, hi])
+            };
+        }
         self.trace
             .change(self.now(), before, self.machine.fabric.io.pins());
         self.observe(Edge::Strobe(

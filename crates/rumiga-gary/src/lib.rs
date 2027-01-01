@@ -15,6 +15,7 @@ pub enum Select {
     Slow(usize),
     Rom(usize),
     EmptyExtension,
+    VacantChipBus,
     CiaA(u8),
     CiaB(u8),
     Custom(u16),
@@ -40,6 +41,7 @@ pub const fn decode(address: u32, overlay: bool, expanded: bool) -> Option<Selec
         }
         0..=0x1f_ffff if overlay => Some(rom),
         0..=0x1f_ffff => Some(Select::Chip(pins % BANK_BYTES)),
+        0xd8_0000..=0xdd_ffff => Some(Select::VacantChipBus),
         0xe8_0000..=0xf7_ffff => Some(Select::EmptyExtension),
         0xf8_0000..=0xff_ffff => Some(rom),
         _ => None,

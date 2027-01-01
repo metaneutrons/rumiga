@@ -194,3 +194,44 @@ fn a_full_keyboard_does_not_block_port_input() {
         Reply::Data(0)
     );
 }
+
+// WinUAE 877cde8b, rumiga_boundary. An input targets the actual
+// vertical wrap, even when LOF extends the current field.
+#[test]
+fn port_replay_uses_the_next_actual_wrap() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut board = MachineController::default();
+    let id = board
+        .start(Prepared::new(A500[0], &rom, &mut ram).unwrap())
+        .unwrap();
+    assert_eq!(
+        drive(&mut board, 8, Input::Write(0xdf_f02a, Lanes::Both, 0x8000)),
+        Reply::Applied
+    );
+    board
+        .schedule_port_at_wrap(id, GamePort::Zero, PortInput::Motion { dx: 8, dy: 4 })
+        .unwrap();
+    assert_eq!(
+        board.schedule(id, Tick(9), Input::Read(0xdf_f00a)),
+        Err(Error::Full)
+    );
+    assert_eq!(board.run_for(566_599 - 8).unwrap().observation, None);
+    let mut spare = vec![0; 512 * KIB];
+    board.suspend().unwrap();
+    let state = board
+        .capture()
+        .unwrap()
+        .copy_into(&rom, &mut spare)
+        .unwrap();
+    let _retired = board.change(id).unwrap().restore(state);
+    board.resume().unwrap();
+    assert_eq!(
+        board.run_for(1).unwrap().observation,
+        Some((Tick(566_600), Reply::Applied))
+    );
+    assert_eq!(
+        drive(&mut board, 566_601, Input::Read(0xdf_f00a)),
+        Reply::Data(0x0408)
+    );
+}
