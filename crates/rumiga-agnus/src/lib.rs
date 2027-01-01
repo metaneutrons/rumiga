@@ -5,6 +5,16 @@ pub use rumiga_signals::CCK;
 use rumiga_signals::{LineStrobe, Tick};
 const SLOTS: u64 = 227;
 const STROBE: u64 = SLOTS - 1;
+const FIELD_LINES: u16 = 312;
+
+/// An OCS Chip RAM pointer consists of three high bits and an even low word.
+const fn write_pointer(pointer: &mut u32, high: bool, value: u16) {
+    *pointer = if high {
+        (*pointer & 0xffff) | (((value & 7) as u32) << 16)
+    } else {
+        (*pointer & 0x70000) | ((value & 0xfffe) as u32)
+    };
+}
 
 /// Fixed short PAL fields. The reset clears VB and VE. The end comparator
 /// still emits STRVBL on line 25, even before the first vertical wrap.
@@ -24,7 +34,7 @@ impl Raster {
         self.comparator_line = self.line;
         if Self::line_start(at) {
             self.line += 1;
-            if self.line == 312 {
+            if self.line == FIELD_LINES {
                 self.line = 0;
                 self.blank = true;
             }
@@ -41,6 +51,11 @@ impl Raster {
             _ if self.blank => LineStrobe::VerticalBlank,
             _ => LineStrobe::Horizontal,
         })
+    }
+
+    #[must_use]
+    const fn horizontal(at: Tick) -> u16 {
+        ((at.0 / CCK) % SLOTS).to_le_bytes()[0] as u16
     }
 
     #[must_use]
@@ -91,8 +106,8 @@ impl Pal {
 
     /// Fixed DMA and Copper take precedence over both Blitter and CPU.
     #[must_use]
-    pub const fn available(phase: Tick, copper: bool, disk: bool) -> bool {
-        !disk && matches!(Self::owner(phase, copper), Owner::Cpu)
+    pub const fn available(phase: Tick, copper: bool, reserved: bool) -> bool {
+        !reserved && matches!(Self::owner(phase, copper), Owner::Cpu)
     }
 
     /// Drive one address phase. The preceding data phase is independent.
@@ -126,6 +141,9 @@ impl Pal {
     }
 }
 
+mod bitplanes;
+pub use bitplanes::{BitplaneBus, Bitplanes, Fetch, Grant, Selection};
+
 mod disk;
 pub use disk::{Beat, Command, DiskDma};
 
@@ -143,6 +161,10 @@ impl DmaControl {
     #[must_use]
     pub const fn value(self) -> u16 {
         self.0
+    }
+    #[must_use]
+    pub const fn bitplanes(self) -> bool {
+        self.0 & 0x300 == 0x300
     }
     #[must_use]
     pub const fn disk(self) -> bool {

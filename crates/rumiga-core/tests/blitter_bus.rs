@@ -79,6 +79,15 @@ fn final_word_and_interrupt_survive_a_suspended_transfer() {
 // Disk slots retain priority over the blitter even with BLTPRI set.
 #[test]
 fn disk_slots_preempt_priority_blits() {
+    disk_and_blitter(false);
+}
+
+#[test]
+fn hires_reads_the_disk_words_while_the_priority_blit_waits() {
+    disk_and_blitter(true);
+}
+
+fn disk_and_blitter(display: bool) {
     use rumiga_core::{DISK_WORDS, Medium};
     let rom = vec![0; 256 * KIB];
     let mut ram = vec![0; 512 * KIB];
@@ -111,21 +120,48 @@ fn disk_slots_preempt_priority_blits() {
     ]) {
         write(&mut c, at, reg, data);
     }
+    if display {
+        for (at, (reg, data)) in (10..).zip([
+            (0x08e, 0x0281),
+            (0x090, 0x90c1),
+            (0x092, 0x18),
+            (0x094, 0x28),
+            (0x100, 0xc200),
+            (0x096, 0x8100),
+        ]) {
+            write(&mut c, at, reg, data);
+        }
+    }
     write(&mut c, 1712, 0x058, 0x60);
     let mut writes = 0;
-    for t in (1720..=2400).step_by(8) {
+    let mut reads = 0;
+    for t in (1720..=2656).step_by(8) {
         c.run_for(8).unwrap();
         let pins = c.pins().unwrap();
+        if t == 2400 && !display {
+            assert_eq!(pins.intreq, 0x42);
+            assert_eq!(writes, 32);
+        }
         if t == 1920 || t == 1936 {
             assert!(pins.blitter.is_none());
+        }
+        if let Some(fetch) = pins.bitplanes.fetch {
+            assert!(pins.blitter.is_none());
+            assert_eq!(t, 2040 + reads * 8);
+            let address = (reads / 4) * 2;
+            assert_eq!(u64::from(fetch.address), address);
+            assert_eq!(fetch.data, image[usize::try_from(address / 2).unwrap()]);
+            reads += 1;
         }
         if let Some(beat) = pins.blitter {
             assert_eq!((beat.address, beat.data), (0x4000 + 2 * writes, 0xffff));
             writes += 1;
         }
     }
+    assert_eq!(reads, if display { 24 } else { 0 });
     assert_eq!(writes, 32);
-    assert_eq!(c.pins().unwrap().intreq, 0x42);
+    // The following zero bits also match the reset DSKSYNC word in both runs.
+    assert_eq!(c.pins().unwrap().intreq, 0x1042);
     c.suspend().unwrap();
     let state = c.capture().unwrap();
     assert_eq!(state.chip_word(0), Some(0x1234));

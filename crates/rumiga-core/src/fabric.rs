@@ -138,18 +138,28 @@ impl MachineState<'_> {
         io.blitter.retire(word);
         if let Some(beat) = io.blitter.bus() {
             io.chip_latch = beat.data;
-            if beat.channel == rumiga_agnus::BlitChannel::D {
+            if beat.is_write() {
                 assert!(strobe(chip, beat.address as usize, Lanes::Both, beat.data));
             }
         }
-        io.copper
-            .clock(now, &io.raster, io.control, io.blitter.copper_busy());
-        let next = Tick(Pal::from_reset(now).0 + CCK);
-        let free = Pal::available(
-            next,
-            io.copper.address().is_some(),
-            io.dma.pending().is_some(),
+        let word = io.bitplanes.view().grant.map_or(0, |grant| {
+            sample(chip, grant.address as usize).expect("OCS Chip RAM")
+        });
+        io.bitplanes.clock(now, &io.raster, io.control, word);
+        let planes = io.bitplanes.view();
+        if let Some(fetch) = planes.fetch {
+            io.chip_latch = fetch.data;
+        }
+        let reserved = planes.grant.is_some() || io.dma.pending().is_some();
+        io.copper.clock(
+            now,
+            &io.raster,
+            io.control,
+            io.blitter.copper_busy(),
+            reserved,
         );
+        let next = Tick(Pal::from_reset(now).0 + CCK);
+        let free = Pal::available(next, io.copper.address().is_some(), reserved);
         // The current CPU request can only lose another slot if this
         // data phase is occupied. A successful grant ends the streak.
         let wait = if io.cpu_slot(now) {

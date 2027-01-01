@@ -1,6 +1,6 @@
 //! OCS Copper on the short PAL raster. See `WinUAE` 877cde8b custom.cpp
 //! `generate_copper`, `process_copper`, `coppercomp` and `COPJMP`.
-use super::{CCK, DmaControl, Owner, Pal, Raster, SLOTS};
+use super::{CCK, DmaControl, Owner, Pal, Raster};
 use rumiga_signals::Tick;
 
 #[derive(Clone, Copy, Default)]
@@ -54,11 +54,7 @@ impl Copper {
             0x02e => self.danger = value & 2 != 0,
             0x080 | 0x082 | 0x084 | 0x086 => {
                 let ptr = &mut self.lists[((reg >> 2) & 1) as usize];
-                *ptr = if reg & 2 == 0 {
-                    (*ptr & 0xffff) | (((value & 7) as u32) << 16)
-                } else {
-                    (*ptr & 0x70000) | ((value & 0xfffe) as u32)
-                };
+                super::write_pointer(ptr, reg & 2 == 0, value);
             }
             0x088 | 0x08a => self.restart = Some((((reg >> 1) & 1) as usize, 2)),
             _ => {}
@@ -154,7 +150,14 @@ impl Copper {
 
     /// Once per CCK after retirement. DMACON feeds the following CCK.
     /// The caller supplies the same raster that generates the refresh strobes.
-    pub fn clock(&mut self, at: Tick, raster: &Raster, control: DmaControl, busy: bool) {
+    pub const fn clock(
+        &mut self,
+        at: Tick,
+        raster: &Raster,
+        control: DmaControl,
+        busy: bool,
+        reserved: bool,
+    ) {
         let active = self.enabled;
         self.enabled = control.copper();
         if let Some((list, delay)) = self.restart {
@@ -169,13 +172,12 @@ impl Copper {
         if Raster::line_start(at) && raster.line == 0 {
             self.restart = Some((0, 2));
         }
-        if !active {
+        if !active || reserved {
             return;
         }
         let phase = Pal::from_reset(at);
         let slot = Pal::owner(Tick(phase.0 + CCK), true);
-        let h = (at.0 / CCK) % SLOTS;
-        let beam = (raster.comparator_line << 8) | u16::from(h.to_le_bytes()[0]);
+        let beam = (raster.comparator_line << 8) | Raster::horizontal(at);
         match slot {
             Owner::Copper => {
                 if let Some(fetch) = self.request(beam, busy) {

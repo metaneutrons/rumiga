@@ -18,7 +18,7 @@ fn first_move(second: u16, busy_until: u64) -> Option<u64> {
             assert_eq!(write, (0x009c, 0x8010));
             return Some(tick);
         }
-        copper.clock(at, &raster, control, tick < busy_until);
+        copper.clock(at, &raster, control, tick < busy_until, false);
     }
     None
 }
@@ -57,7 +57,7 @@ fn queued_reload_waits_for_master_and_wraps_at_the_chip_boundary() {
         } else {
             0xffff
         });
-        copper.clock(at, &raster, control, false);
+        copper.clock(at, &raster, control, false, false);
         if let Some(address) = copper.address() {
             assert!(tick > 128);
             reads.push(address);

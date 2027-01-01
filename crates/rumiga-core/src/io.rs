@@ -15,6 +15,7 @@ pub struct PinsView {
     pub copper_address: Option<u32>,
     pub copper: Option<rumiga_agnus::CopperBeat>,
     pub blitter: Option<rumiga_agnus::BlitBeat>,
+    pub bitplanes: rumiga_agnus::BitplaneBus,
     pub blit_status: u16,
     pub disk_word: Option<u16>,
 }
@@ -27,6 +28,7 @@ const STOP: usize = 2 * SETUP;
 pub struct Io {
     cia: [Cia; 2],
     pub(crate) raster: rumiga_agnus::Raster,
+    pub(crate) bitplanes: rumiga_agnus::Bitplanes,
     pub(crate) blitter: rumiga_agnus::Blitter,
     pub(crate) cpu_wait: u8,
     pub(crate) copper: rumiga_agnus::Copper,
@@ -35,7 +37,7 @@ pub struct Io {
     pub(crate) drive: crate::Drive,
     pub(crate) buffered: Option<crate::buffered::Clock>,
     pub(crate) dma: rumiga_agnus::DiskDma,
-    // Last CPU transfer on the shared 16-bit bus. ROM prefetches are local.
+    // Last transfer on the shared 16-bit bus. ROM prefetches are local.
     pub(crate) chip_latch: u16,
     history: [u8; STOP],
     next: usize,
@@ -47,7 +49,7 @@ impl Io {
         Pal::available(
             Pal::from_reset(now),
             self.copper.bus().is_some(),
-            self.dma.occupied(),
+            self.dma.occupied() || self.bitplanes.view().fetch.is_some(),
         ) && self.blitter.bus().is_none()
     }
 
@@ -61,6 +63,7 @@ impl Io {
             disk: self.disk_view(),
             copper_address: self.copper.address(),
             copper: self.copper.bus(),
+            bitplanes: self.bitplanes.view(),
             blitter: self.blitter.bus(),
             blit_status: self.blitter.status(),
             disk_word: self.paula.front(),
@@ -163,7 +166,11 @@ impl Io {
     ) -> Reply {
         match (reg, lanes, write) {
             (0x002, Lanes::Both, None) => Reply::Data(self.control.value() | self.blitter.status()),
-            (_, Lanes::Both, Some(value)) if self.blitter.write(reg, value) => Reply::Applied,
+            (_, Lanes::Both, Some(value))
+                if self.blitter.write(reg, value) || self.bitplanes.write(reg, value) =>
+            {
+                Reply::Applied
+            }
             (0x096, Lanes::Both, Some(command)) => {
                 self.control.write(command);
                 Reply::Applied

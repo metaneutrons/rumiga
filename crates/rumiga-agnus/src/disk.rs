@@ -47,11 +47,7 @@ impl DiskDma {
     }
 
     pub const fn pointer(&mut self, high: bool, v: u16) {
-        if high {
-            self.pointer = (self.pointer & 0xffff) | (((v & 7) as u32) << 16);
-        } else {
-            self.pointer = (self.pointer & 0x70000) | ((v & 0xfffe) as u32);
-        }
+        super::write_pointer(&mut self.pointer, high, v);
     }
     pub const fn stop(&mut self) {
         self.remaining = 0;

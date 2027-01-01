@@ -1,6 +1,8 @@
 //! Controlled CPU port for synthetic programs. This does not advertise an
 //! EC020 socket on an A500 or implement the rest of the A1200 motherboard.
+extern crate alloc;
 use crate::{Error, Lanes, MachineState, PinsView, Reply, Tick};
+use alloc::{boxed::Box, vec};
 use rumiga_agnus::CCK;
 pub use rumiga_cpu::{Access, Edge, Kind, Model, Registers, Step, Width};
 use rumiga_cpu::{Cpu, Pins};
@@ -23,11 +25,16 @@ impl Probe {
     }
 }
 
-/// A bounded diagnostic sink. Saturation is reported without stopping time.
+// A four-plane hires window can hold the CPU across 160 consecutive
+// transfers. Allow a full PAL line of slot changes plus edge transitions.
+const PIN_CHANGES: usize = 256;
+
+/// A bounded diagnostic sink. The pin buffer is allocated at construction
+/// or explicit clone. Saturation is reported without stopping time.
 #[derive(Clone)]
 pub struct Trace {
     records: [(Tick, Edge); 128],
-    changes: [(Tick, PinsView); 48],
+    changes: Box<[(Tick, PinsView)]>,
     changed: usize,
     used: usize,
     overflow: bool,
@@ -39,7 +46,7 @@ impl Default for Trace {
     fn default() -> Self {
         Self {
             records: [(Tick(0), Edge::Sample(0)); 128],
-            changes: [(Tick(0), PinsView::default()); 48],
+            changes: vec![(Tick(0), PinsView::default()); PIN_CHANGES].into_boxed_slice(),
             changed: 0,
             used: 0,
             overflow: false,

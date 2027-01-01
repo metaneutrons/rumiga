@@ -1,4 +1,4 @@
-"""Shared cold PAL DMA comparison for Copper and blitter fixtures."""
+"""Shared cold PAL DMA comparison for chip bus fixtures."""
 
 import argparse
 import os
@@ -101,10 +101,11 @@ def compare(run, tmp, probe, fs=None):
             if detail:
                 print(name, "FS-UAE detail", *detail, flush=True)
                 bus = [row for row in bus if row.split()[1] not in probe.FS_DETAIL]
-            events = [row for row in events if row.split()[1] == probe.WRITE]
+            events = [row for row in events if row.split()[1] == probe.FS_EVENT]
         different |= disk.verdict(name, ref + " CPU", rows, cpu)
+        label = "fetches" if probe.FS_EVENT == "fetch" else "writes"
         different |= disk.verdict(
-            name, ref + (" bus" if ref == "WinUAE" else " writes"), bus, events
+            name, ref + (" bus" if ref == "WinUAE" else f" {label}"), bus, events
         )
         if ref == "FS-UAE" and (events or bus):
             # Separate timing-only differences without relaxing the verdict.

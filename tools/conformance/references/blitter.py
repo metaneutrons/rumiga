@@ -9,7 +9,7 @@ import dma
 
 EXAMPLE = "blitter"
 UNITS = ("blitter", "custom")
-WRITE = "D"
+FS_EVENT = "D"
 FS_DETAIL = {"start", "init", "A"}
 
 

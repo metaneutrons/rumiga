@@ -9,7 +9,7 @@ import dma
 
 EXAMPLE = "copper"
 UNITS = ("custom",)
-WRITE = "move"
+FS_EVENT = "move"
 FS_DETAIL = frozenset()
 
 

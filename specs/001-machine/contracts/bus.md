@@ -77,7 +77,7 @@ second instruction word bypasses the blitter busy input. WAIT rechecks
 until satisfied. SKIP samples at the grant for the next instruction and
 can suppress its MOVE without suppressing the two reads.
 
-A single DMACON latch gates both Copper and disk requests. A Copper
+One DMACON latch gates disk, bitplane, Copper and Blitter requests. A Copper
 address grant reserves a read one CCK later. At the PAL rollover the
 extra read from address zero neither loads the instruction registers
 nor advances the list pointer. A reload reads the old pointer before
@@ -90,13 +90,30 @@ A MOVE presents its register strobe on the second data phase. The
 MOVE. The settled board view includes the new register value and Paula
 delivers the corresponding IPL change one CCK later.
 
+### PAL OCS bitplane DMA
+
+Use the [cold playfield probes](../../../tools/conformance/cases/bitplanes/README.md).
+The vertical DIW latch gates DDF start. Horizontal display clipping belongs
+to Denise. Agnus compares the masked DDF start on the odd CCK and steps
+through eight positions per fetch unit, including unused positions. The
+stop comparator finishes the unit in progress and requests one final unit.
+In high resolution that unit includes two groups of four positions.
+
+Keep selection, address grant and RAM data one CCK apart. Grant samples
+the physical pointer and, on the last word of the plane, its signed
+odd or even modulo. It reserves the following data slot ahead of Copper
+and Blitter. The RAM read updates the shared data latch, advances the
+pointer modulo 512 KiB and blocks the CPU in that slot. Disabling DMA
+leaves accepted transfers in flight. Preserve the staged register writes,
+window latches, fetch position, outstanding selection and grant on restore.
+
 ### PAL OCS Blitter
 
 Use the [cold Blitter probes](../../../tools/conformance/cases/blitter/README.md)
 for normal area operations and two-word line mode. BLTSIZE is strobed
 one CCK before startup. The first accepted startup slot sets BZERO.
-A disabled DMA channel can remain busy without progress. Disk, refresh
-and Copper reservations take precedence. The CPU may use internal
+A disabled DMA channel can remain busy without progress. Disk, refresh,
+bitplane and Copper reservations take precedence. The CPU may use internal
 Blitter cycles. After three lost slots, make the next otherwise free
 slot available to a waiting CPU unless BLTPRI is set.
 

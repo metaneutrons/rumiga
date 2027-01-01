@@ -25,6 +25,13 @@ pub struct BlitBeat {
     pub data: u16,
 }
 
+impl BlitBeat {
+    #[must_use]
+    pub const fn is_write(self) -> bool {
+        matches!(self.channel, BlitChannel::D)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 enum Stage {
     #[default]
@@ -95,11 +102,7 @@ impl Blitter {
             0x044 | 0x046 => self.masks[usize::from((reg >> 1) & 1)] = value,
             0x048..=0x056 => {
                 let ptr = &mut self.pointers[REGISTER_ORDER[usize::from((reg - 0x048) / 4)]];
-                if reg & 2 == 0 {
-                    *ptr = (*ptr & 0xffff) | (u32::from(value & 7) << 16);
-                } else {
-                    *ptr = (*ptr & 0x7_0000) | u32::from(value & 0xfffe);
-                }
+                super::write_pointer(ptr, reg & 2 == 0, value);
             }
             0x058 => self.size_strobe = Some(value),
             0x060..=0x066 => {
