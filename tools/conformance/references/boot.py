@@ -17,10 +17,13 @@ import cold
 import denise
 import fsuae
 import interrupts
+import stop
 import winuae
 
 
 def observe(name, source):
+    if name == "newcpu":
+        return stop.instrument(source)
     if name == "cia":
         # Observe both physical inputs and the reference keyboard shortcut.
         for anchor, kind, expr in [
@@ -64,6 +67,7 @@ def capture_win(run, root, machine, replay, video):
     options = run.Extra(settings=("floppy0=",), synchronous_denise=True)
     with patch.object(run, "BINARY", root / "winuae"):
         trace = run.capture(root, root, machine, blank, replay, False, options)
+    stop.save(root)
     seen = {}
     with (root / "winuae.log").open(errors="replace") as log:
         for line in log:
@@ -84,14 +88,24 @@ def end_tick(record, path, fields, label):
     with path.open("rb") as stream:
         stream.seek(-record.ROW.size, os.SEEK_END)
         row = record.ROW.unpack(stream.read())
-    print(label, "MEASURED", fields, "markers", row[1], "starts", cold.digest(path))
+    print(label, "MEASURED", fields, "markers", row[1], "records", cold.digest(path))
     return row[5] * 4
 
 
-def compare(rows, candidate, limit, label):
+def compare(rows, candidate, limit, label, edges=None):
     """Compare dispatches up to the reference's exclusive last marker."""
     previous = None
-    count = field = recorded = 0
+    count = field = recorded = polls = 0
+    bad_starts = bad_polls = 0
+    if label == "WinUAE" and edges is None:
+        raise ValueError("Missing WinUAE STOP observations")
+    candidate = stop.expand(candidate, include_polls=edges is not None)
+    changes = iter(edges or ())
+    if edges is not None and next(changes, None) != 0:
+        raise ValueError("Missing running state at reset")
+    change = next(changes, None)
+    stopped = False
+    last = None
     for row in rows:
         if row[0]:
             if row[0] != field + 1 or row[1] != recorded:
@@ -100,33 +114,86 @@ def compare(rows, candidate, limit, label):
             continue
         # WinUAE can emit a dispatch on the tick of the closing marker.
         # It counts towards that marker, outside the interval under test.
+        if change == recorded:
+            stopped = not stopped
+            change = next(changes, None)
         recorded += 1
         if row[5] * 4 >= limit:
             continue
         expected = interrupts.dispatch(row)
-        actual = next(candidate, "").strip()
+        if stopped:
+            if (
+                last is None
+                or row[3] != 0x4E72
+                or last[2:4] != row[2:4]
+                or row[5] - last[5] != 4
+            ):
+                raise ValueError(f"{label} invalid STOP poll at row {recorded - 1}")
+            expected = expected.replace(" pc ", " poll ", 1)
+        last = row
+        actual = next(candidate, "")
         if expected != actual:
-            print(
-                label,
-                "DIFFERENT after",
-                count,
-                "starts in field",
-                field,
-                "previous",
-                previous,
-                "reference",
-                expected,
-                "candidate",
-                actual or "END",
-            )
-            return True
+            # Stay at the declared origin. Retain the first mismatch.
+            # Register differences can be counted only while the same
+            # tick, event kind and PC continue to pair one-to-one.
+            aligned = expected.split(maxsplit=3)[:3] == actual.split(maxsplit=3)[:3]
+            if not (bad_starts or bad_polls) or not aligned:
+                print(
+                    label,
+                    "timeline diverged after"
+                    if bad_starts or bad_polls
+                    else "DIFFERENT after",
+                    count,
+                    "starts",
+                    f"and {polls} STOP polls"
+                    if edges is not None
+                    else "(STOP polls unobserved)",
+                    "in field",
+                    field,
+                    "previous",
+                    previous,
+                    "reference",
+                    expected,
+                    "candidate",
+                    actual or "END",
+                )
+            if not aligned:
+                return True
+            if stopped:
+                bad_polls += 1
+            else:
+                bad_starts += 1
         previous = actual
-        count += 1
-    extra = next(candidate, "").strip()
+        if stopped:
+            polls += 1
+        else:
+            count += 1
+    if change is not None:
+        raise ValueError(f"{label} STOP transition outside CPU recording")
+    extra = next(candidate, "")
     if extra and int(extra.split()[0]) < limit:
         print(label, "DIFFERENT after", count, "starts, extra candidate", extra)
         return True
-    print(label, "EXACT", count, "starts")
+    if bad_starts or bad_polls:
+        print(
+            label,
+            "DIFFERENT register rows",
+            bad_starts,
+            "of",
+            count,
+            "starts,",
+            f"{bad_polls} of {polls} STOP polls"
+            if edges is not None
+            else "STOP polls unobserved",
+        )
+        return True
+    print(
+        label,
+        "EXACT",
+        count,
+        "starts",
+        f"and {polls} STOP polls" if edges is not None else "(STOP polls unobserved)",
+    )
     return False
 
 
@@ -368,7 +435,11 @@ def check(record, root, traces, windows, limits, fields, stock, video, status):
                 for data in iter(lambda: ref.read(record.ROW.size * 4096), b"")
                 for row in record.ROW.iter_unpack(data)
             )
-            different |= compare(rows, actual, limits[name], name)
+            edges = None
+            if name == "WinUAE":
+                with (root / "stop.txt").open() as log:
+                    edges = stop.transitions(log)
+            different |= compare(rows, actual, limits[name], name, edges)
     if video and not status:
         window = root / "window.bin"
         if stock:

@@ -329,10 +329,30 @@ Use `boot.first_words` and `boot.compare_read` on the first read.
 - Stock counter timing first differs in field 87. The first DMA write
   time difference occurs at word 52. Of 7,358 writes, 549 differ in
   time and the data stream leads by one bit.
-- At +4 E, all 7,358 write times, addresses and values match. The CPU
-  traces first differ after 1,339,864 common starts in field 90. Both
-  dispatch STOP at $FC0F90 at tick 51,583,224. WinUAE records another
-  1,476 rows at that PC. Rumiga's next row is the handler at $FC0D14
-  at 51,607,040, also present at that tick in WinUAE. The comparison
-  keeps every row and reports a difference. This probe cannot establish
-  agreement for later blocks.
+- At +4 E, all 7,358 write times, addresses and values match. The
+  [STOP observer](../interrupts/README.md#stop-observation) resolves the
+  apparent field 90 difference. Both dispatch STOP at $FC0F90 at tick
+  51,583,224. Both sample 1,474 waits with INTREQ $1040 and two with
+  $1060 starting at 51,606,824. Both enter $FC0D14 at 51,607,040.
+
+Through marker 188 (tick 106,742,376 exclusive), the +4 E control
+matches all 1,332,636 waits. All 2,162,312 instruction starts have the
+same ticks and PCs. Ten differ in SR.Z at $FC46A6. The first is in
+field 150 at tick 85,295,688 after 2,106,753 starts and 158,315 waits.
+The comparison fails. This probe cannot establish agreement for later blocks.
+
+### TOD low-byte write
+
+The first different input to the guest is visible at $FC4688. At tick
+85,295,344 the CIA-A ICR read returns $86 in WinUAE and $82 in the
++4 E control. Bit 2 survives in the guest byte used by the exclusive
+OR at $FC46A2 in WinUAE only. Its origin is the write of zero to
+TODLO at 48,897,984 with ALARM zero. The cause was masked.
+
+Two isolated controls discriminate this from a CPU flags error.
+Omitting only the [WinUAE TODLO comparison](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/cia.cpp#L1831-L1839)
+makes that modified reference agree with the +4 E build. Conversely,
+latching the masked equality on counter low-byte writes in the +4 E
+build matches the original WinUAE stream on every compared column,
+with unchanged first DMA block. Neither experiment changes the
+counter timing evidence or counts as a stock pass.

@@ -6,10 +6,13 @@ from unittest.mock import patch
 
 import cold
 import denise
+import stop
 import winuae
 
 
 def hook(name, source, fs=False):
+    if name == "newcpu":
+        return stop.instrument(source)
     if name == "disk":
         anchor = "static void DISK_start" + (" " if fs else "") + "(void)\n{"
         fmt = "START %llu %d %d %x"
@@ -40,12 +43,13 @@ def observe_fs(src):
 def capture_win(run, root, machine, disk, replay, extra, log):
     probe = root / "read"
     probe.mkdir()
-    winuae.instrument(run.OUT, probe, hook, ("disk", "custom"))
+    winuae.instrument(run.OUT, probe, hook, ("disk", "custom", "newcpu"))
     with (
         patch.object(run, "BINARY", probe / "winuae"),
         patch.dict(os.environ, RUMIGA_DISK_LOG=str(log)),
     ):
         trace = run.capture(root, root, machine, disk, replay, False, extra)
+    stop.save(root)
     # The unmodified recorder, same input and full 4000-field interval.
     if (
         cold.digest(trace)

@@ -83,8 +83,9 @@ CPU interval or shifting the next crop.
 Rumiga issues 133 disk reads by field 3,500 and 152 by field 4,000.
 The desktop responds to the double-click with an open Workbench1.3D
 window containing seven icons. The stock run records 12,371,156
-Rumiga CPU starts before tick 2,273,513,672. These are native counts.
-The recorders can differ in their treatment of STOP polling.
+Rumiga CPU starts and 103,135,272 [STOP polls](interrupts/README.md#stop-observation)
+before tick 2,273,513,672. The wire run first diverges at field 86,
+after 1,283,667 matching starts, before either CPU reaches STOP.
 
 | Completed field | Different RGB565 samples vs WinUAE | vs FS-UAE |
 | --- | ---: | ---: |

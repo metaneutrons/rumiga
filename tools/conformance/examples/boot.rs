@@ -201,7 +201,17 @@ fn main() -> Result<(), String> {
         }
         _ => return Err("unexpected arguments".into()),
     }
-    let id = board.start(machine).map_err(|e| format!("{e:?}"))?;
+    board.start(machine).map_err(|e| format!("{e:?}"))?;
+    run(board, limit, replay, path.as_deref())
+}
+
+fn run(
+    mut board: MachineController<'_>,
+    limit: u64,
+    mut replay: Replay,
+    path: Option<&Path>,
+) -> Result<(), String> {
+    let id = board.generation();
     let mut trace = Trace::default();
     let mut at = board
         .connect(id, Probe::new(Model::M68000, 0), &mut trace)
@@ -215,6 +225,8 @@ fn main() -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     let mut count = 1_u64;
+    let mut pc = r.pc;
+    let mut polls = rumiga_conformance::stop::Polls::default();
 
     let mut video = rumiga_conformance::denise::Capture::default();
     replay.schedule(&mut board)?;
@@ -241,23 +253,35 @@ fn main() -> Result<(), String> {
         if step.end <= at || trace.overflowed() {
             return Err(format!("invalid CPU trace at {}", at.0));
         }
-        replay.observe(&mut board, &trace, &mut video, path.as_deref())?;
+        replay.observe(&mut board, &trace, &mut video, path)?;
         at = step.end;
-        if step.stopped || at.0 >= limit {
+        if at.0 >= limit {
             continue;
         }
         let (ie, ir) = trace
             .dispatch_interrupts
             .ok_or("missing interrupt sample")?;
+        if step.stopped {
+            polls
+                .record(&mut out, pc, &step, (ie, ir))
+                .map_err(|e| e.to_string())?;
+            continue;
+        }
+        polls.flush(&mut out).map_err(|e| e.to_string())?;
+        pc = step.next_pc;
         writeln!(
             out,
             "{} pc {:x} {:x} {:x} {:x} {:x} {:x} {:x}",
-            at.0, step.next_pc, step.sr, ie, ir, step.d0, step.d1, step.sp
+            at.0, pc, step.sr, ie, ir, step.d0, step.d1, step.sp
         )
         .map_err(|e| e.to_string())?;
         count += 1;
     }
+    polls.flush(&mut out).map_err(|e| e.to_string())?;
     out.flush().map_err(|e| e.to_string())?;
-    eprintln!("Rumiga MEASURED {count} starts before tick {limit}");
-    replay.finish(&video, path.as_deref())
+    eprintln!(
+        "Rumiga MEASURED {count} starts before tick {limit}, {} STOP polls",
+        polls.total
+    );
+    replay.finish(&video, path)
 }

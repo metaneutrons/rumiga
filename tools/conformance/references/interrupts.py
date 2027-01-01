@@ -8,6 +8,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import stop
 import winuae
 
 
@@ -25,6 +26,8 @@ def observe(name, source):
             f"(unsigned)({expr}));\n"
         )
 
+    if name == "newcpu":
+        return stop.instrument(source)
     if name == "cia":
         after(
             "static void cia_wait_post(int cianummask, uaecptr addr, uae_u32 value, bool rw)\n{",
@@ -91,6 +94,10 @@ def cases(run, tmp, baseline, observer):
         cpu, log = winuae.capture(run, tmp, observer, *args)
         if not plain or plain != cpu:
             raise ValueError("Observer changed dispatches")
+        # Zero-based raw dispatch ordinals. The STOP itself is row 608.
+        wake = 623 if case.endswith("3") else 626
+        if stop.transitions(log.splitlines()) != [0, 609, wake]:
+            raise ValueError(f"{case}: unexpected STOP latch interval")
         yield case, list(extract(cpu, log))
 
 
@@ -105,7 +112,9 @@ def main(checkout):
     target.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target) as path:
         tmp = Path(path)
-        winuae.instrument(checkout / "target/winuae", tmp, observe, ("cia", "custom"))
+        winuae.instrument(
+            checkout / "target/winuae", tmp, observe, ("cia", "custom", "newcpu")
+        )
         for case, observed in cases(run, tmp, run.BINARY, tmp / "winuae"):
             expected = (
                 (HERE.parent / "cases" / "interrupts" / f"{case}.txt")

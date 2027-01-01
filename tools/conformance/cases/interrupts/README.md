@@ -83,6 +83,34 @@ restoring at each of 122 instruction or STOP boundaries across these windows.
 | 3 | 10664 | 10704 | 10712 | 10920 | 11000 |
 | 4 | 10704 | 10744 | 10752 | 10976 | 11032 |
 
+## STOP observation
+
+The raw WinUAE stream contains both the STOP instruction and four-clock
+waits. The boot comparator uses the 68000 stopped latch at dispatch,
+recorded separately as zero-based changes in state. See WinUAE
+[STOP generation](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/gencpu.cpp#L6966)
+and [resume](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/newcpu.cpp#L8362).
+Field markers count every raw record. Repeating a PC cannot identify a wait.
+
+Rumiga records the instruction once, then writes
+`tick poll count PC SR INTENA INTREQ D0 D1 A7`. PC identifies the original
+STOP. Only consecutive identical samples 16 ticks apart share a run.
+The comparator expands each sample, including the final open interval.
+A changed register fails the comparison. A different tick, event kind or
+PC ends the paired interval immediately. No rows are realigned.
+
+WinUAE 877cde8b and 98487502 both retained their original CPU bytes
+with the observer. Through tick 11,400 exclusive, both CIA programs
+with count 3 match Rumiga on 617 starts and 14 waits each. Count 4
+matches on 616 starts and 17 waits each. STOP starts at 10,504 and
+the final two waits already see the request. The Rust test checks
+the compressed rows across restore boundaries. Run the comparator
+counterexamples with `python3 -IB tools/conformance/references/test_cases.py`.
+
+FS-UAE 3.2.35 dispatches STOP once at 10,528. Its `src/newcpu.cpp`
+handles the wait inside the `SPCFLAG_STOP` loop. The next recorded PC is
+the handler. Only instruction starts can be compared on that stream.
+
 ## Reference disagreement and limits
 
 The last shared dispatch is $FC0008 at tick 32. At $FC000A, tick 48,

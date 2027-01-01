@@ -2,6 +2,7 @@
 use rumiga_conformance::{
     compare::{Verdict, compare},
     rom,
+    stop::Polls,
 };
 use rumiga_core::{
     A500, KIB, MachineController, PinsView, Prepared, Tick,
@@ -54,7 +55,7 @@ fn collect(trace: &Trace, mut prev: PinsView, events: &mut Vec<String>) {
     }
 }
 
-fn run(image: &[u8], cut: Option<usize>) -> Vec<String> {
+fn run(image: &[u8], cut: Option<usize>) -> (Vec<String>, String) {
     let mut ram = vec![0; 512 * KIB];
     let mut spare = vec![0; 512 * KIB];
     let mut board = MachineController::default();
@@ -70,6 +71,8 @@ fn run(image: &[u8], cut: Option<usize>) -> Vec<String> {
     );
     let mut pc = 0xfc_0008;
     let mut pcs = Vec::new();
+    let mut polls = Polls::default();
+    let mut runs = Vec::new();
     let mut events = Vec::new();
     let mut scratch = Some(spare.as_mut_slice());
     for n in 1..=670u32 {
@@ -89,7 +92,12 @@ fn run(image: &[u8], cut: Option<usize>) -> Vec<String> {
             .step_cpu(&mut trace)
             .unwrap_or_else(|e| panic!("{pc:x} {e:?} {:?}", trace.events()));
         assert!(!trace.overflowed());
-        if !step.stopped {
+        if step.stopped {
+            polls
+                .record(&mut runs, pc, &step, trace.dispatch_interrupts.unwrap())
+                .unwrap();
+        } else {
+            polls.flush(&mut runs).unwrap();
             pc = step.next_pc;
         }
         if n <= 600 {
@@ -120,7 +128,7 @@ fn run(image: &[u8], cut: Option<usize>) -> Vec<String> {
     }
     assert_eq!(scratch.is_none(), cut.is_some());
     pcs.extend(events);
-    pcs
+    (pcs, String::from_utf8(runs).unwrap())
 }
 
 #[test]
@@ -135,7 +143,21 @@ fn cold_timer_interrupts() {
         let expected: Vec<_> = golden.lines().map(str::to_owned).collect();
         let n = expected.iter().take_while(|l| l.contains(" pc ")).count();
         for cut in core::iter::once(None).chain((1..n).map(Some)) {
-            let observed = run(&image, cut);
+            let (observed, runs) = run(&image, cut);
+            // The final two polls see the external request before IACK.
+            let (enable, request) = if program == A {
+                ("4008", "8")
+            } else {
+                ("6000", "2000")
+            };
+            let first = if count == 3 { 12 } else { 15 };
+            assert_eq!(
+                runs,
+                format!(
+                    "10520 poll {first} fc04f8 2000 {enable} 0 0 0 4000\n{} poll 2 fc04f8 2000 {enable} {request} 0 0 4000\n",
+                    10520 + 16 * first
+                )
+            );
             assert_eq!(
                 compare(&expected, &observed),
                 Verdict::Exact,

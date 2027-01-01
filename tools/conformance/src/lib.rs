@@ -1,5 +1,6 @@
 //! Host-side comparison of independently recorded observations.
 pub mod compare;
+pub mod stop;
 use rumiga_core::KIB;
 
 /// Count host-allocator calls within the current test thread.

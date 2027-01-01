@@ -16,6 +16,7 @@ import cold
 import denise
 import ports
 import sprites
+import stop
 import tod
 
 
@@ -69,6 +70,78 @@ class BootTests(unittest.TestCase):
                 boot.compare([row, [2, 1]], iter([one]), 80, "test")
             with self.assertRaises(ValueError):
                 boot.compare([row, [1, 2]], iter([one]), 80, "test")
+
+    def test_stop_polls_are_ordered_even_across_a_field(self):
+        def row(tick, pc, ir=0):
+            r = [0] * 29
+            r[2:4] = pc, 0x4E72 if pc == 8 else 0x4E71
+            r[5], r[8] = tick // 4, ir
+            return r
+
+        rows = [
+            row(32, 8),
+            row(48, 8),
+            [1, 2],
+            row(64, 8),
+            row(80, 8, 8),
+            row(280, 10, 8),
+            [2, 5],
+        ]
+        start = "32 pc 8 0 0 0 0 0 0"
+        wait = "48 poll 2 8 0 0 0 0 0 0"
+        irq = "80 poll 1 8 0 0 8 0 0 0"
+        wake = "280 pc a 0 0 8 0 0 0"
+        edges = stop.transitions(["POLL 0 0", "POLL 1 1", "POLL 4 0"])
+        with patch("sys.stdout", new_callable=io.StringIO) as log:
+
+            def different(*lines):
+                return boot.compare(rows, iter(lines), 300, "WinUAE", edges)
+
+            self.assertFalse(different(start, wait, irq, wake))
+            self.assertIn("2 starts and 3 STOP polls", log.getvalue())
+            self.assertTrue(different(start, wake))
+            self.assertTrue(different(start, wait, wait, irq, wake))
+            self.assertTrue(different(start, wait, irq.replace("80", "81"), wake))
+            self.assertTrue(
+                different(start, wait, irq.replace(" 8 0 0 0", " 0 0 0 0"), wake)
+            )
+            self.assertTrue(different(start, wait, irq, wake.replace("280", "281")))
+            self.assertFalse(
+                boot.compare(rows[:3], iter([start, wait]), 64, "WinUAE", [0, 1])
+            )
+            # FS-UAE has no dispatch row inside the STOP loop.
+            self.assertFalse(
+                boot.compare(
+                    [rows[0], rows[5]], iter([start, wait, irq, wake]), 300, "FS-UAE"
+                )
+            )
+            self.assertIn(
+                "FS-UAE EXACT 2 starts (STOP polls unobserved)", log.getvalue()
+            )
+            self.assertIn("0 of 2 starts, 1 of 3 STOP polls", log.getvalue())
+            # Repeated PC and opcode alone must never reclassify a dispatch.
+            self.assertTrue(
+                boot.compare(rows, iter([start, wait, irq, wake]), 300, "WinUAE", [0])
+            )
+            with self.assertRaises(ValueError):
+                boot.compare(
+                    [rows[0], row(52, 8)], iter([start, wait]), 60, "WinUAE", [0, 1]
+                )
+
+    def test_stop_metadata_is_required_and_ordered(self):
+        with self.assertRaises(ValueError):
+            boot.compare([], iter([]), 80, "WinUAE")
+        for lines in (
+            [],
+            ["POLL 1 0"],
+            ["POLL 0 1"],
+            ["POLL 0 0", "POLL 0 1"],
+            ["POLL 0 0", "POLL 1 0"],
+        ):
+            with self.assertRaises(ValueError):
+                stop.transitions(lines)
+        with self.assertRaises(ValueError):
+            list(stop.expand(["48 poll 0 8 0 0 0 0 0 0"], include_polls=True))
 
     def test_video_rejects_a_shift_and_a_stale_capture(self):
         with (
