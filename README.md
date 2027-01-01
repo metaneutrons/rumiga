@@ -14,6 +14,7 @@ cargo test --locked --test reference --test edges
 cargo test --locked --test interrupts --test cia --test paula --test peripherals
 cargo test --locked --test drive --test dmal --test serial --test disk --test df0
 cargo test --locked --test sequencer --test copper_bus --test copper
+cargo test --locked --test blits --test blitter_bus --test blitter
 python3 -IB tools/conformance/references/test_cases.py
 cargo test --locked --workspace
 cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
@@ -49,7 +50,13 @@ Rumiga on disk change.
 The [Copper probes](tools/conformance/cases/copper/README.md) execute
 22 lists from cold reset on the PAL A500. CPU dispatches, Chip RAM grants,
 reads and register writes match WinUAE. FS-UAE 3.2.35 diverges during
-the initial CIA setup. The board has no Blitter or display pipeline yet.
+the initial CIA setup.
+
+The [Blitter probes](tools/conformance/cases/blitter/README.md) cover
+area copies, masking, shifts, fills, line drawing, CPU priority and
+Copper waits. All 37 cold programs match WinUAE on the measured streams.
+FS-UAE agrees on destination addresses and data in 30 of the 33 programs
+that write RAM. The display pipeline is still pending.
 
 The [workload definitions](tools/conformance/cases/README.md)
 freeze five private runs and two independent holdouts. Full raster-driven

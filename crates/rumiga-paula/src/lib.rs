@@ -34,6 +34,7 @@ pub struct Paula {
     pin_request: u16,
     external: u16,
     vertical: bool,
+    blit_delay: u8,
     changes: [Change; TICKS_PER_CCK as usize],
     slot: usize,
     fifo: [u16; 3],
@@ -45,6 +46,13 @@ impl Paula {
     /// Clock the external and software paths before accepting new strobes.
     pub fn tick(&mut self) {
         self.disk_tick();
+        if self.blit_delay != 0 {
+            self.blit_delay -= 1;
+            if self.blit_delay == 0 {
+                self.request |= 0x40;
+                self.pin_request |= 0x40;
+            }
+        }
         self.slot = (self.slot + 1) % self.changes.len();
         let change = core::mem::take(&mut self.changes[self.slot]);
         self.pin_enable = set_clear(self.pin_enable, change.enable);
@@ -66,6 +74,11 @@ impl Paula {
         let asserted = (ports as u16 * PORTS) | (exter as u16 * EXTER);
         self.changes[self.slot].external |= asserted & !self.external;
         self.external = asserted;
+    }
+
+    /// `WinUAE` 877cde8b `blitter_interrupt` and `INTREQ_INT(6, 3)`.
+    pub const fn blitter_done(&mut self) {
+        self.blit_delay = 4 * TICKS_PER_CCK;
     }
 
     pub const fn intena(&mut self, command: u16) {

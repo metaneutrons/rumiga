@@ -34,9 +34,9 @@ the binary identities again for every build.
 | Recorder | SHA-256 |
 | --- | --- |
 | WinUAE 877cde8b | `15c5d37b073c706e590fbe561d73d976da67f150ba0b0a1e5c685d5a38b4d37b` |
-| WinUAE with Copper taps | `9a9bf82e924cc2bbc5aecbb50bcc36cf2602c785d06924efe1d62e4ea2b63e9e` |
+| WinUAE with Copper taps | `d519363e305b508a9dd5048bb82e49a36726654a86c33f2a78d8d447ead1af9d` |
 | FS-UAE 3.2.35 | `652012c3439828c7a4603938a2c459c92392dbb805b5dde133db22af7df46cb3` |
-| FS-UAE with Copper tap | `78df7e0cd6dd7f96883ef1d470ff1fbba2be5e51f7222b358c618676cf5b4c8b` |
+| FS-UAE with Copper tap | `88071ed8db04a30378fc6efc2fa0682ab2bf17ccf5bee794db8eb275571ad465` |
 
 ## Observations
 
@@ -97,8 +97,9 @@ the terminal branch cutoff limit what those differences establish.
 drive the busy input and check wrapping at the 512 KiB boundary.
 The [board test](../../../../crates/rumiga-core/tests/copper_bus.rs)
 restores an in-flight MOVE with concurrent disk DMA and checks IPL.
-These are model tests. The board ties blitter busy low. COLOR00 is
-observed at the bus only. Palette visibility, bitplane and sprite
+These are model tests. [Blitter programs](../blitter/README.md) also
+exercise WAIT and SKIP with an active blitter. COLOR00 is observed at
+the bus only. Palette visibility, bitplane and sprite
 contention, simultaneous pointer writes during automatic restart and
 general open-bus behavior remain unverified. No physical hardware or
 private workload was run.

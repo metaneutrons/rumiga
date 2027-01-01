@@ -1,27 +1,14 @@
-use rumiga_conformance::{
-    compare::{Verdict, compare},
-    copper::{observe, programs},
-    pal::expand,
-};
+#[path = "support/dma.rs"]
+mod dma;
+use rumiga_conformance::copper::{observe, programs};
 
 #[test]
 fn pal_cold_lists() {
-    let mut windows = include_str!("../cases/copper/windows.txt")
-        .lines()
-        .peekable();
-    for (name, program) in programs() {
-        assert_eq!(windows.next(), Some(name));
-        let mut sample = String::new();
-        while windows.peek().is_some_and(|s| s.contains(' ')) {
-            sample.push_str(windows.next().unwrap());
-            sample.push('\n');
-        }
-        let (cpu, bus) = observe(program);
-        let (expected, events) = expand(&sample);
-        assert_eq!(compare(&expected, &cpu), Verdict::Exact, "{name}");
-        assert_eq!(events, bus, "{name}");
-    }
-    assert_eq!(windows.next(), None);
+    dma::check(
+        include_str!("../cases/copper/windows.txt"),
+        programs(),
+        observe,
+    );
 }
 
 #[test]

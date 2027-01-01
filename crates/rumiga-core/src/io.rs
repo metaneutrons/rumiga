@@ -14,6 +14,8 @@ pub struct PinsView {
     pub disk: crate::DiskView,
     pub copper_address: Option<u32>,
     pub copper: Option<rumiga_agnus::CopperBeat>,
+    pub blitter: Option<rumiga_agnus::BlitBeat>,
+    pub blit_status: u16,
     pub disk_word: Option<u16>,
 }
 
@@ -25,6 +27,8 @@ const STOP: usize = 2 * SETUP;
 pub struct Io {
     cia: [Cia; 2],
     pub(crate) raster: rumiga_agnus::Raster,
+    pub(crate) blitter: rumiga_agnus::Blitter,
+    pub(crate) cpu_wait: u8,
     pub(crate) copper: rumiga_agnus::Copper,
     pub(crate) control: rumiga_agnus::DmaControl,
     pub(crate) paula: Paula,
@@ -38,6 +42,15 @@ pub struct Io {
 }
 
 impl Io {
+    pub(crate) const fn cpu_slot(&self, now: Tick) -> bool {
+        use rumiga_agnus::Pal;
+        Pal::available(
+            Pal::from_reset(now),
+            self.copper.bus().is_some(),
+            self.dma.occupied(),
+        ) && self.blitter.bus().is_none()
+    }
+
     pub(crate) const fn pins(&self) -> PinsView {
         PinsView {
             terminal: [self.cia[0].terminal(), self.cia[1].terminal()],
@@ -48,6 +61,8 @@ impl Io {
             disk: self.disk_view(),
             copper_address: self.copper.address(),
             copper: self.copper.bus(),
+            blitter: self.blitter.bus(),
+            blit_status: self.blitter.status(),
             disk_word: self.paula.front(),
         }
     }
@@ -147,7 +162,8 @@ impl Io {
         medium: Option<&crate::Medium<'_>>,
     ) -> Reply {
         match (reg, lanes, write) {
-            (0x002, Lanes::Both, None) => Reply::Data(self.control.value()),
+            (0x002, Lanes::Both, None) => Reply::Data(self.control.value() | self.blitter.status()),
+            (_, Lanes::Both, Some(value)) if self.blitter.write(reg, value) => Reply::Applied,
             (0x096, Lanes::Both, Some(command)) => {
                 self.control.write(command);
                 Reply::Applied

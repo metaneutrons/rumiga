@@ -1,8 +1,17 @@
 //! Shared cold PAL 68000 observer and frozen dispatch expansion.
 use rumiga_core::{
-    MachineController, PinsView,
+    A500, KIB, MachineController, PinsView, Prepared,
     probe::{Model, Probe, Trace},
 };
+
+pub(crate) fn dma(image: &[u8], collect: impl FnMut(&Trace, PinsView)) -> Vec<String> {
+    let mut ram = vec![0; 512 * KIB];
+    let mut board = MachineController::default();
+    board
+        .start(Prepared::new(A500[0], image, &mut ram).unwrap())
+        .unwrap();
+    run(&mut board, image, None, collect)
+}
 
 pub(crate) fn run(
     c: &mut MachineController<'_>,

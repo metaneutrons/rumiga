@@ -1,5 +1,5 @@
 // PAL OCS, WinUAE 877cde8b custom.cpp coppercomp and generate_copper.
-// Drive the blitter busy input directly until the board has a blitter.
+// Isolate WAIT and SKIP sampling by driving the blitter busy input directly.
 use rumiga_agnus::{CCK, Copper, DmaControl, Raster};
 use rumiga_signals::Tick;
 

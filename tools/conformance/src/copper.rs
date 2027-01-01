@@ -1,5 +1,4 @@
 //! CPU-programmed PAL OCS lists, with no supplied bus grants.
-use rumiga_core::{A500, KIB, MachineController, Prepared};
 
 /// # Panics
 /// Every list must include the program following its name.
@@ -25,12 +24,8 @@ pub fn image(program: &str) -> Vec<u8> {
 #[must_use]
 pub fn observe(program: &str) -> (Vec<String>, Vec<String>) {
     let image = image(program);
-    let mut ram = vec![0; 512 * KIB];
-    let mut c = MachineController::default();
-    c.start(Prepared::new(A500[0], &image, &mut ram).unwrap())
-        .unwrap();
     let mut bus = Vec::new();
-    let rows = crate::pal::run(&mut c, &image, None, |trace, mut before| {
+    let rows = crate::pal::dma(&image, |trace, mut before| {
         for &(at, pins) in trace.changes() {
             if let Some(beat) = pins.copper
                 && before.copper != pins.copper

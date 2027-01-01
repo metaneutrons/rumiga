@@ -89,6 +89,12 @@ impl Pal {
         }
     }
 
+    /// Fixed DMA and Copper take precedence over both Blitter and CPU.
+    #[must_use]
+    pub const fn available(phase: Tick, copper: bool, disk: bool) -> bool {
+        !disk && matches!(Self::owner(phase, copper), Owner::Cpu)
+    }
+
     /// Drive one address phase. The preceding data phase is independent.
     /// Reject duplicate, unaligned or unrepresentable offers atomically.
     pub fn offer(&mut self, at: Tick, copper: bool) -> Option<Owner> {
@@ -123,6 +129,9 @@ impl Pal {
 mod disk;
 pub use disk::{Beat, Command, DiskDma};
 
+mod blitter;
+pub use blitter::{BlitBeat, BlitChannel, Blitter};
+
 mod copper;
 pub use copper::{Copper, CopperBeat};
 
@@ -138,6 +147,14 @@ impl DmaControl {
     #[must_use]
     pub const fn disk(self) -> bool {
         self.0 & 0x210 == 0x210
+    }
+    #[must_use]
+    pub const fn blitter(self) -> bool {
+        self.0 & 0x240 == 0x240
+    }
+    #[must_use]
+    pub const fn blitter_priority(self) -> bool {
+        self.0 & 0x400 != 0
     }
     #[must_use]
     pub const fn copper(self) -> bool {

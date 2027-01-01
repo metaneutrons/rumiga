@@ -111,7 +111,7 @@ impl MachineState<'_> {
             let paula = &self.fabric.io.paula;
             let interrupts = (paula.enabled(), paula.requests());
             if now.0.is_multiple_of(rumiga_signals::CCK) {
-                self.copper_tick(now);
+                self.chip_tick(now);
             }
             if let Some((at, input)) = self.fabric.pending
                 && at == self.fabric.now
@@ -124,14 +124,42 @@ impl MachineState<'_> {
         Ok(result)
     }
 
-    fn copper_tick(&mut self, now: Tick) {
+    fn chip_tick(&mut self, now: Tick) {
+        use rumiga_agnus::{CCK, Pal};
         let io = &mut self.fabric.io;
         let data = io.copper.address().map_or(0, |address| {
             sample(&self.ram[..self.board.chip_bytes()], address as usize).expect("OCS Chip RAM")
         });
         let write = io.copper.retire(data);
-        // No blitter on the current bench. Its busy input stays low.
-        io.copper.clock(now, &io.raster, io.control, false);
+        let chip = &mut self.ram[..self.board.chip_bytes()];
+        let word = io.blitter.read_address().map_or(0, |address| {
+            sample(chip, address as usize).expect("OCS Chip RAM")
+        });
+        io.blitter.retire(word);
+        if let Some(beat) = io.blitter.bus() {
+            io.chip_latch = beat.data;
+            if beat.channel == rumiga_agnus::BlitChannel::D {
+                assert!(strobe(chip, beat.address as usize, Lanes::Both, beat.data));
+            }
+        }
+        io.copper
+            .clock(now, &io.raster, io.control, io.blitter.copper_busy());
+        let next = Tick(Pal::from_reset(now).0 + CCK);
+        let free = Pal::available(
+            next,
+            io.copper.address().is_some(),
+            io.dma.pending().is_some(),
+        );
+        // The current CPU request can only lose another slot if this
+        // data phase is occupied. A successful grant ends the streak.
+        let wait = if io.cpu_slot(now) {
+            0
+        } else {
+            io.cpu_wait.saturating_add(1)
+        };
+        if io.blitter.clock(io.control, free, wait) {
+            io.paula.blitter_done();
+        }
         if let Some((reg, value)) = write {
             self.transfer_word(Select::Custom(reg), Lanes::Both, Some(value));
         }

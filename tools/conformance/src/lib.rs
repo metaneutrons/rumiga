@@ -22,6 +22,7 @@ pub fn rom(pc: u32, words: &str) -> Vec<u8> {
     }
     image
 }
+pub mod blitter;
 pub mod copper;
 pub mod df0;
 pub mod pal;

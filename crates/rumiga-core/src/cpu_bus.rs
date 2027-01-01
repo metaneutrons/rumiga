@@ -1,7 +1,7 @@
 //! Controlled CPU port for synthetic programs. This does not advertise an
 //! EC020 socket on an A500 or implement the rest of the A1200 motherboard.
 use crate::{Error, Lanes, MachineState, PinsView, Reply, Tick};
-use rumiga_agnus::{CCK, Owner, Pal};
+use rumiga_agnus::CCK;
 pub use rumiga_cpu::{Access, Edge, Kind, Model, Registers, Step, Width};
 use rumiga_cpu::{Cpu, Pins};
 use rumiga_gary::{CIA_RELEASE, Select, cia_wait};
@@ -27,7 +27,7 @@ impl Probe {
 #[derive(Clone)]
 pub struct Trace {
     records: [(Tick, Edge); 128],
-    changes: [(Tick, PinsView); 16],
+    changes: [(Tick, PinsView); 48],
     changed: usize,
     used: usize,
     overflow: bool,
@@ -39,7 +39,7 @@ impl Default for Trace {
     fn default() -> Self {
         Self {
             records: [(Tick(0), Edge::Sample(0)); 128],
-            changes: [(Tick(0), PinsView::default()); 16],
+            changes: [(Tick(0), PinsView::default()); 48],
             changed: 0,
             used: 0,
             overflow: false,
@@ -199,14 +199,14 @@ impl Port<'_, '_> {
         self.idle(CCK);
         // Re-evaluate the *current* slot after every wait, never predict a line.
         while self.fault.is_none() {
-            let phase = Pal::from_reset(self.now());
-            if Pal::owner(phase, self.machine.fabric.io.copper.bus().is_some()) == Owner::Cpu
-                && !self.machine.fabric.io.dma.occupied()
-            {
+            if self.machine.fabric.io.cpu_slot(self.now()) {
                 break;
             }
+            let wait = &mut self.machine.fabric.io.cpu_wait;
+            *wait = wait.saturating_add(1);
             self.idle(CCK);
         }
+        self.machine.fabric.io.cpu_wait = 0;
         self.observe(Edge::Grant(addr));
     }
 }

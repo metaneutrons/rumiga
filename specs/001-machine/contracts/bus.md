@@ -90,6 +90,24 @@ A MOVE presents its register strobe on the second data phase. The
 MOVE. The settled board view includes the new register value and Paula
 delivers the corresponding IPL change one CCK later.
 
+### PAL OCS Blitter
+
+Use the [cold Blitter probes](../../../tools/conformance/cases/blitter/README.md)
+for normal area operations and two-word line mode. BLTSIZE is strobed
+one CCK before startup. The first accepted startup slot sets BZERO.
+A disabled DMA channel can remain busy without progress. Disk, refresh
+and Copper reservations take precedence. The CPU may use internal
+Blitter cycles. After three lost slots, make the next otherwise free
+slot available to a waiting CPU unless BLTPRI is set.
+
+Count the final logic step separately from the last D transfer. Publish
+busy clear to DMACONR one CCK after the final step is granted and to
+the Copper comparator one CCK later. Paula latches BLIT and updates
+interrupt priority four CCK after the grant. A delayed D write does
+not extend these signals. Preserve the prior source words, fill carry,
+line error and texture, pending output, reservation and interrupt delay
+in machine state. Chip RAM can change only on a committed D cycle.
+
 ## PAL DD transfers
 
 Drive selection latches the motor. The spindle advances while deselected.
