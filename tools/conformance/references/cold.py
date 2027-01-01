@@ -28,8 +28,15 @@ def definitions():
         if matrix[group].keys() & reserved[group].keys():
             raise ValueError("Duplicate identity")
         matrix[group].update(reserved[group])
+    media = matrix["media"]
+    if len(set(media.values())) != len(media) or any(
+        len(bytes.fromhex(value)) != 32 for value in media.values()
+    ):
+        raise ValueError("Duplicate or invalid media digest")
     seen = set()
     for name, c in matrix["case"].items():
+        if c["board"] not in ("a500", "a600", "a1200") or c["disk"] not in media:
+            raise ValueError(name)
         points = c["checkpoints"]
         if points[0] != 1 or points != sorted(set(points)):
             raise ValueError(name)

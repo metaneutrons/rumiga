@@ -35,6 +35,7 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 -I scripts/policy.py
       - run: python3 -I scripts/test-contribution-license.py
+      - run: python3 -IB tools/conformance/references/test_cases.py
       - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
