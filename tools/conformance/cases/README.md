@@ -55,7 +55,7 @@ entire 4,000-field case. Omit `--archive` for WinUAE only. Append
 `--buffered` to select the optional DD reader. The independent
 `--polled-keyboard` switch selects the [byte polling control](sync/README.md#byte-polling-control).
 A difference in CPU,
-first DMA start, any first-block RAM address or write time, or video
+first DMA start, any first-block RAM address, data word, write time or video
 returns nonzero. Allow 64 GiB free under `target/`
 for the conservative recording budget. The FS-UAE video hook must leave
 its complete CPU recording byte-identical.
@@ -97,8 +97,9 @@ All differences are in the free-memory digits (x 296–317, y 19–25
 before line doubling). At field 4,000 WinUAE and Rumiga report 350,720
 bytes free and FS-UAE reports 350,696. With the optional buffered DD
 reader all five crops and both disk read counts stay identical to the
-spindle run. The buffered CPU issues 12,380,826 starts. Changing the write protection
-setting on the reference copies left their respective CPU and video
+spindle run. With the wire keyboard, the buffered CPU issues 12,343,805
+starts. Changing the write protection setting on the reference copies
+left their respective CPU and video
 recordings byte-identical. No pixels are masked in the verdict.
 
 ### Execution limits
@@ -142,8 +143,12 @@ in WinUAE. Rumiga's spindle model writes 7,357 words and finishes at
 104,349,808. WinUAE writes 7,358 and finishes at 104,350,816. At the
 DMAL sample at 97,773,176 WinUAE has two words queued. The spindle
 reader already queued a third at 97,773,168. This gives it an earlier
-slot. The comparison uses the pre-increment address on each pointer
-advance. It checks timing and addresses, not word contents.
+slot. Compare timing and pre-increment addresses separately from the
+data words. The Rumiga observer captures the FIFO head at grant and
+records the word at retirement. The WinUAE observer takes the bus latch
+after the accepted transfer. The 188-field CPU digest above is unchanged.
+The spindle run differs on 6,802 of 7,357 paired values and lacks the
+final transfer.
 
 The [buffered reader](disk/README.md#receive-phase) agrees with WinUAE
 on the start cell (96492), word 16, transfer count and last write.
@@ -178,12 +183,37 @@ There are still 549 timing differences. The first is now word 52 at
 $6B7A, tick 97,805,920 against 97,805,936. Matching the keyboard alone
 does not recover the reference disk phase.
 
-The combined control records 12,377,760 CPU starts and 152 disk reads.
-Field 1 is exact against both references. Fields 3,500, 3,550 and 3,560
-each differ by 134 RGB565 samples against WinUAE and 80 against FS-UAE.
-At field 4,000 the respective counts are 50 and 84. Differences are
-confined to the free-memory digits, within x 296–317 and y 19–25
-before doubling. The table above describes the default keyboard only.
+The combined control records 12,382,717 CPU starts and 152 disk reads.
+With the buffered gap model, both keyboards reproduce the pixel table
+above. Both differ from WinUAE on all 7,358 first-block words at their
+original boundaries. Removing the first bit of the candidate stream
+(polled) or the reference stream (wire) leaves 117,727 matching bits
+against the opposite prefix. This is diagnostic only. Both verdicts
+remain different.
+
+### Separating shift phase from track position
+
+The first word already differs ($5555 in WinUAE and $AAAA with the
+polled keyboard). Of the 549 earlier writes in that run, 323 move by
+16 ticks, 97 by 1,784 and 129 by 1,800. The phase calculation above
+reproduces all three groups. The [driven board test](../../../crates/rumiga-core/tests/disk.rs)
+`idle_service_changes_the_receive_phase_before_motor_start` reduces
+this to one idle ADKCON write at HP 3 or 4, with fixed drive, motor and
+DMA inputs. At tick 50,856 Paula has three or two words queued. Agnus
+commits word 52 at 50,936 or 50,952. No grants or data are injected.
+
+A separate [buffered image effect](disk/README.md#index-gap) affects
+the data without changing that schedule. In an isolated sensitivity
+run, increase only `2 * GROUP` to `3 * GROUP` in `Tod::pulse` and use
+`--buffered --polled-keyboard`. This changes the counter delay by four
+E periods. It leaves the first CPU difference against 877cde8b in
+field 87, but moves the four ADKCON writes to HP 59, 18, 201 and 156.
+These also produce 126 idle bits, hence the same phase seven as WinUAE.
+All 7,358 times and addresses agree. Before modeling the gap, 3,353
+values still differed, starting at word 656. With the gap all 7,358
+values agree in this control. The control is excluded from normal
+verdicts. The [CIA evidence](sync/README.md#tod-polling-and-alarm-audit)
+does not justify changing the board's TOD timing.
 
 ### Initial bus accesses
 

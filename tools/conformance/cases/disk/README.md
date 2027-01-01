@@ -211,6 +211,28 @@ beam. The [board test](../../../../crates/rumiga-core/tests/disk.rs)
 extends the hold to forty line periods and restores between services.
 These tests do not qualify rapid STEP rejection or analog head settling.
 
+## Index gap
+
+WinUAE 877cde8b `disk.cpp decode_amigados` places a skip point at
+`(gap_words * 8 / 3) * 2`. On the PAL 6,334-word image with eleven
+544-word sectors, the gap is 350 words and the point is cell 1,866.
+`disk_doupdate_read` advances the head there without adding a sample.
+`update_jitter` and the defaults in `cfgfile.cpp` select one to three
+sample widths using `1 + ((draw >> 4) % 3)`.
+
+In the first 188 fields of the [stock run](../README.md#first-read),
+logging the existing draw and the branch at `drv->skipoffset` left
+the CPU digest unchanged. The two visits occurred at reference service
+ticks 98,134,536 and 103,809,536. Draws 523,523,541 and 3,545,965,396
+skipped two and one FAST cells. These are service times, not precise
+timestamps for the head crossing. The host declares the gap on encoded
+ADF media. Raw media and the spindle reader have no automatic skip.
+This models image traversal, not a physical motor speed measurement.
+
+[Drive tests](../../../../crates/rumiga-floppy/tests/drive.rs) check
+the exact cell, pair widths and raw media. The [board test](../../../../crates/rumiga-core/tests/disk.rs)
+checks three generator seeds and restores one tick before the sample.
+
 ## Buffered WORDSYNC
 
 Four NOPs before motor selection in `syncshift` move both strobes by

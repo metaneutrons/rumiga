@@ -53,8 +53,14 @@ pub fn insertion_cell() -> usize {
 
 const SECTORS: usize = 11;
 const WORDS: usize = 544;
+const GAP_WORDS: usize = TRACK_WORDS - SECTORS * WORDS;
 const MASK: u32 = 0x5555_5555;
 pub const ADF_BYTES: usize = 160 * SECTORS * 512;
+
+/// Attach the gap geometry used by `encode_adf` to a disposable surface.
+pub fn adf_medium(surface: &mut [u16]) -> Option<Medium<'_>> {
+    Medium::writable(surface)?.with_index_gap(GAP_WORDS)
+}
 
 const fn put(dst: &mut [u16], at: usize, value: u32) {
     let [a, b, c, d] = value.to_be_bytes();
@@ -84,12 +90,7 @@ pub fn encode_adf(data: &[u8]) -> Option<Vec<u16>> {
     let mut sectors = data.as_chunks::<512>().0.iter();
     for (track, words) in (0u8..).zip(surface.as_chunks_mut::<TRACK_WORDS>().0.iter_mut()) {
         let mut previous = 0;
-        for (sector, raw) in (0u8..).zip(
-            words[TRACK_WORDS - SECTORS * WORDS..]
-                .as_chunks_mut::<WORDS>()
-                .0
-                .iter_mut(),
-        ) {
+        for (sector, raw) in (0u8..).zip(words[GAP_WORDS..].as_chunks_mut::<WORDS>().0.iter_mut()) {
             raw[0] = preamble(previous);
             raw[2..4].fill(0x4489);
             let id = u32::from_be_bytes([255, track, sector, 11 - sector]);
@@ -251,7 +252,7 @@ pub fn observe(name: &str, cell: usize, reader: Reader) -> (Vec<String>, Vec<Str
     let mut c = MachineController::default();
     let mut board = Prepared::new(A500[0], &image, &mut ram)
         .unwrap()
-        .with_disk(Medium::writable(&mut disk).unwrap());
+        .with_disk(adf_medium(&mut disk).unwrap());
     if reader == Reader::Buffered {
         board = board.with_buffered_dd(SEED);
     }

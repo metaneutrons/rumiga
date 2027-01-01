@@ -346,6 +346,58 @@ fn idle_service_changes_the_receive_phase_before_motor_start() {
     }
 }
 
+// WinUAE 877cde8b disk.cpp update_jitter and disk_doupdate_read.
+// Start FAST one cell before the gap marker. The first active sample
+// precedes line service, so it must use the upcoming draw exactly once.
+#[test]
+fn buffered_gap_uses_the_service_draw_across_restore() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut spare = ram.clone();
+    let image = vec![0xaaaa; DISK_WORDS];
+    // Service at 8, ADKCON, ready and transient length, transient
+    // bits, then two DSKLEN writes. The next xorshift draws are
+    // numbers 13, 8 and 12 respectively for these seeds.
+    for (seed, skip) in [(34952, 1), (6, 2), (7, 3)] {
+        let disk = Medium::protected(&image)
+            .unwrap()
+            .with_index_gap(350)
+            .unwrap();
+        let mut b = Prepared::new(A500[0], &rom, &mut ram)
+            .unwrap()
+            .with_disk(disk)
+            .with_buffered_dd(seed);
+        b.set_disk_cell(1865).unwrap();
+        let mut c = MachineController::default();
+        let id = c.start(b).unwrap();
+        put(&mut c, 9, 0xdf_f09e, 0x8100);
+        put(&mut c, 10, 0xbf_d100, 0x7f00);
+        put(&mut c, 11, 0xbf_d300, 0xff00);
+        put(&mut c, 12, 0xbf_d100, 0x7700);
+        put(&mut c, 13, 0xdf_f024, 0x8006);
+        put(&mut c, 14, 0xdf_f024, 0x8006);
+        c.run_for(55).unwrap();
+        assert_eq!(c.drive().unwrap().position(), (1865, 0));
+        c.suspend().unwrap();
+        let saved = c.capture().unwrap().copy_into(&rom, &mut spare).unwrap();
+        let sample = |c: &mut MachineController<'_>| {
+            c.resume().unwrap();
+            c.run_for(1).unwrap();
+            assert_eq!(
+                c.drive().unwrap().position(),
+                (1866 + skip, 0),
+                "seed {seed}"
+            );
+            c.run_for(56).unwrap();
+            assert_eq!(c.drive().unwrap().position(), (1867 + skip, 0));
+            c.suspend().unwrap();
+        };
+        sample(&mut c);
+        let _retired = c.change(id).unwrap().restore(saved);
+        sample(&mut c);
+    }
+}
+
 // Buffered DD, WinUAE 877cde8b disk.cpp DISK_update and DISK_start.
 // Independently verify the cell at the second DSKLEN. The guest programs
 // in tools/conformance/cases/disk also check the complete bus sequence.

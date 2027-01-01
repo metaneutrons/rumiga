@@ -2,7 +2,7 @@
 //! supplies an exclusive master tick limit from the reference field markers.
 use rumiga_conformance::ports::recording;
 use rumiga_core::{
-    A500, GamePort, KIB, MachineController, Medium, PortInput, Prepared,
+    A500, GamePort, KIB, MachineController, PortInput, Prepared,
     probe::{Model, Probe, Trace},
 };
 
@@ -177,7 +177,9 @@ fn main() -> Result<(), String> {
                 .ok_or("expected standard DD ADF")?;
         // Match the observed /WPRO level on both UAE copies. Writes
         // change only this disposable surface, never the source ADF.
-        machine = machine.with_disk(Medium::writable(&mut surface).ok_or("bad track length")?);
+        machine = machine.with_disk(
+            rumiga_conformance::df0::adf_medium(&mut surface).ok_or("bad track length")?,
+        );
         machine
             .set_disk_cell(rumiga_conformance::df0::insertion_cell())
             .map_err(|e| format!("{e:?}"))?;

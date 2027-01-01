@@ -48,6 +48,34 @@ fn rotation_and_step_are_independent_of_selection() {
     assert!(disk.into_writable().is_none());
 }
 
+// WinUAE 877cde8b disk.cpp decode_amigados and disk_doupdate_read.
+// A 350-word gap puts skipoffset at cell 1866. Only a selected
+// buffered reader traversing an explicitly marked gap skips cells.
+#[test]
+fn buffered_gap_changes_angle_without_emitting_an_extra_sample() {
+    let image = vec![0; DISK_WORDS];
+    let raw = Medium::protected(&image).unwrap();
+    let marked = Medium::protected(&image)
+        .unwrap()
+        .with_index_gap(350)
+        .unwrap();
+    let copy = marked.duplicate(None).unwrap();
+    for (medium, fast, start, skip, end) in [
+        (&raw, true, 1865, 2, 1866),
+        (&marked, true, 1865, 2, 1868),
+        (&copy, true, 1865, 1, 1867),
+        (&copy, false, 1864, 3, 1872),
+        (&marked, false, 1865, 3, 1867),
+    ] {
+        let mut drive = Drive::at_cell(start).unwrap();
+        drive.select(0x77, true);
+        let pulse = drive.buffered_read(medium, fast, skip);
+        assert_eq!(pulse.bit, Some(false));
+        assert!(!pulse.index);
+        assert_eq!(drive.position(), (end, 0));
+    }
+}
+
 // WinUAE 877cde8b disk.cpp getonebit, including a pair across the index.
 #[test]
 fn buffered_pairs_and_fraction_are_track_local() {
@@ -55,18 +83,18 @@ fn buffered_pairs_and_fraction_are_track_local() {
     image[0] = 0x8000;
     let disk = Medium::protected(&image).unwrap();
     let mut d = Drive::at_cell(TRACK_BITS - 1).unwrap();
-    assert_eq!(d.buffered_read(&disk, false).bit, None);
+    assert_eq!(d.buffered_read(&disk, false, 0).bit, None);
     d.select(0x77, true);
     assert_eq!(d.read_windows(55), 0);
     assert_eq!(d.read_windows(2), 1);
-    let pulse = d.buffered_read(&disk, false);
+    let pulse = d.buffered_read(&disk, false, 0);
     assert_eq!(pulse.bit, Some(true));
     assert!(pulse.index);
     assert_eq!(d.position(), (2, 1));
     d.restart_window();
-    assert_eq!(d.buffered_read(&disk, false).bit, Some(false));
+    assert_eq!(d.buffered_read(&disk, false, 0).bit, Some(false));
     assert_eq!(d.position(), (4, 0));
     d.select(0x7f, true);
-    assert_eq!(d.buffered_read(&disk, false).bit, None);
+    assert_eq!(d.buffered_read(&disk, false, 0).bit, None);
     assert_eq!(d.position(), (5, 0));
 }

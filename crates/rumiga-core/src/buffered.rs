@@ -28,6 +28,13 @@ impl Clock {
         self.random
     }
 
+    // WinUAE cfgfile.cpp defaults and disk.cpp update_jitter.
+    // Sub-line samples use the draw of the service that will close
+    // this interval. Preview on a copy so only close() consumes it.
+    const fn next_jitter(mut self) -> u8 {
+        1 + ((self.draw() >> 4) % 3) as u8
+    }
+
     // One CCK separates the disk horizontal origin from the line callback.
     // Register strobes use horizontal coordinates. Line-to-line service
     // still spans exactly one line. Keep the offset out of the DD period.
@@ -47,8 +54,9 @@ impl Io {
         if let Some(clock) = &mut self.buffered {
             let ticks = core::mem::take(&mut clock.elapsed);
             clock.until_sample = DD_CELL;
+            let jitter = clock.next_jitter();
             if !self.transmitting() {
-                self.read_batch(old, ticks);
+                self.read_batch(old, ticks, jitter);
             }
         }
         self.drive.exchange();
@@ -110,25 +118,27 @@ impl Io {
         if clock.until_sample == 0 && self.drive.running() && disk.is_some() {
             clock.elapsed -= u16::from(DD_CELL);
             clock.until_sample = DD_CELL;
-            self.read_batch(disk, u16::from(DD_CELL));
+            let jitter = clock.next_jitter();
+            self.read_batch(disk, u16::from(DD_CELL), jitter);
         }
     }
 
     pub(crate) fn close_read(&mut self, disk: Option<&Medium<'_>>, line: bool) {
         if let Some(clock) = &mut self.buffered {
+            let jitter = clock.next_jitter();
             let ticks = clock.close(line);
             if !self.transmitting() {
-                self.read_batch(disk, ticks);
+                self.read_batch(disk, ticks, jitter);
             }
         }
     }
 
-    fn read_batch(&mut self, disk: Option<&Medium<'_>>, ticks: u16) {
+    fn read_batch(&mut self, disk: Option<&Medium<'_>>, ticks: u16, jitter: u8) {
         if self.drive.running()
             && let Some(medium) = disk
         {
             for _ in 0..self.drive.read_windows(ticks) {
-                let pulse = self.drive.buffered_read(medium, self.paula.fast());
+                let pulse = self.drive.buffered_read(medium, self.paula.fast(), jitter);
                 if pulse.index {
                     self.index();
                 }

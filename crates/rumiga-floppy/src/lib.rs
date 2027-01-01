@@ -19,6 +19,7 @@ enum Store<'a> {
 pub struct Medium<'a> {
     store: Store<'a>,
     dirty: bool,
+    skip_at: Option<usize>,
 }
 impl<'a> Medium<'a> {
     #[must_use]
@@ -26,13 +27,26 @@ impl<'a> Medium<'a> {
         (words.len() == DISK_WORDS).then_some(Self {
             store: Store::Protected(words),
             dirty: false,
+            skip_at: None,
         })
     }
     pub fn writable(words: &'a mut [u16]) -> Option<Self> {
         (words.len() == DISK_WORDS).then_some(Self {
             store: Store::Writable(words),
             dirty: false,
+            skip_at: None,
         })
+    }
+    /// Mark a leading gap of this many MFM words on every track.
+    /// Only buffered image reads apply the variable skip at one third
+    /// of the gap (rounded down to an even cell).
+    #[must_use]
+    pub const fn with_index_gap(mut self, words: usize) -> Option<Self> {
+        if words == 0 || words > TRACK_WORDS {
+            return None;
+        }
+        self.skip_at = Some(words * 8 / 3 * 2);
+        Some(self)
     }
     #[must_use]
     pub const fn dirty(&self) -> bool {
@@ -73,6 +87,7 @@ impl<'a> Medium<'a> {
         Some(Medium {
             store,
             dirty: self.dirty,
+            skip_at: self.skip_at,
         })
     }
     const fn read_bit(&self, cell: usize) -> bool {
@@ -232,7 +247,7 @@ impl Drive {
     /// Consume one buffered DD sample. In slow mode a transition in the
     /// second cell postpones the next pair by one cell. See `WinUAE`
     /// 877cde8b disk.cpp getonebit. No lookahead past the current track.
-    pub const fn buffered_read(&mut self, disk: &Medium<'_>, fast: bool) -> Pulse {
+    pub const fn buffered_read(&mut self, disk: &Medium<'_>, fast: bool, jitter: u8) -> Pulse {
         if !self.motor {
             return Pulse {
                 bit: None,
@@ -249,9 +264,18 @@ impl Drive {
         let base = self.track() * TRACK_BITS;
         let first = disk.read_bit(base + self.position);
         let second = !fast && disk.read_bit(base + (self.position + 1) % TRACK_BITS);
+        let width = if fast { 1 } else { 2 };
+        let index = self.advance(width + second as usize);
+        // WinUAE disk.cpp disk_doupdate_read skips sample widths
+        // after advancing the head, without clocking the receiver.
+        if let Some(at) = disk.skip_at
+            && self.position == at
+        {
+            self.advance(jitter as usize * width);
+        }
         Pulse {
             bit: Some(first || second),
-            index: self.advance(if fast { 1 } else { 2 + second as usize }),
+            index,
         }
     }
 

@@ -87,6 +87,11 @@ run. The seed initializes the transient generator independently of the
 angular position. The service interval, sample countdown and generator
 state travel with the machine through suspension and restore.
 
+A host encoding a sector image may identify a leading index gap in MFM
+words on every track. This metadata travels with the medium through
+ejection and copying. Raw media default to no declared gap. Only buffered
+reads use this information. Never infer a gap by inspecting guest data.
+
 `insert` returns the proposed medium on failure. `eject` hands the caller
 the entire surface at the current fence. A scheduled `Input::Eject`
 disconnects the disk at its tick before a coincident cell edge. The state

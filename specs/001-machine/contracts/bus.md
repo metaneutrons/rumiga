@@ -319,6 +319,14 @@ that fraction. FAST advances one raw cell per period. Slow reads combine
 a pair of cells and skip another cell if the second contains a transition.
 This rule applies only to buffered image traversal.
 
+For a declared index gap, the WinUAE 877cde8b image reader skips one to
+three sample widths when the selected head reaches the even cell one
+third of the way into that gap. The drive owns this angular advance.
+No extra sample, time, index pulse or DMA request is produced. Use the
+disk service's existing xorshift draw for the skip. Active DMA can sample
+before service closes, so preview the draw without consuming it twice.
+This deterministic variation belongs to the image model only.
+
 Use the [DF0 probes](../../../tools/conformance/cases/disk/README.md#buffered-wordsync)
 to distinguish these clocks. No execution path accepts a target position
 or an interrupt timestamp from a reference.
