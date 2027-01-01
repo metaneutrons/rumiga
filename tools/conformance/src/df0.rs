@@ -5,7 +5,11 @@ use rumiga_core::{
     probe::{Edge, Trace},
 };
 
-pub const CASES: [(&str, &str); 16] = [
+pub const CASES: [(&str, &str); 20] = [
+    ("phasestep", include_str!("../cases/disk/phasestep.txt")),
+    ("phaseidle", include_str!("../cases/disk/phaseidle.txt")),
+    ("phasehold", include_str!("../cases/disk/phasehold.txt")),
+    ("phaseclock", include_str!("../cases/disk/phaseclock.txt")),
     ("read", include_str!("../cases/disk/read.txt")),
     ("write", include_str!("../cases/disk/write.txt")),
     ("latches", include_str!("../cases/disk/latches.txt")),
@@ -24,7 +28,7 @@ pub const CASES: [(&str, &str); 16] = [
     ("eject", include_str!("../cases/disk/eject.txt")),
 ];
 
-const SEED: u32 = 34952;
+pub const SEED: u32 = 34952;
 
 /// Initial angular position for the pinned A500 recorder.
 ///
@@ -114,6 +118,13 @@ fn blank() -> Vec<u16> {
 }
 
 fn program(name: &str) -> Vec<u8> {
+    if let Some((_, fields)) = include_str!("../roms/df0-phase.txt")
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .find(|&(key, _)| key == name)
+    {
+        return crate::pal::program(fields.split_whitespace());
+    }
     if name == "latches" {
         return rom(
             0xfc_0008,

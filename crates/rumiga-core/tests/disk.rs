@@ -359,3 +359,42 @@ fn buffered_rotation_and_word_sync_survive_a_partial_window() {
         finish(&mut c);
     }
 }
+
+// WinUAE 877cde8b custom.cpp fakehsync_handler services the disk even
+// without genlock sync. Extend phasehold beyond a u16 interval and
+// restore between callbacks, independently of the guest CPU.
+#[test]
+fn buffered_disk_keeps_time_while_raster_is_held() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut spare = ram.clone();
+    let image = vec![0xaaaa; DISK_WORDS];
+    let b = Prepared::new(A500[0], &rom, &mut ram)
+        .unwrap()
+        .with_buffered_dd(34952)
+        .with_disk(Medium::protected(&image).unwrap());
+    let mut c = MachineController::default();
+    let id = c.start(b).unwrap();
+    put(&mut c, 1000, 0xbf_d100, 0x7f00);
+    put(&mut c, 1120, 0xbf_d300, 0xff00);
+    put(&mut c, 1240, 0xbf_d100, 0x7700);
+    put(&mut c, 1504, 0xdf_f09e, 0x8100);
+    put(&mut c, 7416, 0xdf_f100, 2);
+    assert_eq!(read(&mut c, 9200, 0xdf_f006), 0x0500);
+    let (cell, phase) = c.drive().unwrap().position();
+    c.suspend().unwrap();
+    let saved = c.capture().unwrap().copy_into(&rom, &mut spare).unwrap();
+    let finish = |c: &mut MachineController<'_>| {
+        c.resume().unwrap();
+        let elapsed = 40 * 1816;
+        assert_eq!(read(c, 9200 + elapsed, 0xdf_f006), 0x0500);
+        let (after, fraction) = c.drive().unwrap().position();
+        assert_eq!(
+            (after - cell) * 56 + usize::from(fraction),
+            usize::from(phase) + 40 * 1816
+        );
+    };
+    finish(&mut c);
+    let _retired = c.change(id).unwrap().restore(saved);
+    finish(&mut c);
+}

@@ -2,7 +2,6 @@
 use rumiga_core::{
     A500, Buttons, Direction, GamePort, Input, KIB, MachineController, PortInput, Prepared, Tick,
 };
-use std::fmt::Write;
 
 /// # Panics
 /// Every input case must have a name.
@@ -107,16 +106,7 @@ pub fn observe(program: &str, floating: bool) -> Vec<String> {
     let x = fields.next().unwrap().parse().unwrap();
     let y = fields.next().unwrap().parse().unwrap();
     let buttons = fields.next().unwrap().parse().unwrap();
-    let mut words = String::new();
-    for field in fields {
-        if let Some(n) = field.strip_prefix('*') {
-            words.push_str(&"4e71 ".repeat(n.parse().unwrap()));
-        } else {
-            write!(words, "{field} ").unwrap();
-        }
-    }
-    words.push_str("60fe");
-    let rom = crate::rom(0xfc_0008, &words);
+    let rom = crate::pal::program(fields);
     let mut ram = vec![0; 512 * KIB];
     let mut board = MachineController::default();
     board

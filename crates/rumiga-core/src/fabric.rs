@@ -214,7 +214,7 @@ impl MachineState<'_> {
             Input::HsyncEnd => return self.fabric.io.sync(false, self.fabric.now),
             Input::DiskWord(v) => return self.fabric.io.receive(v),
             Input::Eject => {
-                self.fabric.io.drive.exchange();
+                self.fabric.io.exchange_drive(self.disk.as_ref());
                 self.fabric.removed = true;
                 return Reply::Applied;
             }

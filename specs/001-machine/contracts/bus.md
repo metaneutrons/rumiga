@@ -289,9 +289,20 @@ both readers. The nominal reader above remains the hardware hypothesis.
 A line trigger or disk service register strobe closes the open interval.
 Horizontal register coordinates start one CCK before the line trigger.
 Line-to-line intervals still count exactly one line. Selection alone
-does not close the interval. Within a running interval the reader checks
-whole DD periods from the last service edge. At service it consumes any
-remaining whole periods and carries the fraction. A new DMA start drops
+does not close the interval. Outside DMA, apply the current selection
+at service. During DMA also check whole DD periods from the previous
+service edge. Consume complete windows on the old surface before a live
+exchange. An unselected motor keeps turning and retains fractional time.
+The undriven receiver counts only complete DD periods within each interval.
+A selected stopped drive without DMA supplies no serial clock.
+
+A selected motor start or STEP can shift transient bits into Paula.
+The buffered clock owns its deterministic generator and the countdown
+to the next disk service while external sync holds the raster. During
+the hold, service the disk every PAL line period without advancing the
+beam or generating a sync edge. Preserve both across machine restore.
+
+At service, the spindle carries its fractional period. A new DMA start drops
 that fraction. FAST advances one raw cell per period. Slow reads combine
 a pair of cells and skip another cell if the second contains a transition.
 This rule applies only to buffered image traversal.

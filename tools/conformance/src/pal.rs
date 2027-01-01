@@ -4,6 +4,21 @@ use rumiga_core::{
     probe::{Model, Probe, Trace},
 };
 
+/// Expand the NOP spans in a cold 68000 program and append BRA.S *.
+pub(crate) fn program<'a>(fields: impl Iterator<Item = &'a str>) -> Vec<u8> {
+    use std::fmt::Write;
+    let mut words = String::new();
+    for field in fields {
+        if let Some(n) = field.strip_prefix('*') {
+            words.push_str(&"4e71 ".repeat(n.parse().unwrap()));
+        } else {
+            write!(words, "{field} ").unwrap();
+        }
+    }
+    words.push_str("60fe");
+    crate::rom(0xfc_0008, &words)
+}
+
 pub(crate) fn dma(image: &[u8], collect: impl FnMut(&Trace, PinsView)) -> Vec<String> {
     let mut ram = vec![0; 512 * KIB];
     let mut board = MachineController::default();

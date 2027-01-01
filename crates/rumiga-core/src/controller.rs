@@ -142,7 +142,7 @@ impl<'a> MachineController<'a> {
     /// Transfer a mounted medium at a settled fence.
     /// # Errors
     /// Failure returns ownership without replacing a mounted disk.
-    pub const fn insert(
+    pub fn insert(
         &mut self,
         id: Generation,
         disk: crate::Medium<'a>,
@@ -156,8 +156,8 @@ impl<'a> MachineController<'a> {
         if s.machine.disk.is_some() {
             return Err((Error::DriveOccupied, disk));
         }
+        s.machine.fabric.io.exchange_drive(None);
         s.machine.disk = Some(disk);
-        s.machine.fabric.io.drive.exchange();
         Ok(())
     }
     /// Remove DF0 or collect a scheduled ejection. The caller retains the
@@ -172,7 +172,7 @@ impl<'a> MachineController<'a> {
         }
         let disk = s.machine.disk.take().ok_or(Error::DriveEmpty)?;
         if !s.machine.fabric.removed {
-            s.machine.fabric.io.drive.exchange();
+            s.machine.fabric.io.exchange_drive(Some(&disk));
         }
         s.machine.fabric.removed = false;
         Ok(disk)

@@ -4,6 +4,8 @@
 pub use rumiga_signals::CCK;
 use rumiga_signals::{LineStrobe, Tick};
 const LINE_CCK: u16 = 227;
+/// Nominal PAL line period, including during external sync hold.
+pub const PAL_LINE_TICKS: u16 = LINE_CCK * rumiga_signals::TICKS_PER_CCK as u16;
 const SLOTS: u64 = LINE_CCK as u64;
 const STROBE: u64 = SLOTS - 1;
 const FIELD_LINES: u16 = 312;
@@ -208,7 +210,7 @@ impl Pal {
     /// in modular coordinates to avoid wrapping a near-maximum timestamp.
     #[must_use]
     pub const fn from_reset(at: Tick) -> Tick {
-        const LINE: u64 = SLOTS * CCK;
+        const LINE: u64 = PAL_LINE_TICKS as u64;
         Tick(((at.0 % LINE) + LINE - 4 * CCK) % LINE)
     }
 

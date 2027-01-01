@@ -155,14 +155,17 @@ impl Drive {
         self.phase = 0;
         self.position = 0;
     }
-    pub const fn select(&mut self, lines: u8, present: bool) {
+    /// Return the accepted rising STEP edge, including a step against
+    /// the cylinder stop. Selection is sampled before the transition.
+    pub const fn select(&mut self, lines: u8, present: bool) -> bool {
         if !self.selected() && lines & 8 == 0 {
             self.motor = lines & self.lines & 0x80 == 0;
             if !self.motor {
                 self.spin = 0;
             }
         }
-        if self.selected() && self.lines & 1 == 0 && lines & 1 != 0 {
+        let stepped = self.selected() && self.lines & 1 == 0 && lines & 1 != 0;
+        if stepped {
             if lines & 2 != 0 {
                 self.cylinder = self.cylinder.saturating_sub(1);
             } else if self.cylinder < 79 {
@@ -173,6 +176,7 @@ impl Drive {
             }
         }
         self.lines = lines;
+        stepped
     }
     #[must_use]
     pub fn status(self, disk: Option<&Medium<'_>>) -> u8 {

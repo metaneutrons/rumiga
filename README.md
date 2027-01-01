@@ -47,9 +47,10 @@ receive FIFO.
 
 The [DF0 probes](tools/conformance/cases/disk/README.md) exercise PAL DD
 rotation, sync, bidirectional DMA, CPU contention and ejection. The default
-spindle reader matches WinUAE in 11 of 16 programs. Five WORDSYNC probes
-expose different sampling times. The optional buffered DD reader matches
-all 16 programs on the measured streams. FS-UAE raises VERTB earlier
+spindle reader matches WinUAE in 11 of 20 programs. Five WORDSYNC probes
+and four receive phase probes expose different sampling times or data.
+The optional buffered DD reader matches all 20 programs on the measured
+streams. FS-UAE raises VERTB earlier
 and handles the final DMA word differently. Both references agree with
 Rumiga on disk change.
 

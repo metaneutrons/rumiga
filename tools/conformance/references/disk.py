@@ -16,6 +16,11 @@ import winuae
 
 
 def programs():
+    for line in (HERE.parent / "roms/df0-phase.txt").read_text().splitlines():
+        name, *words = line.split()
+        yield name, " ".join(
+            "4e71 " * int(word[1:]) if word.startswith("*") else word for word in words
+        )
     setup = "4e71 " * 600 + winuae.words("df0") + " "
     for name, length in (
         ("read", "8006"),
@@ -106,11 +111,7 @@ def observe(name, s):
     else:
         after("void event_doint_delay_do_ext(uae_u32 v)\n{", "irq", "v & ~intreq")
         after("uaecptr *pt = disk_getpt(true);", "grant", "nr")
-        after(
-            "if (dmal_emu_disk(r, r->dskdat & 3, (r->dskdat & 0x100) != 0, false)) {",
-            "ram",
-            "pt",
-        )
+        after(winuae.DISK_TRANSFER, "ram", "pt")
     return s
 
 

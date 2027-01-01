@@ -12,6 +12,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REVISION = "877cde8bb3df2c141b5c0847f40da7ca04b30189"
 
+DISK_TRANSFER = "if (dmal_emu_disk(r, r->dskdat & 3, (r->dskdat & 0x100) != 0, false)) {"
+
 
 def marker(kind, address="addr"):
     return (

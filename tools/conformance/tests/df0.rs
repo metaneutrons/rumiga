@@ -11,7 +11,7 @@ fn buffered_dma_and_cpu_competition() {
     assert_eq!(insertion_cell(), 29680);
     for (name, fixture) in CASES {
         let (cpu, bus, requests) = observe(name, insertion_cell(), Reader::Buffered);
-        if !name.starts_with("sync") {
+        if !name.starts_with("sync") && !name.starts_with("phase") {
             let (raw_cpu, raw_bus, raw_requests) = observe(name, insertion_cell(), Reader::Spindle);
             assert_eq!(compare(&cpu, &raw_cpu), Verdict::Exact, "{name}");
             assert_eq!(bus, raw_bus, "{name}");
@@ -30,6 +30,10 @@ fn buffered_dma_and_cpu_competition() {
             ),
             "unselected" => assert_eq!(requests, ["10528 request 1000"]),
             "eject" => assert_eq!(requests, ["43616 request 20", "566608 request 1000"]),
+            "phasestep" => assert_eq!(requests, ["43616 request 20"]),
+            "phasehold" => assert_eq!(requests, ["83784 request 20"]),
+            "phaseidle" => assert_eq!(requests, ["12728 request 1000", "43616 request 20"]),
+            "phaseclock" => assert_eq!(requests, ["14544 request 1000", "43616 request 20"]),
             "sync" => assert_eq!(requests, ["43616 request 20", "124176 request 1000"]),
             "syncshift" => assert_eq!(requests, ["43616 request 20", "124120 request 1000"]),
             "syncwrap" => assert_eq!(requests, ["43616 request 20", "123672 request 1000"]),
