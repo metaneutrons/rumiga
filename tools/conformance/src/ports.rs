@@ -7,9 +7,15 @@ use std::fmt::Write;
 /// # Panics
 /// Every input case must have a name.
 pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
-    include_str!("../roms/ports.txt")
-        .lines()
-        .map(|line| line.split_once(' ').unwrap())
+    named(include_str!("../roms/ports.txt"))
+}
+
+pub fn sync_programs() -> impl Iterator<Item = (&'static str, &'static str)> {
+    named(include_str!("../roms/sync.txt"))
+}
+
+fn named(cases: &'static str) -> impl Iterator<Item = (&'static str, &'static str)> {
+    cases.lines().map(|line| line.split_once(' ').unwrap())
 }
 
 fn events(kind: &str, x: i16, y: i16, buttons: u8) -> Vec<(Tick, Input)> {

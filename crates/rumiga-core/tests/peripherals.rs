@@ -137,3 +137,57 @@ fn pending_disk_accept_and_full_fifo_survive_suspend() {
     c.resume().unwrap();
     finish(&mut c);
 }
+/// PAL OCS `WinUAE` 877cde8b, custom.cpp `check_hsyncs_hardwired`.
+/// The two TOD inputs must run even without scripted sync or CPU activity.
+#[test]
+fn raster_drives_sync_ends_through_the_tod_pipelines() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut c = bench(&rom, &mut ram);
+    drive(&mut c, 1, Write(0xbf_e800, Lower, 0), Applied);
+    drive(&mut c, 2, Write(0xbf_d800, Upper, 0), Applied);
+    for (tick, reg, value) in [
+        (599, 0xbf_d800, 0),
+        (600, 0xbf_d800, 0x100),
+        (2519, 0xbf_d800, 0x100),
+        (2520, 0xbf_d800, 0x200),
+        (7799, 0xbf_e800, 0),
+        (7800, 0xbf_e800, 1),
+        (574_359, 0xbf_e800, 1),
+        (574_360, 0xbf_e800, 2),
+        (574_361, 0xbf_d900, 0x100),
+        (574_362, 0xbf_d800, 0x3c00),
+    ] {
+        drive(&mut c, tick, Read(reg), Data(value));
+    }
+}
+
+// WinUAE 877cde8b, PAL, no genlock. A VSYNC-end transfer already
+// launched at 7408 must finish even after external sync is selected.
+#[test]
+fn restore_pending_vertical_sync_and_held_beam() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut spare = ram.clone();
+    let mut c = bench(&rom, &mut ram);
+    drive(&mut c, 1, Write(0xbf_e800, Lower, 0), Applied);
+    drive(&mut c, 2, Write(0xbf_d800, Upper, 0), Applied);
+    drive(&mut c, 7416, Write(0xdf_f100, Both, 2), Applied);
+    c.suspend().unwrap();
+    let state = c.capture().unwrap().copy_into(&rom, &mut spare).unwrap();
+    let finish = |c: &mut MachineController<'_>| {
+        c.resume().unwrap();
+        drive(c, 7799, Read(0xbf_e800), Data(0));
+        drive(c, 7800, Read(0xbf_e800), Data(1));
+        drive(c, 9200, Read(0xdf_f006), Data(0x0500));
+        assert_eq!(c.run_for(4000).unwrap().e_edges, 100);
+        drive(c, 13201, Read(0xbf_d800), Data(0x0400));
+        drive(c, 13208, Write(0xdf_f100, Both, 0), Applied);
+        drive(c, 13216, Read(0xdf_f006), Data(0x0500));
+        drive(c, 13224, Read(0xdf_f006), Data(0x0501));
+        drive(c, 14000, Read(0xbf_d800), Data(0x0500));
+    };
+    finish(&mut c);
+    let _retired = c.change(c.generation()).unwrap().restore(state);
+    finish(&mut c);
+}

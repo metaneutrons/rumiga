@@ -144,7 +144,7 @@ fn check_stop_replay(cut: usize) {
 
 #[test]
 fn ec020_snapshot_retains_the_queue_cache_and_overlap() {
-    let image = rom(0xf8_0008, &"4e71 ".repeat(96));
+    let image = rom(0xf8_0008, &"4e71 ".repeat(160));
     let mut ram = vec![0; 512 * KIB];
     let mut spare = ram.clone();
     let mut c = MachineController::default();
@@ -165,7 +165,7 @@ fn ec020_snapshot_retains_the_queue_cache_and_overlap() {
     let mut copy = Trace::default();
     assert_eq!(first, [0; 10].map(|_| c.step_cpu(&mut copy).unwrap()));
     assert_eq!(trace.events(), copy.events());
-    for _ in 0..55 {
+    for _ in 0..128 {
         c.step_cpu(&mut copy).unwrap();
     }
     assert!(copy.overflowed());
@@ -316,4 +316,33 @@ fn unsupported_access_ends_the_probe_and_blocks_scripted_time() {
         );
         assert_eq!(c.step_cpu(&mut trace), Err(Error::InvalidTransition));
     }
+}
+
+// All sixteen 68000 longwords split into independent Chip RAM beats.
+// WinUAE 877cde8b, 68000 cycle-exact MOVEM.L, full register mask.
+#[test]
+fn single_movem_fits_the_trace_sink() {
+    let image = rom(0xfc_0008, "4cd0 ffff 4e71 4e71");
+    let mut ram = vec![0; 512 * KIB];
+    let mut board = MachineController::default();
+    let id = board
+        .start(Prepared::new(A500[0], &image, &mut ram).unwrap())
+        .unwrap();
+    board.schedule(id, Tick(1), Input::Overlay(false)).unwrap();
+    board.run_for(128).unwrap();
+    let mut trace = Trace::default();
+    board
+        .connect(id, Probe::new(Model::M68000, 0x100), &mut trace)
+        .unwrap();
+    trace.clear();
+    board.step_cpu(&mut trace).unwrap();
+    assert!(!trace.overflowed());
+    assert_eq!(
+        trace
+            .events()
+            .iter()
+            .filter(|(_, edge)| matches!(edge, Edge::Strobe(0x100..=0x13f, _)))
+            .count(),
+        32
+    );
 }

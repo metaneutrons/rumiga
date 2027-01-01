@@ -73,6 +73,10 @@ def definitions():
 def resolve(matrix, c):
     keys = {c["board"], c["disk"]}
     keys.update(f"ssd{n}" for _, n in c.get("swaps", []) if n)
+    return resolve_media(matrix, keys)
+
+
+def resolve_media(matrix, keys):
     files = {}
     for key in sorted(keys):
         var = "RUMIGA_MEDIA_" + key.upper()

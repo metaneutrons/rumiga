@@ -100,8 +100,9 @@ impl MachineState<'_> {
             let now = self.fabric.now;
             result.e_edges += u64::from(now.0.is_multiple_of(E_PERIOD));
             // Emit the completed dot before accepting bus strobes on this edge.
-            if now.0.is_multiple_of(2) {
-                let phase = rumiga_agnus::Pal::from_reset(Tick(now.0 - 2));
+            if now.0.is_multiple_of(2) && !self.fabric.io.raster.held() {
+                let phase =
+                    rumiga_agnus::Pal::from_reset(self.fabric.io.raster.phase(Tick(now.0 - 2)));
                 let dot = u16::try_from(phase.0 / 2).expect("PAL horizontal phase");
                 video(now, self.fabric.io.denise.clock(dot));
             }
@@ -116,7 +117,7 @@ impl MachineState<'_> {
             // pin view includes that write, even on a shared timestamp.
             let paula = &self.fabric.io.paula;
             let interrupts = (paula.enabled(), paula.requests());
-            if now.0.is_multiple_of(rumiga_signals::CCK) {
+            if now.0.is_multiple_of(rumiga_signals::CCK) && !self.fabric.io.raster.held() {
                 self.chip_tick(now);
             }
             if let Some((at, input)) = self.fabric.pending
@@ -130,8 +131,9 @@ impl MachineState<'_> {
         Ok(result)
     }
 
-    fn chip_tick(&mut self, now: Tick) {
+    fn chip_tick(&mut self, master: Tick) {
         use rumiga_agnus::{CCK, Pal};
+        let now = self.fabric.io.raster.phase(master);
         let io = &mut self.fabric.io;
         let data = io.copper.address().map_or(0, |address| {
             sample(&self.ram[..self.board.chip_bytes()], address as usize).expect("OCS Chip RAM")
@@ -181,7 +183,7 @@ impl MachineState<'_> {
         let free = Pal::available(next, io.copper.address().is_some(), reserved);
         // The current CPU request can only lose another slot if this
         // data phase is occupied. A successful grant ends the streak.
-        let wait = if io.cpu_slot(now) {
+        let wait = if io.cpu_slot(master) {
             0
         } else {
             io.cpu_wait.saturating_add(1)
@@ -238,7 +240,7 @@ impl MachineState<'_> {
         let reply = self.transfer_word(select, lanes, data);
         if matches!(
             select,
-            Select::Chip(_) | Select::Slow(_) | Select::Custom(_)
+            Select::Chip(_) | Select::Slow(_) | Select::Custom(_) | Select::LocalCustom(_)
         ) {
             if let Some(value) = data {
                 self.fabric.io.chip_latch = value;
@@ -269,7 +271,11 @@ impl MachineState<'_> {
                 }
                 return reply;
             }
-            Select::Custom(reg) => {
+            Select::Custom(reg) | Select::LocalCustom(reg) => {
+                if data.is_none() && matches!(reg, 0x004 | 0x006) {
+                    let (high, low) = self.fabric.io.raster.position(self.fabric.now);
+                    return Reply::Data(if reg == 4 { high } else { low });
+                }
                 let medium = if self.fabric.removed {
                     None
                 } else {
@@ -277,6 +283,7 @@ impl MachineState<'_> {
                 };
                 return self.fabric.io.custom(reg, lanes, data, medium);
             }
+            Select::EmptyExtension => return Reply::NoSelect,
             Select::Chip(i) => (chip, i),
             Select::Slow(i) => (slow, i),
             Select::Rom(i) => {

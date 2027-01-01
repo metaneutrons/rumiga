@@ -14,9 +14,11 @@ pub enum Select {
     Chip(usize),
     Slow(usize),
     Rom(usize),
+    EmptyExtension,
     CiaA(u8),
     CiaB(u8),
     Custom(u16),
+    LocalCustom(u16),
 }
 
 /// External address pins ignore the high byte of a logical CPU address.
@@ -29,10 +31,16 @@ pub const fn decode(address: u32, overlay: bool, expanded: bool) -> Option<Selec
     match pins {
         0xbf_d000..=0xbf_dfff => Some(Select::CiaB(reg)),
         0xbf_e000..=0xbf_efff => Some(Select::CiaA(reg)),
-        0xdf_f000..=0xdf_f1ff => Some(Select::Custom(u16::from_le_bytes([low, high]) & 0x01fe)),
+        // WinUAE 877cde8b memory.cpp memory_reset and fill_ce_banks.
+        // Slow RAM shadows only its populated part of the custom mirrors.
+        0xc0_0000..=0xc7_ffff if expanded => Some(Select::Slow(pins - 0xc0_0000)),
+        0xc0_0000..=0xcf_ffff => Some(Select::LocalCustom(u16::from_le_bytes([low, high]) & 0x1fe)),
+        0xd0_0000..=0xd7_ffff | 0xde_0000..=0xdf_ffff => {
+            Some(Select::Custom(u16::from_le_bytes([low, high]) & 0x1fe))
+        }
         0..=0x1f_ffff if overlay => Some(rom),
         0..=0x1f_ffff => Some(Select::Chip(pins % BANK_BYTES)),
-        0xc0_0000..=0xc7_ffff if expanded => Some(Select::Slow(pins - 0xc0_0000)),
+        0xe8_0000..=0xf7_ffff => Some(Select::EmptyExtension),
         0xf8_0000..=0xff_ffff => Some(rom),
         _ => None,
     }

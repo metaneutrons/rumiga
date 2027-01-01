@@ -166,7 +166,8 @@ impl MachineState<'_> {
             self.disk.as_mut()
         };
         let present = disk.is_some();
-        let line = rumiga_agnus::Raster::line_start(now);
+        let phase = io.raster.phase(now);
+        let line = !io.raster.held() && rumiga_agnus::Raster::line_start(phase);
         if io.buffered.is_some() && !tx {
             io.buffered_tick(disk.as_deref(), line);
             if present {
@@ -190,8 +191,11 @@ impl MachineState<'_> {
         if line {
             io.idle_sync(present);
         }
-        if now.0.is_multiple_of(CCK) && (io.dma.direction().is_some() || io.dma.occupied()) {
-            io.bus(now, &mut self.ram[..self.board.chip_bytes()]);
+        if !io.raster.held()
+            && now.0.is_multiple_of(CCK)
+            && (io.dma.direction().is_some() || io.dma.occupied())
+        {
+            io.bus(phase, &mut self.ram[..self.board.chip_bytes()]);
         }
     }
 }

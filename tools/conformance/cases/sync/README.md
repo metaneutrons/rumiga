@@ -1,0 +1,105 @@
+# PAL A500 cold start and sync pins
+
+Use a 68000, OCS, 512 KiB Chip RAM, no slow RAM and no genlock.
+The private case powers on with the ROM overlay asserted, empty DF0,
+no disk swaps and no injected input. The public probes use separate
+synthetic ROMs and the blank disk fixture from the port tests.
+
+## Reproduction
+
+Set `REF` to the [pinned Unix builder](../../references/README.md)
+and `ARCHIVE` to the original FS-UAE 3.2.35 tarball. The scripts verify
+the WinUAE 877cde8b build and FS-UAE archive before use.
+
+```sh
+cargo test --locked --test sync --test slots --test peripherals --test fences
+python3 -IB tools/conformance/references/test_cases.py
+python3 -IB tools/conformance/references/ports.py "$REF" --sync --archive "$ARCHIVE"
+```
+
+Set `RUMIGA_MEDIA_A500` privately to a 256 KiB Kickstart 34.005 ROM.
+The [media manifest](../matrix.toml) pins its SHA-256. Discovery skips
+missing media. A selected run fails if the ROM is absent or mismatched.
+
+```sh
+python3 -IB tools/conformance/references/boot.py
+python3 -IB tools/conformance/references/boot.py --ref "$REF" --fields 86
+python3 -IB tools/conformance/references/boot.py --ref "$REF" --archive "$ARCHIVE" --video
+```
+
+The WinUAE recorder checks that DF0 remains empty. Its CIA hooks only
+log incoming sync edges, keyboard bytes and interrupt state. FS-UAE
+uses an empty drive path. With `--video`, the FS-UAE CPU recording with
+the redraw hook must reproduce the recording without it. Temporary ROM
+fixtures, CPU streams and RGB buffers stay under `target/`.
+
+## Public observations
+
+The [12 programs](../../roms/sync.txt) run twice per reference. The
+recorder requires identical repeated traces, then compares the CPU
+window through entry to the terminal branch and the corresponding
+register reads. The [compact windows](windows.txt) preserve WinUAE's
+observations, including the differing reads. The live comparison exits
+nonzero on a difference.
+
+- `beam`, `long` and `pause` cover VPOSR/VHPOSR, byte lanes, LOF, and
+  BPLCON0 external sync without a signal. After release the first
+  VHPOSR read is $0207. Immediate release incorrectly gives $0209.
+- `empty` and `mirror` exercise unpopulated expansion space and custom
+  mirrors. The 68000 probe only qualifies empty extension reads with a
+  preceding ROM instruction fetch. WinUAE `memory.cpp dummy_get_safe`
+  distinguishes ROM from RAM execution. RAM open-bus behavior remains
+  unqualified. See also `memory_reset` and `fill_ce_banks`.
+- `uart`, `period` and `volume` cover idle SERDATR and register latches.
+  They do not test serial transmission or audio DMA. `writeonly` covers
+  the idle OCS read path and its write side effect in `custom_wget_1`.
+  Readback next to an active DMA transfer needs separate qualification.
+- `vertical` and `wrap` check the CIA-A and CIA-B counters through
+  the CPU port. `horiz` samples CIA-B across the transfer delay.
+
+In WinUAE `custom.cpp check_hsyncs_hardwired`, CIA-B receives the
+HSYNC trailing edge at HP 35. The measured first two edges are ticks
+280 and 2,096. CIA-A receives VSYNC end at line 5, HP 18 in short
+fields. The first two edges are 7,408 and 574,000. The board test
+checks CIA-B commits at 600 and 2,520 and CIA-A at 7,800 and 574,360.
+It also checks an in-flight transfer across suspend and external sync.
+The counter delay follows the existing [todtim hypothesis](../interrupts/README.md).
+No physical hardware was measured here.
+
+WinUAE agrees on 11 complete windows. In `horiz` the first difference
+is the dispatch at tick 464 after the read at $FC002C. WinUAE returns
+one while Rumiga still returns zero. Three reads differ in total.
+WinUAE `cia.cpp CIA_tod_event_check` compares horizontal position
+with `tod_offset` on access. The early observations remain separate
+from the measured input edges. FS-UAE differs on all 12 CPU windows
+and agrees on all reads in `mirror` and `writeonly` only.
+
+## Private cold start
+
+Time is in eighths of a CCK. The recorder compares tick, PC, SR,
+INTENA, INTREQ, D0, D1 and A7 from reset without realignment.
+Field zero precedes the first marker. Each reference supplies its
+own end tick. The candidate runs to the later bound even after a
+mismatch. CPU comparison reports the first difference per reference.
+
+The 86-marker WinUAE run matches all 1,283,310 dispatches. In the
+256-marker run the common prefix reaches 1,283,667. The last matching
+start is $FC1FA8 at tick 48,784,800 in field 86. WinUAE delivers
+keyboard byte $04 at 48,784,736 and observes CIA-A ICR1 $E8 at
+48,784,824. It enters $FC0CE2 at 48,785,040 with INTREQ $1048.
+Rumiga continues at $FC1FAE at 48,784,864 with $1040. A separate
+observation of `Trace::changes` and `Trace::events` finds the CIA-A
+interrupt at 48,793,984. The handler starts at 48,794,216 and reads
+$88 from ICR at 48,795,624 and $04 from SDR at 48,796,784. Thus the
+same byte arrives with different timing. See the [keyboard wire
+model](../ports/README.md). FS-UAE already has
+VERTB set at $FC00D8 at tick 80, the second dispatch.
+
+The last complete progressive PAL window at marker 256 shows the
+disk prompt. The host anchors each window to the observed Agnus wrap
+and uses the [Denise crop](../../src/denise.rs) starting on VPOS 26.
+At 752 by 286 Hires samples the RGB565 values match both references,
+including both copies of each row in the 752 by 572 reference output.
+No offset search, image filter or scaling is used to align the content.
+This checks one complete active picture. Earlier pictures, blanking,
+audio and booting from a disk are outside this comparison.

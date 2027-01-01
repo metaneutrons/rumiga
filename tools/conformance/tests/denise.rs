@@ -47,3 +47,29 @@ fn interpreter_emits_a_continuous_stream_without_allocating() {
     assert_eq!(next, at.0 + 2);
     assert_eq!(seen, [true; 3]);
 }
+
+// PAL viewport from cases/denise. The observed wrap moves the viewport
+// with Agnus, even when the previous field lost sync during active output.
+#[test]
+fn active_capture_requires_a_complete_field_after_wrap() {
+    use rumiga_conformance::denise::{Capture, HEIGHT, WIDTH};
+    use rumiga_core::Tick;
+    let mut capture = Capture::default();
+    let wrap = 700_008;
+    capture.dot(Tick(45_802), 0xf00);
+    capture.wrap(Tick(wrap));
+    let first = wrap + 26 * 1816 + 394;
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let at = first + (y as u64) * 1816 + (x as u64) * 2;
+            capture.dot(Tick(at), if x == 0 { 0xf00 } else { 0x00f });
+        }
+    }
+    let (n, dots) = capture.latest();
+    assert_eq!(n, 2);
+    assert_eq!(dots.len(), WIDTH * HEIGHT);
+    assert_eq!(dots[0], 0xf800);
+    assert_eq!(dots[WIDTH * HEIGHT - 1], 0x001f);
+    capture.wrap(Tick(wrap + 312 * 1816));
+    assert_eq!(capture.latest().0, 2);
+}

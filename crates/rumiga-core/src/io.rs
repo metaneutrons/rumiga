@@ -51,13 +51,14 @@ pub struct Io {
 impl Io {
     pub(crate) const fn cpu_slot(&self, now: Tick) -> bool {
         use rumiga_agnus::Pal;
-        Pal::available(
-            Pal::from_reset(now),
-            self.copper.bus().is_some(),
-            self.dma.occupied()
-                || self.sprites.view().fetch.is_some()
-                || self.bitplanes.view().fetch.is_some(),
-        ) && self.blitter.bus().is_none()
+        self.raster.held()
+            || Pal::available(
+                Pal::from_reset(self.raster.phase(now)),
+                self.copper.bus().is_some(),
+                self.dma.occupied()
+                    || self.sprites.view().fetch.is_some()
+                    || self.bitplanes.view().fetch.is_some(),
+            ) && self.blitter.bus().is_none()
     }
 
     pub(crate) const fn pins(&self) -> PinsView {
@@ -97,6 +98,11 @@ impl Io {
         let edge = cia_edge(at);
         for chip in &mut self.cia {
             chip.tick(edge);
+        }
+        // Start new transfers after advancing the existing CIA pipelines.
+        // A busy receiver ignores the extra edge.
+        if let Some(edge) = self.raster.sync_end(at) {
+            self.sync(edge == rumiga_agnus::SyncEnd::Vertical, at);
         }
         self.resolve();
     }
@@ -179,12 +185,40 @@ impl Io {
         write: Option<u16>,
         medium: Option<&crate::Medium<'_>>,
     ) -> Reply {
+        // OCS custom_wget_1 (WinUAE 877cde8b). A CPU read of a
+        // write-only port drives a write with the prior chip bus word.
+        // COPJMP has its own read path. Model idle readback here.
+        let write_only_read = lanes == Lanes::Both
+            && write.is_none()
+            && reg >= 0x020
+            && !matches!(reg, 0x088 | 0x08a);
+        let value = if write_only_read {
+            Some(self.chip_latch)
+        } else {
+            write
+        };
+        let reply = self.custom_strobe(reg, lanes, value, medium);
+        if write_only_read && reply == Reply::Applied {
+            Reply::Data(0xffff)
+        } else {
+            reply
+        }
+    }
+
+    fn custom_strobe(
+        &mut self,
+        reg: u16,
+        lanes: Lanes,
+        write: Option<u16>,
+        medium: Option<&crate::Medium<'_>>,
+    ) -> Reply {
         if let (Lanes::Both, Some(value)) = (lanes, write) {
             // A single strobe reaches both chips even for shared registers.
+            let beam = self.raster.write(reg, value);
             let display = self.denise.write(reg, value);
             let dma = self.bitplanes.write(reg, value);
             let sprite = self.sprites.write(&self.raster, reg, value);
-            if display || dma || sprite || self.blitter.write(reg, value) {
+            if beam || display || dma || sprite || self.blitter.write(reg, value) {
                 return Reply::Applied;
             }
         }
@@ -194,6 +228,21 @@ impl Io {
             (0x016, Lanes::Both, None) => {
                 self.pot_sample(false);
                 Reply::Data(self.paula.potgor())
+            }
+            (0x0a6 | 0x0b6 | 0x0c6 | 0x0d6, Lanes::Both, Some(value)) => {
+                self.paula
+                    .audio_period(usize::from((reg - 0x0a6) / 16), value);
+                Reply::Applied
+            }
+            (0x0a8 | 0x0b8 | 0x0c8 | 0x0d8, Lanes::Both, Some(value)) => {
+                self.paula
+                    .audio_volume(usize::from((reg - 0x0a8) / 16), value);
+                Reply::Applied
+            }
+            (0x018, Lanes::Both, None) => Reply::Data(Paula::idle_serdatr()),
+            (0x032, Lanes::Both, Some(value)) => {
+                self.paula.serper(value);
+                Reply::Applied
             }
             (0x034, Lanes::Both, Some(value)) => {
                 self.paula.potgo(value);

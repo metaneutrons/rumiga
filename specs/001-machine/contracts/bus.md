@@ -49,6 +49,9 @@ strobe. The 68000 port instead submits a request and waits for the hardware.
   interval uses the sample at its start, 32 ticks before the return.
   These delays are specific to this profile.
 - Drive the end of vertical sync into CIA-A and horizontal sync into CIA-B.
+  Agnus supplies both edges automatically. Scripted sync inputs inject
+  additional edges for isolated pin tests. Advance existing transfers before
+  latching a new edge at the same tick. The E-clock divider keeps its phase.
   Each TOD pipeline accepts a single pending transfer. A second pulse while
   busy leaves that transfer intact. A disk word stays in Paula until
   accepted. Both pending signals and FIFO order survive a state transfer.
@@ -84,8 +87,21 @@ for independent reads, IRQ timing limits and divergent reference behavior.
 ### PAL OCS refresh strobes
 
 Use the [cold and wrapped probes](../../../tools/conformance/cases/disk/README.md#interrupt-edges)
-for the current non-interlaced board. At the horizontal trigger, two CCK
-before the strobe slot, Agnus advances the 312-line raster. Cold power-on
+and [sync windows](../../../tools/conformance/cases/sync/README.md).
+At the horizontal trigger, two CCK before the strobe slot, Agnus advances
+the raster. A short field has 312 lines and a long field has 313. VPOSW
+sets LOF and the high vertical bit. LACE alternates parity on wrap.
+HSYNC ends at HP 35. VSYNC ends on line 5 at HP 18 in the short field
+or 132 in the long field. HP is the Agnus counter before the bus slot
+offset. VHPOSR uses a one-CCK read lookahead.
+
+With no genlock source, external synchronization in BPLCON0 inhibits
+new CIA sync edges after the two-CCK register delay. Finish the current
+line and hold the beam at HP 0. Release starts a new horizontal phase.
+Copper, display, disk grants and refresh use this phase. Master ticks,
+E cycles, pending TOD transfers and spindle rotation continue throughout.
+
+Cold power-on
 clears the vertical blank and equalization latches. Line 25 still emits
 STRVBL. After wrap, line 0 emits STRVBL, lines 1 through 8 emit STREQU,
 lines 9 through 25 emit STRVBL and the remaining lines emit STRHOR.

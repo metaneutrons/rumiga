@@ -10,10 +10,67 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import boot
 import cold
 import denise
 import ports
 import sprites
+
+
+class BootTests(unittest.TestCase):
+    def test_compare_orders_markers_and_respects_end_tick(self):
+        row = [0] * 29
+        row[5] = 8
+        marker = [1, 1]
+        one = "32 pc 0 0 0 0 0 0 0"
+        with patch("sys.stdout", new_callable=io.StringIO) as log:
+
+            def different(*lines):
+                return boot.compare([row, marker], iter(lines), 80, "test")
+
+            self.assertFalse(different(one))
+            self.assertFalse(different(one, "80 pc 0 0 0 0 0 0 0"))
+            self.assertTrue(different())
+            self.assertTrue(different(one, one))
+            self.assertTrue(different(one.replace("32", "36")))
+            self.assertIn("DIFFERENT after 0 starts", log.getvalue())
+            with self.assertRaises(ValueError):
+                boot.compare([row, [2, 1]], iter([one]), 80, "test")
+            with self.assertRaises(ValueError):
+                boot.compare([row, [1, 2]], iter([one]), 80, "test")
+
+    def test_video_rejects_a_shift_and_a_stale_capture(self):
+        with (
+            tempfile.TemporaryDirectory() as work,
+            patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            reference = Path(work) / "reference"
+            candidate = Path(work) / "candidate"
+            reference.write_bytes((3).to_bytes(4, "little") + bytes(denise.FIELD * 2))
+            candidate.write_bytes((3).to_bytes(8, "little") + bytes(denise.FIELD))
+            paths = {"test": reference}
+            self.assertFalse(boot.compare_video(candidate, paths, 3))
+            self.assertTrue(boot.compare_video(candidate, paths, 4))
+            with reference.open("r+b") as output:
+                output.seek(-1, os.SEEK_END)
+                output.write(b"\x01")
+            self.assertTrue(boot.compare_video(candidate, paths, 3))
+
+    def test_missing_rom_skips_only_discovery(self):
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("sys.stdout", new_callable=io.StringIO) as log,
+        ):
+            with patch.object(sys, "argv", ["boot.py"]):
+                self.assertEqual(boot.main(), 0)
+                self.assertIn("SKIP", log.getvalue())
+            with (
+                patch.object(sys, "argv", ["boot.py", "--ref", "."]),
+                patch("sys.stderr"),
+                self.assertRaises(SystemExit) as error,
+            ):
+                boot.main()
+            self.assertEqual(error.exception.code, 2)
 
 
 class PortTests(unittest.TestCase):

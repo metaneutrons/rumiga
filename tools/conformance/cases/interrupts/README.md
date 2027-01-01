@@ -89,8 +89,8 @@ The last shared dispatch is $FC0008 at tick 32. At $FC000A, tick 48,
 FS-UAE already has VERTB ($0020) in INTREQ. WinUAE and Rumiga read zero.
 FS-UAE `src/custom.cpp` raises the interrupt at vertical position zero.
 [WinUAE custom.cpp](https://github.com/tonioni/WinUAE/blob/877cde8bb3df2c141b5c0847f40da7ca04b30189/custom.cpp#L12225-L12228)
-uses a strobe transition. Rumiga has no raster-driven VERTB yet. Matching
-zero in this window does not qualify VERTB.
+uses a strobe transition. See the [separate VERTB probes](../disk/README.md#interrupt-edges)
+for the first and wrapped fields in Rumiga.
 
 After DDRA the dispatch at $FC04C0 occurs at 9736 in FS-UAE. Its
 `src/cia.cpp` uses the CIA event origin and `ECLOCK_DATA_CYCLE`.

@@ -41,8 +41,8 @@ def observe_fs(src):
     unit.write_text(inject(unit.read_text(), False))
 
 
-def programs():
-    for line in (HERE.parent / "roms/ports.txt").read_text().splitlines():
+def programs(suite="ports"):
+    for line in (HERE.parent / f"roms/{suite}.txt").read_text().splitlines():
         name, kind, x, y, buttons, *words = line.split()
         program = " ".join(
             "4e71 " * int(word[1:]) if word.startswith("*") else word for word in words
@@ -60,7 +60,7 @@ def programs():
         yield name, program, events, kind == "keys"
 
 
-def capture(run, tmp, prog, events, fs):
+def capture(run, tmp, prog, events, fs, *, fields=1):
     rec = run.record
     with tempfile.TemporaryDirectory(dir=tmp) as dr:
         root = Path(dr)
@@ -73,7 +73,7 @@ def capture(run, tmp, prog, events, fs):
                 + "".join(f"1 {s}\n" for s in events)
                 + "2 mouse 0 0\n"
             )
-        replay = rec.Replay(path, 3 if events else 1, "")
+        replay = rec.Replay(path, 3 if events else fields, "")
         if fs:
             rec.OUT = fs
             rec.record(root, machine, adf, replay)
@@ -166,15 +166,29 @@ def candidate(*args):
     return cases
 
 
-def compare(run, tmp, fs):
-    cases = candidate()
-    floating = candidate("--floating")
-    programs_by_name = {name: program for name, program, _, _ in programs()}
+def sync_measure(run, tmp, fs):
+    run.verify_build()
+    for name, prog, events, _ in programs("sync"):
+        for label, folder in [("WinUAE", None), ("FS-UAE", fs)]:
+            if label == "FS-UAE" and not folder:
+                continue
+            trace = capture(run, tmp, prog, events, folder, fields=2)
+            if trace != capture(run, tmp, prog, events, folder, fields=2):
+                raise ValueError(f"{name}: unstable {label}")
+            yield name, label, list(disk.dispatches(run.record, trace))
+
+
+def compare(run, tmp, fs, *, sync=False):
+    suite = "sync" if sync else "ports"
+    cases = candidate("--sync") if sync else candidate()
+    floating = None if sync else candidate("--floating")
+    programs_by_name = {name: program for name, program, _, _ in programs(suite)}
     if list(cases) != list(programs_by_name):
         raise ValueError("Missing or reordered cases")
     frozen = []
     different = False
-    for name, label, expected in measure(run, tmp, fs):
+    observations = sync_measure if sync else measure
+    for name, label, expected in observations(run, tmp, fs):
         if label == "WinUAE":
             frozen.extend([name, *disk.compact(expected)])
         actual = cases[name]
@@ -184,13 +198,14 @@ def compare(run, tmp, fs):
             name, label + " reads", reads(program, expected), reads(program, actual)
         )
         # Secondary sensitivity run. Never replace a primary verdict.
-        disk.verdict(
-            name,
-            label + " floating",
-            reads(program, expected),
-            reads(program, floating[name]),
-        )
-    if frozen != (HERE.parent / "cases/ports/windows.txt").read_text().splitlines():
+        if floating is not None:
+            disk.verdict(
+                name,
+                label + " floating",
+                reads(program, expected),
+                reads(program, floating[name]),
+            )
+    if frozen != (HERE.parent / f"cases/{suite}/windows.txt").read_text().splitlines():
         raise ValueError("WinUAE does not reproduce the frozen windows")
     return int(different)
 
@@ -199,6 +214,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ref", type=Path)
     parser.add_argument("--archive", type=Path)
+    parser.add_argument("--sync", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, str(args.ref.resolve() / "scripts/winuae"))
     import run
@@ -209,9 +225,12 @@ def main():
         root = Path(work)
         if args.archive:
             fsuae.compile_reference(
-                sys.modules["build"], args.archive, root, observe_fs
+                sys.modules["build"],
+                args.archive,
+                root,
+                None if args.sync else observe_fs,
             )
-        return compare(run, root, root if args.archive else None)
+        return compare(run, root, root if args.archive else None, sync=args.sync)
 
 
 if __name__ == "__main__":

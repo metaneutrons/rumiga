@@ -66,3 +66,27 @@ fn reset_and_wrapped_fields_drive_distinct_strobe_sequences() {
     assert_eq!(&strobes[320..337], &[VerticalBlank; 17]);
     assert_eq!(strobes[337], Horizontal);
 }
+
+// WinUAE 877cde8b custom.cpp check_hsyncs_hardwired. The second
+// field of a laced pair has a half-line offset and an extra scanline.
+#[test]
+fn sync_edges_follow_the_field_parity() {
+    use rumiga_agnus::{Raster, SyncEnd};
+    let mut beam = Raster::default();
+    assert!(beam.write(0x100, 4));
+    let mut vertical = Vec::new();
+    let mut horizontal = 0;
+    for t in (8..=625 * 1816 + 7408).step_by(8) {
+        let _ = beam.clock(Tick(t));
+        match beam.sync_end(Tick(t)) {
+            Some(SyncEnd::Vertical) => vertical.push(t),
+            Some(SyncEnd::Horizontal) => {
+                assert_eq!(t, horizontal * 1816 + 280);
+                horizontal += 1;
+            }
+            None => {}
+        }
+    }
+    assert_eq!(vertical, [7408, 312 * 1816 + 8320, 625 * 1816 + 7408]);
+    assert_eq!(horizontal, 629);
+}

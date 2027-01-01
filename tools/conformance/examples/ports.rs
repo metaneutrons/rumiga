@@ -1,15 +1,26 @@
-use rumiga_conformance::ports::{observe, programs};
+use rumiga_conformance::ports::{observe, programs, sync_programs};
 use std::io::{BufWriter, Write};
 fn main() -> std::io::Result<()> {
-    let floating = match std::env::args().nth(1).as_deref() {
-        None => false,
+    let arg = std::env::args().nth(1);
+    let floating = match arg.as_deref() {
+        None | Some("--sync") => false,
         Some("--floating") => true,
-        _ => panic!("expected --floating or no arguments"),
+        _ => panic!("expected --sync, --floating or no arguments"),
     };
     let mut out = BufWriter::new(std::io::stdout().lock());
-    for (name, program) in programs() {
+    let mut emit = |name: &str, program: &str| -> std::io::Result<()> {
         for row in observe(program, floating) {
             writeln!(out, "{name} {row}")?;
+        }
+        Ok(())
+    };
+    if arg.as_deref() == Some("--sync") {
+        for (name, program) in sync_programs() {
+            emit(name, program)?;
+        }
+    } else {
+        for (name, program) in programs() {
+            emit(name, program)?;
         }
     }
     out.flush()

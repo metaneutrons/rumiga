@@ -72,3 +72,23 @@ fn fifo_only_retires_words_on_accept() {
     }
     assert_eq!(p.take_word(), None);
 }
+
+#[test]
+fn idle_serial_and_audio_registers() {
+    let mut p = Paula::default();
+    assert_eq!(Paula::idle_serdatr(), 0x3800);
+    p.serper(0x0174);
+    assert_eq!(p.serial_format(), (373, 8));
+    p.serper(0x8002);
+    assert_eq!(p.serial_format(), (3, 9));
+    for (n, (period, volume)) in [(1, 0), (256, 63), (0, 65), (0xffff, 0xff80)]
+        .into_iter()
+        .enumerate()
+    {
+        p.audio_period(n, period);
+        p.audio_volume(n, volume);
+    }
+    assert_eq!(p.audio_periods(), [1, 256, 0, 65535]);
+    assert_eq!(p.audio_volumes(), [0, 63, 64, 0]);
+    assert_eq!(p.requests(), 0);
+}

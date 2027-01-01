@@ -42,9 +42,55 @@ pub struct Paula {
     used: u8,
     serial: disk::Serial,
     pots: pot::Pots,
+    serper: u16,
+    period: [u16; 4],
+    volume: [u8; 4],
 }
 
 impl Paula {
+    /// `AUDxPER` is writable even with DMA disabled. No sample transfer
+    /// starts on a period write. See `WinUAE` 877cde8b audio.cpp `AUDxPER`.
+    /// # Panics
+    /// Channel must be in 0..4.
+    pub const fn audio_period(&mut self, channel: usize, value: u16) {
+        self.period[channel] = value;
+    }
+
+    #[must_use]
+    pub const fn audio_periods(&self) -> [u16; 4] {
+        self.period
+    }
+
+    /// `AUDxVOL` is seven bits with bit six forcing full volume.
+    /// See `WinUAE` 877cde8b audio.cpp `update_volume`.
+    /// # Panics
+    /// Channel must be in 0..4.
+    pub fn audio_volume(&mut self, channel: usize, value: u16) {
+        self.volume[channel] = (value.to_le_bytes()[0] & 127).min(64);
+    }
+    #[must_use]
+    pub const fn audio_volumes(&self) -> [u8; 4] {
+        self.volume
+    }
+
+    /// Latch the UART period and nine-bit selector. No external serial
+    /// endpoint or transmit shifter is populated in this profile.
+    pub const fn serper(&mut self, value: u16) {
+        self.serper = value;
+    }
+
+    /// Divider in CCK and data length, excluding start and stop bits.
+    #[must_use]
+    pub const fn serial_format(&self) -> (u16, u8) {
+        ((self.serper & 0x7fff) + 1, 8 + (self.serper >> 15) as u8)
+    }
+
+    /// `WinUAE` 877cde8b serial.cpp SERDATR. Idle RXD, TBE and TSRE.
+    #[must_use]
+    pub const fn idle_serdatr() -> u16 {
+        0x0800 | 0x2000 | 0x1000
+    }
+
     /// Clock the external and software paths before accepting new strobes.
     pub fn tick(&mut self) {
         self.disk_tick();

@@ -169,7 +169,7 @@ impl Copper {
                 self.restart = Some((list, delay - 1));
             }
         }
-        if Raster::line_start(at) && raster.line == 0 {
+        if raster.field_start(at) {
             self.restart = Some((0, 2));
         }
         if !active || reserved {

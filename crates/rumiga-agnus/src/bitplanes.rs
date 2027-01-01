@@ -122,10 +122,11 @@ impl Bitplanes {
         (enabled && u16::from(plane) <= limit).then_some(Selection { plane, modulo })
     }
 
-    fn compare(&mut self, h: u16, line: u16) {
+    fn compare(&mut self, h: u16, raster: &Raster) {
+        let line = raster.line;
         let [first, last] = self.vertical;
         let end = u16::from(last) | if last < 128 { 0x100 } else { 0 };
-        if line == end || line == super::FIELD_LINES - 1 {
+        if line == end || line == raster.lines() - 1 {
             self.inside = false;
         } else if line == u16::from(first) {
             self.inside = true;
@@ -184,7 +185,7 @@ impl Bitplanes {
             }
         });
         self.bus.selected = self.select(control.bitplanes());
-        self.compare(Raster::horizontal(at), raster.line);
+        self.compare(Raster::horizontal(at), raster);
         self.enabled = control.bitplanes();
     }
 }

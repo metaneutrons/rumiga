@@ -1,7 +1,8 @@
 # Rumiga
 
 A portable Amiga motherboard simulator in Rust, in development for 1.0.0.
-There is no bootable emulator yet.
+The PAL A500 can cold-start a
+private Kickstart 1.3 ROM and reach the disk prompt in the headless harness.
 
 ## Run the board and CPU probes
 
@@ -89,9 +90,12 @@ windows. Its register reads agree in 7 programs with mouse pull-ups and
 24 with port-zero pull-ups disconnected. Both references agree with
 Rumiga on all 11 reads in the acknowledged key press and release test.
 
-The [workload definitions](tools/conformance/cases/README.md)
-freeze five private runs and two independent holdouts. Full raster-driven
-sync and a bootable system are still pending.
+The [cold-start and sync probes](tools/conformance/cases/sync/README.md)
+exercise automatic CIA-A and CIA-B time-of-day inputs. With DF0 empty,
+the active picture at field 256 matches both references. The CPU trace
+diverges from WinUAE during keyboard startup and from FS-UAE on the
+first VERTB observation. The [disk workloads](tools/conformance/cases/README.md)
+and two independent holdouts have separate qualification criteria.
 
 ## Architecture
 

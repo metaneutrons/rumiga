@@ -28,29 +28,35 @@ impl Probe {
 // A four-plane hires window can hold the CPU across 160 consecutive
 // transfers. Allow a full PAL line of slot changes plus edge transitions.
 const PIN_CHANGES: usize = 256;
+// MOVEM.L can transfer 32 words plus a trailing read and prefetch.
+// Each beat can emit a request, grant, strobe and IPL sample.
+const CPU_EDGES: usize = 192;
 
 /// A bounded diagnostic sink. The pin buffer is allocated at construction
 /// or explicit clone. Saturation is reported without stopping time.
 #[derive(Clone)]
 pub struct Trace {
-    records: [(Tick, Edge); 128],
+    records: [(Tick, Edge); CPU_EDGES],
     changes: Box<[(Tick, PinsView)]>,
     changed: usize,
     used: usize,
     overflow: bool,
     pub initial: Option<Registers>,
+    /// Last Agnus vertical wrap since the trace was cleared.
+    pub field_start: Option<Tick>,
     /// INTENA and INTREQ at the last tick before its DMA register write.
     pub dispatch_interrupts: Option<(u16, u16)>,
 }
 impl Default for Trace {
     fn default() -> Self {
         Self {
-            records: [(Tick(0), Edge::Sample(0)); 128],
+            records: [(Tick(0), Edge::Sample(0)); CPU_EDGES],
             changes: vec![(Tick(0), PinsView::default()); PIN_CHANGES].into_boxed_slice(),
             changed: 0,
             used: 0,
             overflow: false,
             initial: None,
+            field_start: None,
             dispatch_interrupts: None,
         }
     }
@@ -61,6 +67,7 @@ impl Trace {
         self.changed = 0;
         self.overflow = false;
         self.initial = None;
+        self.field_start = None;
         self.dispatch_interrupts = None;
     }
     #[must_use]
@@ -93,6 +100,7 @@ pub(crate) struct Engine {
     cpu: Cpu,
     config: Probe,
     failed: bool,
+    rom_fetch: bool,
 }
 
 struct Port<'s, 'a, V> {
@@ -101,6 +109,7 @@ struct Port<'s, 'a, V> {
     config: Probe,
     trace: &'s mut Trace,
     fault: Option<Error>,
+    rom_fetch: bool,
 }
 
 impl MachineState<'_> {
@@ -119,6 +128,7 @@ impl MachineState<'_> {
             config,
             trace,
             fault: None,
+            rom_fetch: false,
         };
         let cpu = Cpu::reset(&mut port, config.model, config.operand);
         let fault = port.fault;
@@ -127,6 +137,7 @@ impl MachineState<'_> {
             cpu,
             config,
             failed: fault.is_some(),
+            rom_fetch: port.rom_fetch,
         });
         if let Some(error) = fault {
             return Err(error);
@@ -148,8 +159,10 @@ impl MachineState<'_> {
                 config: engine.config,
                 trace,
                 fault: None,
+                rom_fetch: engine.rom_fetch,
             };
             let step = engine.cpu.step(&mut port);
+            engine.rom_fetch = port.rom_fetch;
             port.fault
                 .map_or_else(|| step.map_err(Error::MissingEdge), Err)
         };
@@ -181,7 +194,11 @@ impl<V: FnMut(Tick, u16)> Port<'_, '_, V> {
                 let lanes = if high { Lanes::Upper } else { Lanes::Lower };
                 let data = self.drive_word(
                     select,
-                    lanes,
+                    if matches!(select, Select::Custom(_) | Select::LocalCustom(_)) {
+                        Lanes::Both
+                    } else {
+                        lanes
+                    },
                     writing.then_some(u16::from_be_bytes([b3, b3])),
                 );
                 u32::from(data.to_be_bytes()[usize::from(!high)])
@@ -238,6 +255,9 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
                 .machine
                 .advance_observed(dt, &mut self.video, |tick, io, interrupts| {
                     self.trace.dispatch_interrupts = Some(interrupts);
+                    if tick.0.is_multiple_of(CCK) && io.raster.field_start(io.raster.phase(tick)) {
+                        self.trace.field_start = Some(tick);
+                    }
                     let pins = io.pins();
                     self.trace.change(tick, last, pins);
                     last = pins;
@@ -276,9 +296,9 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
             self.fault = Some(Error::UnsupportedPort);
             return 0;
         }
-        // A vector probe binds its ROM independently of the overlay pin.
+        // Cold start uses Gary overlay. Only a detached RAM fixture needs a vector alias.
         // Latch the word select before waiting for a grant or E phase.
-        let address = if a.kind == Kind::Vector {
+        let address = if a.kind == Kind::Vector && !self.machine.fabric.overlay {
             0xfc_0000 + a.addr
         } else {
             a.addr
@@ -290,6 +310,9 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
         if a.kind == Kind::Vector {
             return self.transfer(Access { addr: address, ..a }, select);
         }
+        if a.kind == Kind::Fetch {
+            self.rom_fetch = matches!(select, Select::Rom(_));
+        }
         let release = match select {
             Select::CiaA(_) | Select::CiaB(_)
                 if self.config.model == Model::M68000 && a.width != Width::Long =>
@@ -297,7 +320,11 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
                 self.idle(cia_wait(self.now()));
                 CIA_RELEASE
             }
-            Select::Custom(_) if self.config.model != Model::M68000 || a.width != Width::Word => {
+            Select::Custom(_) | Select::LocalCustom(_)
+                if self.config.model != Model::M68000
+                    || a.width == Width::Long
+                    || (a.width == Width::Byte && a.kind == Kind::Write) =>
+            {
                 self.fault = Some(Error::UnsupportedPort);
                 return 0;
             }
@@ -305,7 +332,17 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
                 self.chip_address(a.addr);
                 CCK
             }
-            Select::Rom(_) if self.config.model == Model::M68000 => {
+            // WinUAE 877cde8b memory.cpp dummy_get_safe, 68000 ROM
+            // execution. The absent expansion completes on the local bus.
+            Select::EmptyExtension
+                if self.config.model == Model::M68000 && self.rom_fetch && a.kind == Kind::Read =>
+            {
+                self.idle(CCK);
+                self.observe(Edge::Strobe(a.addr, 0));
+                self.idle(CCK);
+                return 0;
+            }
+            Select::LocalCustom(_) | Select::Rom(_) if self.config.model == Model::M68000 => {
                 self.idle(CCK);
                 CCK
             }
