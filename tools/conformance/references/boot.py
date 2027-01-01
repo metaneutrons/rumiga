@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import blocks
 import cold
 import denise
 import fsuae
@@ -199,36 +200,9 @@ def first_read(log):
     return False
 
 
-def observe_ram(name, source):
-    anchor = winuae.DISK_TRANSFER
-    if name != "custom" or source.count(anchor) != 1:
-        raise ValueError("Unexpected WinUAE disk transfer hook")
-    return source.replace(
-        anchor,
-        anchor
-        + '\n fprintf(stderr,"RAM %llu %x %04x\\n",(unsigned long long)(get_cycles()*8/CYCLE_UNIT),pt,(unsigned)last_custom_value & 65535);',
-    )
-
-
-def capture_read(run, root, machine, disk, extra):
-    # The 188-field interval includes just the first read, before any input.
-    probe = root / "read"
-    probe.mkdir()
-    winuae.instrument(run.OUT, probe, observe_ram, ("custom",))
-    with patch.object(run, "BINARY", probe / "winuae"):
-        trace = run.capture(
-            probe, probe, machine, disk, run.record.Replay(None, 188, ""), False, extra
-        )
-    if (
-        cold.digest(trace)
-        != "0010520ef716fc4140e1d9578e5e283e43de7c02a23518d9e1b96174fac3745a"
-    ):
-        raise ValueError("Unexpected WinUAE 188-field CPU trace with disk observer")
-    with (probe / "winuae.log").open(errors="replace") as log:
-        writes = [line.strip() for line in log if line.startswith("RAM ")]
-    if len(writes) != 7358:
-        raise ValueError("Incomplete WinUAE first read")
-    return writes
+def first_words(stream):
+    _, words = next(blocks.reads(stream), (None, []))
+    return [f"RAM {tick} {address:x} {word:04x}" for tick, address, word in words]
 
 
 def compare_read(expected, actual):
@@ -291,6 +265,7 @@ def measure(
     machine = dataclasses.replace(run.A500, rom=rom)
     disk = None
     options = []
+    logs = {}
     if stock:
         run.verify_build()
         disk = files[stock["disk"]]
@@ -301,8 +276,10 @@ def measure(
         if buffered:
             options.append("--buffered")
         verify_drive(run, root, extra)
-        writes = capture_read(run, root, machine, disk, extra)
-        trace = run.capture(root, root, machine, disk, replay, False, extra)
+        logs["WinUAE"] = root / "win.dma"
+        trace = blocks.capture_win(
+            run, root, machine, disk, replay, extra, logs["WinUAE"]
+        )
         pixels = run.capture(root, root, machine, disk, replay, True, extra)
     else:
         replay = record.Replay(None, fields, "")
@@ -311,7 +288,10 @@ def measure(
     windows = {"WinUAE": pixels}
     if archive:
         fsuae.compile_reference(
-            sys.modules["build"], archive, root, denise.video if video else None
+            sys.modules["build"],
+            archive,
+            root,
+            blocks.observe_fs if stock else denise.video if video else None,
         )
         record.OUT = root / "plain" if video else root
         if stock:
@@ -321,11 +301,16 @@ def measure(
         if video:
             record.OUT = root
             tapped = root / "tapped"
-            record.record(tapped, machine, disk, replay)
+            env = {}
+            if stock:
+                logs["FS-UAE"] = root / "fs.dma"
+                env["RUMIGA_DISK_LOG"] = str(logs["FS-UAE"])
+            with patch.dict(os.environ, **env):
+                record.record(tapped, machine, disk, replay)
             if cold.digest(tapped / record.reference_name(False)) != cold.digest(
                 traces["FS-UAE"]
             ):
-                raise ValueError("Video observer changed FS-UAE dispatches")
+                raise ValueError("Observers changed FS-UAE dispatches")
             record.record(root, machine, disk, replay, pixels=True)
             windows["FS-UAE"] = root / record.reference_name(True)
     limits = {
@@ -360,9 +345,14 @@ def measure(
     dma_difference = stock is not None and first_read(result.stderr)
     if stock and not result.returncode:
         captured = root / "window.dma"
-        dma_difference |= compare_read(
-            writes, captured.read_text().splitlines() if captured.exists() else []
-        )
+        for name, log in logs.items():
+            with log.open() as expected, captured.open() as actual:
+                dma_difference |= blocks.compare(name, expected, actual)
+            if name == "WinUAE":
+                with log.open() as expected, captured.open() as actual:
+                    dma_difference |= compare_read(
+                        first_words(expected), first_words(actual)
+                    )
     return check(
         record, root, traces, windows, limits, fields, stock, video, result.returncode
     ) or int(dma_difference)

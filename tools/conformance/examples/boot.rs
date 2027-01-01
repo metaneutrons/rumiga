@@ -32,7 +32,7 @@ struct Replay {
     active: bool,
     address: u32,
     pending_read: Option<(u32, u16)>,
-    first_read: Vec<(u64, u32, u16)>,
+    writes: Option<BufWriter<std::fs::File>>,
     inputs: std::collections::VecDeque<(u64, PortInput)>,
     points: std::collections::VecDeque<u64>,
 }
@@ -57,7 +57,7 @@ impl Replay {
     }
 
     fn finish(
-        self,
+        mut self,
         video: &rumiga_conformance::denise::Capture,
         path: Option<&Path>,
     ) -> Result<(), String> {
@@ -66,15 +66,8 @@ impl Replay {
         }
         if let Some(path) = path {
             save(path, video, video.latest().0)?;
-            if self.dma != 0 {
-                let file =
-                    std::fs::File::create(path.with_extension("dma")).map_err(|e| e.to_string())?;
-                let mut first = BufWriter::new(file);
-                for (tick, address, word) in self.first_read {
-                    writeln!(first, "RAM {tick} {address:x} {word:04x}")
-                        .map_err(|e| e.to_string())?;
-                }
-                first.flush().map_err(|e| e.to_string())?;
+            if let Some(log) = self.writes.as_mut() {
+                log.flush().map_err(|e| e.to_string())?;
             }
         }
         Ok(())
@@ -110,6 +103,15 @@ impl Replay {
             let active = p.disk.direction.is_some();
             if active && !self.active {
                 self.dma += 1;
+                let surface_track = board.drive().ok_or("missing drive")?.track();
+                if let Some(log) = self.writes.as_mut() {
+                    writeln!(
+                        log,
+                        "START {} {surface_track} {} {:x}",
+                        t.0, p.disk.remaining, p.disk.address
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
                 eprintln!(
                     "disk {} tick {} field {} {:?} words {} address {:x} track {}",
                     self.dma,
@@ -118,20 +120,22 @@ impl Replay {
                     p.disk.direction,
                     p.disk.remaining,
                     p.disk.address,
-                    board.drive().ok_or("missing drive")?.track()
+                    surface_track
                 );
             }
-            if self.dma == 1 && self.active && self.address != p.disk.address {
+            if self.active && self.address != p.disk.address {
                 let (address, word) = self.pending_read.take().ok_or("missing disk read grant")?;
                 if address != self.address {
                     return Err("disk grant and pointer disagree".into());
                 }
-                self.first_read.push((t.0, address, word));
+                if let Some(log) = self.writes.as_mut() {
+                    writeln!(log, "RAM {} {address:x} {word:04x}", t.0)
+                        .map_err(|e| e.to_string())?;
+                }
             }
             // Sample the FIFO head before retirement exposes its successor.
             // A CPU instruction can span several disk grants.
-            if self.dma == 1
-                && let Some(beat) = p.disk.pending
+            if let Some(beat) = p.disk.pending
                 && beat.direction == rumiga_core::DiskDirection::Read
             {
                 self.pending_read =
@@ -184,6 +188,11 @@ fn main() -> Result<(), String> {
             .set_disk_cell(rumiga_conformance::df0::insertion_cell())
             .map_err(|e| format!("{e:?}"))?;
         replay.load(&mut args)?;
+        if let Some(path) = &path {
+            let file =
+                std::fs::File::create(path.with_extension("dma")).map_err(|e| e.to_string())?;
+            replay.writes = Some(BufWriter::new(file));
+        }
     }
     match (args.next(), args.next()) {
         (None, None) => {}

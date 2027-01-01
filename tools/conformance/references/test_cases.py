@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import blocks
 import boot
 import cold
 import denise
@@ -19,6 +20,27 @@ import tod
 
 
 class BootTests(unittest.TestCase):
+    def test_later_reads_keep_ordinal_and_actual_length(self):
+        # Both programmed lengths are two. The last word can be dropped
+        # on an empty FIFO, so do not infer boundaries from DSKLEN.
+        first = ["START 10 0 2 1000", "RAM 20 1000 aaaa"]
+        second = ["START 30 1 2 1000", "RAM 40 1000 aaaa", "RAM 50 1002 5555"]
+        ref = first + second
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertFalse(blocks.compare("test", ref, ref))
+            self.assertEqual(boot.first_words(ref), first[1:])
+            for candidate in (first, ref[:-1], second + first, ref + second):
+                self.assertTrue(blocks.compare("test", ref, candidate))
+            for change in ("RAM 51 1002 5555", "RAM 50 1004 5555", "RAM 50 1002 5554"):
+                self.assertTrue(blocks.compare("test", ref, [*ref[:-1], change]))
+            self.assertIn("block 2 data 1", out.getvalue())
+            self.assertTrue(
+                blocks.compare("test", ref, first + ["START 31 1 2 1000", *second[1:]])
+            )
+            for invalid in ([], first[1:], first + ["RAM 21 1002 12345"]):
+                with self.assertRaises(ValueError):
+                    blocks.compare("test", invalid, invalid)
+
     def test_compare_orders_markers_and_respects_end_tick(self):
         row = [0] * 29
         row[5] = 8
