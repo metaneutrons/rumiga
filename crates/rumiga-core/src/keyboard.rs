@@ -1,7 +1,10 @@
 //! External A500 keyboard line source. Hardware Reference Manual, Appendix G,
 //! Keyboard Communications, Out-of-Sync Condition and Power-Up Sequence.
 //! The wire time is independent of CPU dispatches and horizontal sync.
+use rumiga_cia::SerialPins;
+
 const PAL_HZ: u64 = 3_546_895 * rumiga_signals::CCK;
+const THIRD: u64 = PAL_HZ / 50_000;
 const ACK_MIN: u64 = PAL_HZ.div_ceil(1_000_000);
 const TIMEOUT: u64 = (143 * PAL_HZ).div_ceil(1000);
 const CAPACITY: usize = 16;
@@ -29,6 +32,7 @@ enum Packet {
 
 #[derive(Clone, Copy, Default)]
 pub struct Keyboard {
+    pins: SerialPins,
     poll: Option<Poll>,
     phase: Phase,
     packet: Packet,
@@ -121,6 +125,7 @@ impl Keyboard {
         } else {
             Phase::Start
         };
+        self.pins = SerialPins::default();
         self.wait = 0;
     }
 
@@ -145,17 +150,18 @@ impl Keyboard {
 
     fn start(&mut self) {
         self.data = self.encoded();
+        self.pins.sp = self.data & 0x80 != 0;
         // Power-on and resynchronization clock one logical one per attempt.
         self.bits = if self.packet == Packet::Sync { 1 } else { 8 };
         self.phase = Phase::Low;
         self.delay();
     }
 
-    /// Return the SP level only at a rising CNT edge.
-    pub(crate) fn tick(&mut self, host_low: bool) -> Option<bool> {
+    /// Keyboard contribution to the two pulled-up lines.
+    pub(crate) fn tick(&mut self, host_low: bool) -> SerialPins {
         if host_low {
             self.ack = self.ack.saturating_add(1);
-            return None;
+            return self.pins;
         }
         if self.ack != 0 {
             if self.ack >= ACK_MIN && self.phase == Phase::Waiting {
@@ -165,18 +171,31 @@ impl Keyboard {
         }
         if self.wait != 0 {
             self.wait -= 1;
+            if self.phase == Phase::Waiting {
+                // Release SP after the hold interval. Set up one sync bit
+                // before timeout, keeping the rising-to-rising period fixed.
+                if self.wait == TIMEOUT - THIRD {
+                    self.pins.sp = true;
+                } else if self.wait == 2 * THIRD {
+                    self.pins.sp = false;
+                } else if self.wait == THIRD {
+                    self.pins.cnt = false;
+                }
+            }
             if self.wait != 0 {
-                return None;
+                return self.pins;
             }
         }
         match self.phase {
             Phase::Start => self.start(),
             Phase::Idle => {}
             Phase::Low => {
+                self.pins.cnt = false;
                 self.phase = Phase::Rise;
                 self.delay();
             }
             Phase::Rise => {
+                self.pins.cnt = true;
                 self.bits -= 1;
                 if self.bits == 0 {
                     self.phase = Phase::Waiting;
@@ -185,10 +204,10 @@ impl Keyboard {
                     self.phase = Phase::Release;
                     self.delay();
                 }
-                return Some(self.data & 0x80 != 0);
             }
             Phase::Release => {
                 self.data <<= 1;
+                self.pins.sp = self.data & 0x80 != 0;
                 self.phase = Phase::Low;
                 self.delay();
             }
@@ -199,10 +218,10 @@ impl Keyboard {
                 // One sync edge per timeout, measured from the preceding edge.
                 self.packet = Packet::Sync;
                 self.wait = TIMEOUT;
-                return Some(false);
+                self.pins.cnt = true;
             }
         }
-        None
+        self.pins
     }
 }
 #[cfg(test)]
@@ -233,15 +252,21 @@ mod tests {
         assert_eq!(k.service(false), Some(4));
     }
 
+    fn rise(k: &mut Keyboard, ack: bool) -> Option<bool> {
+        let before = k.pins;
+        let pins = k.tick(ack);
+        (!before.cnt && pins.cnt).then_some(pins.sp)
+    }
+
     fn next(k: &mut Keyboard) -> bool {
-        (0..20_000).find_map(|_| k.tick(false)).expect("CNT edge")
+        (0..20_000).find_map(|_| rise(k, false)).expect("CNT edge")
     }
 
     fn acknowledge(k: &mut Keyboard) {
         for _ in 0..ACK_MIN {
-            assert_eq!(k.tick(true), None);
+            assert_eq!(rise(k, true), None);
         }
-        assert_eq!(k.tick(false), None);
+        assert_eq!(rise(k, false), None);
     }
 
     fn byte(k: &mut Keyboard) -> u8 {
@@ -255,10 +280,12 @@ mod tests {
         // Appendix G. 40 us to the first rising edge. No MCU self-test delay.
         let first = 1 + 2 * super::PAL_HZ / 50_000;
         for tick in 1..=first + 7 * TIMEOUT {
-            if let Some(level) = k.tick(false) {
-                assert!(!level);
+            let before = k.pins;
+            let pins = k.tick(false);
+            cia.serial_input(pins);
+            if !before.cnt && pins.cnt {
+                assert!(!pins.sp);
                 assert!(tick >= first && (tick - first).is_multiple_of(TIMEOUT));
-                cia.cnt_rise(level);
                 if tick < first + 7 * TIMEOUT {
                     assert_eq!(cia.peek(13), Some(0));
                 }
@@ -273,12 +300,12 @@ mod tests {
         let mut k = Keyboard::default();
         assert!(!next(&mut k));
         for _ in 1..TIMEOUT {
-            assert_eq!(k.tick(false), None);
+            assert_eq!(rise(&mut k, false), None);
         }
-        assert_eq!(k.tick(false), Some(false));
+        assert_eq!(rise(&mut k, false), Some(false));
         // A brief glitch is not a handshake.
-        k.tick(true);
-        assert!((0..20000).all(|_| k.tick(false).is_none()));
+        rise(&mut k, true);
+        assert!((0..20000).all(|_| rise(&mut k, false).is_none()));
         acknowledge(&mut k);
         assert_eq!(byte(&mut k), 4);
         acknowledge(&mut k);
@@ -288,9 +315,9 @@ mod tests {
         k.enqueue(0xa0);
         assert_eq!(byte(&mut k), 0xbf);
         for _ in 1..TIMEOUT {
-            assert_eq!(k.tick(false), None);
+            assert_eq!(rise(&mut k, false), None);
         }
-        assert_eq!(k.tick(false), Some(false));
+        assert_eq!(rise(&mut k, false), Some(false));
         acknowledge(&mut k);
         assert_eq!(byte(&mut k), 0x0c);
         acknowledge(&mut k);
@@ -298,6 +325,6 @@ mod tests {
         acknowledge(&mut k);
         assert_eq!(byte(&mut k), 0xbe);
         acknowledge(&mut k);
-        assert!((0..20000).all(|_| k.tick(false).is_none()));
+        assert!((0..20000).all(|_| rise(&mut k, false).is_none()));
     }
 }

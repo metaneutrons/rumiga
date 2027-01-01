@@ -6,6 +6,26 @@ pub const CCK: u64 = TICKS_PER_CCK as u64;
 /// Nominal raw DD cell at PAL speed. ADKCON selects the receiver divisor.
 pub const DD_CELL: u8 = 7 * TICKS_PER_CCK;
 pub const E_PERIOD: u64 = 5 * CCK;
+pub const E_SYNC: u64 = CCK;
+pub const E_SETUP: u64 = 2 * CCK;
+
+/// Shared E landmarks for the bus decoder and the CIA pipelines.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EPhase {
+    Sync,
+    Data,
+    Between,
+}
+impl EPhase {
+    #[must_use]
+    pub const fn at(tick: Tick) -> Self {
+        match tick.0 % E_PERIOD {
+            E_SYNC => Self::Sync,
+            t if t == E_SYNC + E_SETUP => Self::Data,
+            _ => Self::Between,
+        }
+    }
+}
 
 #[derive(Debug, Default, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
 pub struct Tick(pub u64);

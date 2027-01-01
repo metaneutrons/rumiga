@@ -36,7 +36,7 @@ mod fabric;
 mod io;
 mod keyboard;
 mod ports;
-pub use io::PinsView;
+pub use io::{PinsView, SerialView};
 pub use ports::{Buttons, Direction, GamePort, PortInput};
 mod state;
 

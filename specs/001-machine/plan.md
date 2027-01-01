@@ -69,7 +69,10 @@ dispatched. No shared mutable machine handles or one thread per chip.
   tested against traces. A grant reserves a word. The actual RAM strobe
   commits the transfer. Any distinct pointer or count edge must have a named
   owner and test. DSKBLK reaches Paula's interrupt logic separately.
-- **Interrupt.** A CIA asserts its pin, wiring routes it to the relevant
+- **Interrupt.** The keyboard drives SP and CNT. The CIA resolves the
+  pins, clocks its timers and shift register, and synchronizes completed
+  transfers. Gary and the CIA use the same E landmarks in `rumiga-signals`.
+  A CIA asserts its pin, wiring routes it to the relevant
   Paula input, and CPU sampling observes the resolved IPL at the CPU's poll
   point. Acknowledge, clearing a source and clearing INTREQ are distinct
   events. A host observer cannot request a destructive register read.

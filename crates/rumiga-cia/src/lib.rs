@@ -1,10 +1,13 @@
 //! MOS 8520 subset. The board supplies E transitions and the TOD input.
 #![no_std]
 #![forbid(unsafe_code)]
+mod serial;
 mod timer;
 mod tod;
 
-use rumiga_signals::Tick;
+use rumiga_signals::{EPhase, Tick};
+use serial::Serial;
+pub use serial::SerialPins;
 use timer::Timer;
 use tod::Tod;
 
@@ -15,10 +18,10 @@ pub struct Cia {
     prb: u8,
     ddrb: u8,
     grounded: u8,
-    sdr: u8,
-    received: u8,
-    bits: u8,
-    serial_irq: u8,
+    serial: Serial,
+    awaiting_sync: bool,
+    synced: bool,
+    irq: bool,
     timers: [Timer; 2],
     tod: Tod,
     pending: u8,
@@ -43,29 +46,63 @@ impl Cia {
         self.timers[0].control & 0x40 != 0
     }
 
-    /// The rising CNT edge clocks SP into the input shift register.
-    /// SDR stays readable while the next byte is assembled.
-    pub const fn cnt_rise(&mut self, high: bool) {
-        if self.serial_output() {
+    #[must_use]
+    pub const fn serial_pins(&self) -> SerialPins {
+        self.serial.pins()
+    }
+
+    /// The host contribution to KDAT, independent of the keyboard driver.
+    #[must_use]
+    pub const fn drives_sp_low(&self) -> bool {
+        !self.serial.drive.sp
+    }
+
+    /// Apply both external levels before this tick's E phase.
+    pub const fn serial_input(&mut self, pins: SerialPins) {
+        let before = self.serial.pins();
+        self.serial.input = pins;
+        if before.cnt || !self.serial.pins().cnt || self.serial_output() {
             return;
         }
-        self.received = (self.received << 1) | high as u8;
-        self.bits += 1;
-        if self.bits == 8 {
-            self.receive_serial_byte(self.received, false);
+        let [a, b] = &mut self.timers;
+        let ta = a.cnt_rise(false);
+        let tb = b.cnt_rise(b.cascade());
+        self.terminal_events(ta, tb);
+        if self.serial.sample() {
+            self.serial_event();
         }
     }
 
-    /// Complete a serial transfer. A byte supplied after the current E
-    /// sync but before its data edge must skip that edge. See `WinUAE`
-    /// 877cde8b cia.cpp `CIA_sync_interrupt` and `get_cia_sync_cycles`.
-    pub const fn receive_serial_byte(&mut self, data: u8, skip_edge: bool) {
-        self.sdr = data;
-        self.bits = 0;
+    /// UAE poll control injects a completed SDR byte without CNT pulses.
+    pub const fn receive_serial_byte(&mut self, data: u8) {
+        self.serial.complete(data);
+        self.serial_event();
+    }
+
+    // WinUAE 877cde8b cia.cpp CIA_sync_interrupt. Masked events set
+    // the cause immediately. Enabled events cross the E synchronizer.
+    const fn serial_event(&mut self) {
         if self.mask & 8 == 0 {
             self.icr |= 8;
         } else {
-            self.serial_irq = 2 + skip_edge as u8;
+            self.awaiting_sync = true;
+        }
+    }
+
+    const fn terminal_events(&mut self, ta: bool, tb: bool) {
+        self.pending |= ta as u8 | ((tb as u8) << 1);
+        if ta {
+            self.timers[1].feed(self.serial.pins().cnt);
+            if self.timers[0].control & 0x68 == 0x40 {
+                let low = !self.serial.pins().cnt;
+                if self.serial.transmit() {
+                    self.serial_event();
+                }
+                let b = &mut self.timers[1];
+                if low && self.serial.pins().cnt && b.cnt_rise(b.cascade()) {
+                    self.pending |= 2;
+                }
+            }
         }
     }
 
@@ -75,35 +112,45 @@ impl Cia {
     }
     #[must_use]
     pub const fn irq(&self) -> bool {
-        self.icr & 0x80 != 0
+        self.irq
+    }
+    #[must_use]
+    pub const fn icr(&self) -> u8 {
+        self.icr | ((self.irq as u8) << 7)
+    }
+    #[must_use]
+    pub const fn sdr(&self) -> u8 {
+        self.serial.sdr
     }
     #[must_use]
     pub const fn terminal(&self) -> u8 {
-        self.pending
+        self.pending & 3
     }
     const fn resolve(&mut self) {
         if self.icr & self.mask != 0 {
-            self.icr |= 0x80;
+            self.irq = true;
         }
     }
     /// Clock the timing pipelines by one board tick. E gates both timers.
-    pub const fn tick(&mut self, e: bool) {
-        if e {
-            if self.serial_irq != 0 {
-                self.serial_irq -= 1;
-                if self.serial_irq == 0 {
-                    self.icr |= 8;
+    pub const fn tick(&mut self, phase: EPhase) {
+        match phase {
+            EPhase::Sync => {
+                self.synced = self.awaiting_sync;
+                self.awaiting_sync = false;
+            }
+            EPhase::Data => {
+                self.icr |= self.pending;
+                self.pending = 0;
+                if self.synced {
+                    self.pending |= 8;
+                    self.synced = false;
                 }
+                let [a, b] = &mut self.timers;
+                let ta = a.clock(false);
+                let tb = b.clock(b.cascade());
+                self.terminal_events(ta, tb);
             }
-            self.icr |= self.pending;
-            let [a, b] = &mut self.timers;
-            let cascade = b.cascade();
-            let ta = a.clock(false);
-            let tb = b.clock(cascade);
-            if ta && cascade {
-                b.feed();
-            }
-            self.pending = ta as u8 | ((tb as u8) << 1);
+            EPhase::Between => {}
         }
         if self.tod.tick(self.mask & 4 != 0) {
             self.icr |= 4;
@@ -130,8 +177,8 @@ impl Cia {
             3 => self.ddrb,
             4..=7 => self.timers[(r - 4) / 2].count.to_le_bytes()[r % 2],
             8..=10 => self.tod.peek(r - 8),
-            12 => self.sdr,
-            13 => self.icr,
+            12 => self.sdr(),
+            13 => self.icr(),
             14 | 15 => self.timers[r - 14].control,
             _ => return None,
         })
@@ -141,14 +188,15 @@ impl Cia {
         let value = self.peek(reg)?;
         match reg {
             8..=10 => self.tod.read(usize::from(reg - 8), self.alarm()),
-            13 => self.icr = 0,
+            13 => {
+                self.icr = 0;
+                self.irq = false;
+            }
             _ => {}
         }
         Some(value)
     }
 
-    /// Serial output mode drives the keyboard handshake. Timer-driven
-    /// transmit is outside this input implementation.
     pub fn write(&mut self, reg: u8, value: u8) -> bool {
         let r = usize::from(reg);
         match r {
@@ -158,7 +206,7 @@ impl Cia {
             3 => self.ddrb = value,
             4..=7 => self.timers[(r - 4) / 2].write_byte(r % 2 == 1, value),
             8..=10 => self.tod.write(r - 8, value, self.alarm()),
-            12 => self.sdr = value,
+            12 => self.serial.write(value, self.serial_output()),
             13 => {
                 if value & 0x80 == 0 {
                     self.mask &= !value;
@@ -169,8 +217,7 @@ impl Cia {
             }
             14 => {
                 if (value & 0x40 != 0) != self.serial_output() {
-                    self.bits = 0;
-                    self.received = 0;
+                    self.serial.direction(value & 0x40 != 0);
                 }
                 self.timers[0].configure(value & 0x7f);
             }

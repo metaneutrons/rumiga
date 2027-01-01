@@ -48,7 +48,7 @@ strobe. The 68000 port instead submits a request and waits for the hardware.
   24 ticks. At residue 24, advance the CIA timer pipeline before the strobe.
   Counting complete E periods at residue zero is independent of this edge.
 - Route CIA-A to PORTS and CIA-B to EXTER. A terminal count becomes an ICR
-  event one E period later. Paula latches the external request eight ticks
+  event at the following E data edge. Paula latches the external request eight ticks
   after IRQ assertion. Software writes change register readback at the
   strobe and reach the priority encoder eight ticks later. A held source
   reasserts after a clear. Reading ICR cannot retract a queued edge.
@@ -85,12 +85,25 @@ shift progress, interrupt delay and partial capacitor charge at the fence.
   reads. The line strobe clocks POT counters. A digital capacitor step
   on a guest read is distinct from a debugger peek. Pull-ups default to
   present on port zero and absent on port one.
-- The keyboard presents SP at rising CNT edges. Shift MSB first after
-  rotating the raw code left once and inverting it. The eighth edge
-  transfers SDR. A masked source sets ICR bit 3 immediately. With the
-  source enabled the current model uses two E edges for delivery.
-  CIA-A CRA bit 6 drives the handshake and resets the receive phase on
-  direction changes. Keyboard timing is independent of raster strobes.
+- Resolve the SP and CNT levels before the E phase. Released lines read
+  high. A rising CNT clocks the input shift register and any timer set to
+  count external pulses. Sample CNT at Timer A underflow for gated Timer B.
+  A steady level or falling edge never counts as a positive transition.
+- Rotate the raw key code left once, invert it and shift MSB first.
+  Drive data, lower CNT and raise CNT at nominal 20 µs intervals. Release
+  SP after the hold interval. Preserve the 143 ms rising-edge interval
+  during resynchronization. Raster strobes do not clock the keyboard.
+- A direction change resets the serial shift phase. The CIA contribution
+  to SP drives the handshake. In output mode a queued SDR byte starts
+  clocking on continuous Timer A underflows. Present bits on falling CNT
+  and finish after eight rising edges. Retain one following SDR byte.
+- Both sources complete SDR before E synchronization. Masked completions
+  set ICR bit 3 immediately. Enabled ones qualify at the first E sync at
+  or after completion and reach ICR at the second data edge from that
+  sync. Sample the mask at delivery. An ICR read clears visible causes
+  and the IRQ latch. Pending transfers and queued Paula edges survive.
+  Observe through `MachineController::cia_serial` and `pins` at settled
+  cuts without introducing serial transitions into the CPU trace buffer.
 
 For reference comparison only, a cold board may select byte polling
 instead of the wire source. Share the buffered disk line service,
@@ -100,9 +113,7 @@ The first byte is zero. Retain the same startup order and input queue.
 Ending serial output clears the wait. After 64 field wraps without
 acknowledgment, present a fresh zero and wait again. Preserve the divider
 and outstanding acknowledgment on suspend. CIA-A owns SDR, ICR and
-interrupt timing. The polled byte is immediately visible. For enabled
-serial IRQs, count two E edges beginning with the data edge of the
-next eligible E sync, including a sync coincident with the poll.
+interrupt timing. Polls do not drive CNT or decrement external timers.
 
 See the [input cases](../../../tools/conformance/cases/ports/README.md)
 for independent reads, IRQ timing limits and divergent reference behavior.

@@ -52,6 +52,15 @@ impl Timer {
         self.control = value & !LOAD;
     }
 
+    // HRM Appendix F, input modes. Bit 6 selects serial direction on
+    // A, but selects the cascade source on B.
+    pub const fn cnt_rise(&mut self, cascade: bool) -> bool {
+        if cascade || self.control & 0x21 != 0x21 {
+            return false;
+        }
+        self.external()
+    }
+
     pub const fn cascade(self) -> bool {
         self.control & 0x41 == 0x41
     }
@@ -75,17 +84,26 @@ impl Timer {
                 return false;
             }
             if cascade {
-                if self.count != 0 {
-                    self.count -= 1;
-                    return false;
-                }
-            } else {
-                self.count = self.count.wrapping_sub(1);
-                if self.count != 0 {
-                    return false;
-                }
+                return self.external();
+            }
+            self.count = self.count.wrapping_sub(1);
+            if self.count != 0 {
+                return false;
             }
         }
+        self.underflow()
+    }
+
+    const fn external(&mut self) -> bool {
+        if self.count == 0 {
+            self.underflow()
+        } else {
+            self.count -= 1;
+            false
+        }
+    }
+
+    const fn underflow(&mut self) -> bool {
         self.count = self.latch;
         if self.control & ONESHOT != 0 {
             self.control &= !START;
@@ -95,7 +113,9 @@ impl Timer {
         }
         true
     }
-    pub const fn feed(&mut self) {
-        self.pulses |= 2;
+    pub const fn feed(&mut self, cnt: bool) {
+        if self.cascade() && (self.control & 0x20 == 0 || cnt) {
+            self.pulses |= 2;
+        }
     }
 }

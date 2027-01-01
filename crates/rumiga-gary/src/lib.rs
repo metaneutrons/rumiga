@@ -3,7 +3,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use rumiga_signals::{CCK, E_PERIOD, Tick};
+use rumiga_signals::{E_PERIOD, E_SETUP as SETUP, E_SYNC as SYNC, Tick};
 
 pub const BANK_BYTES: usize = 512 * 1024;
 pub const ROM_BYTES: usize = BANK_BYTES / 2;
@@ -49,16 +49,9 @@ pub const fn decode(address: u32, overlay: bool, expanded: bool) -> Option<Selec
 }
 
 // PAL OCS WinUAE 877cde8b get_cia_sync_cycles, E_CLOCK_*_N.
-const SYNC: u64 = CCK;
-const SETUP: u64 = 2 * CCK;
 pub const CIA_RELEASE: u64 = E_PERIOD - SETUP;
 
 #[must_use]
 pub const fn cia_wait(at: Tick) -> u64 {
     (SYNC + E_PERIOD - at.0 % E_PERIOD) % E_PERIOD + SETUP
-}
-
-#[must_use]
-pub const fn cia_edge(at: Tick) -> bool {
-    at.0 % E_PERIOD == SYNC + SETUP
 }

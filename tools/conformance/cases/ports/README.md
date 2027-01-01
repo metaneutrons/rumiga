@@ -11,7 +11,7 @@ Use the [pinned Unix builder](../../references/README.md). Set `REF` to its
 checkout and `ARCHIVE` to the verified FS-UAE 3.2.35 source tarball.
 
 ```sh
-cargo test --locked -p rumiga-core --lib --test ports
+cargo test --locked -p rumiga-core --lib --test ports --test cia_lines
 cargo test --locked --test cia --test joy --test pot --test inputs
 python3 -IB tools/conformance/references/test_cases.py
 python3 -IB tools/conformance/references/ports.py "$REF"
@@ -95,8 +95,28 @@ fill SDR. The model starts the first bit immediately, uses nominal
 20 µs thirds and accepts a 1 µs handshake. Software should allow 85 µs.
 A missed byte triggers $F9 and retransmission after resynchronization.
 No physical timing measurement was made. MCU self-test duration, keys
-held through power-on, reset chords and timer-driven CIA serial output
-remain outside this model.
+held through power-on and reset chords remain outside this model.
+
+### CIA serial and interrupt boundaries
+
+The [timer input modes](https://www.amigascene.nl/AmigaDevDocs/Hardware_Manual/Hardware_Manual_guide/node0139.html),
+[SDR output](https://www.amigascene.nl/AmigaDevDocs/Hardware_Manual/Hardware_Manual_guide/node0140.html)
+and [ICR semantics](https://www.amigascene.nl/AmigaDevDocs/Hardware_Manual/Hardware_Manual_guide/node0142.html)
+come from HRM Appendix F. In `cia_lines`, eight positive transitions take
+each external timer from 32 to 24 while shifting $FF into SDR. With Timer
+A loaded with 3, five pulses and only its interrupt enabled, expect ICR
+$81, INTREQ $0008 and IPL 2. The CIA tests cover Timer B gating, one-shot
+reload and two consecutive output bytes clocking another CIA.
+
+The phase sweep compares a completed byte with eight pulses ending on
+the same tick. The old wire path asserted IRQ one E period earlier at
+residues 9 through 24. Both paths now follow the same E landmarks as
+WinUAE 877cde8b `get_cia_sync_cycles` and `CIA_sync_interrupt`. The
+strobe tests check ICR and mask changes around delivery. The restore
+test samples SDR, ICR, IRQ and PORTS independently. The [cold run](../sync/README.md#byte-polling-control)
+still presents the two bytes at different times. This sweep tests an
+implementation contract. Physical sub-E races and electrical contention
+between active drivers remain unmeasured.
 
 The two `inputdevice.cpp` implementations differ in `cap_check` and
 `handle_joystick_buttons`. At $FC6D68 in `pullup`, FS-UAE reads $0000

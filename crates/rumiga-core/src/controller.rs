@@ -127,6 +127,14 @@ impl<'a> MachineController<'a> {
         self.session.as_ref().map(|s| s.machine.fabric.io.pins())
     }
 
+    /// Settled CIA-A and CIA-B samples. Reading them leaves IRQ asserted.
+    #[must_use]
+    pub fn cia_serial(&self) -> Option<[crate::SerialView; 2]> {
+        self.session
+            .as_ref()
+            .map(|s| s.machine.fabric.io.cia_serial())
+    }
+
     fn running(&mut self) -> Result<&mut MachineState<'a>, Error> {
         self.session
             .as_mut()

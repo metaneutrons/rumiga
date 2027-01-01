@@ -1,12 +1,18 @@
 // 8520 Appendix F, WinUAE 877cde8b CIA_update_check and PAL todtim.
-use rumiga_cia::Cia;
-use rumiga_signals::Tick;
+use rumiga_cia::{Cia, SerialPins};
+use rumiga_signals::{EPhase, Tick};
+
+const fn pulse(c: &mut Cia, sp: bool) {
+    c.serial_input(SerialPins { sp, cnt: false });
+    c.serial_input(SerialPins { sp, cnt: true });
+}
+
 fn write(c: &mut Cia, r: u8, x: u8) {
     assert!(c.write(r, x));
 }
 fn edges(c: &mut Cia, n: u16) {
     for _ in 0..n {
-        c.tick(true);
+        c.tick(EPhase::Data);
     }
 }
 
@@ -98,17 +104,17 @@ fn tod_transfer_phase_and_alarm_are_independent() {
         assert!(!c.tod_pulse(Tick(edge + 1)));
         let due = 440 + 160 * ((edge + 32) / 160);
         for _ in edge + 1..due {
-            c.tick(false);
+            c.tick(EPhase::Between);
         }
         assert_eq!(c.peek(8), Some(1));
-        c.tick(false);
+        c.tick(EPhase::Between);
         assert_eq!(c.peek(8), Some(2));
         write(&mut c, 8, 9);
         for _ in 1..224 {
-            c.tick(false);
+            c.tick(EPhase::Between);
         }
         assert_eq!(c.read(13), Some(0));
-        c.tick(false);
+        c.tick(EPhase::Between);
         assert_eq!(c.read(13), Some(0x84));
     }
 }
@@ -122,7 +128,7 @@ fn tod_read_latch_and_wrap() {
     assert_eq!(c.read(10), Some(255));
     assert!(c.tod_pulse(Tick(0)));
     for _ in 0..440 {
-        c.tick(false);
+        c.tick(EPhase::Between);
     }
     assert_eq!(c.read(9), Some(255));
     assert_eq!(c.read(8), Some(255));
@@ -131,7 +137,7 @@ fn tod_read_latch_and_wrap() {
     write(&mut c, 10, 9);
     assert!(c.tod_pulse(Tick(600)));
     for _ in 0..600 {
-        c.tick(false);
+        c.tick(EPhase::Between);
     }
     assert_eq!(c.read(8), Some(0));
     assert!(!c.write(11, 1));
@@ -172,16 +178,16 @@ fn tod_alarm_write_does_not_change_the_count_deadline() {
         write(&mut c, 8, 1);
         write(&mut c, 13, 0x80 | mask);
         for _ in 128..440 {
-            c.tick(false);
+            c.tick(EPhase::Between);
         }
         assert_eq!(c.peek(8), Some(0));
-        c.tick(false);
+        c.tick(EPhase::Between);
         assert_eq!(c.peek(8), Some(1));
         assert_eq!(c.read(13), Some(if mask == 0 { 4 } else { 0 }));
         if mask != 0 {
             write(&mut c, 13, 4);
             for _ in 0..224 {
-                c.tick(false);
+                c.tick(EPhase::Between);
             }
             assert_eq!(c.read(13), Some(4));
         }
@@ -193,14 +199,15 @@ fn serial_input_clocks_msb_first_and_interrupts_after_eight_edges() {
     write(&mut c, 13, 0x88);
     for i in (0..8).rev() {
         assert_eq!(c.peek(12), Some(0));
-        c.cnt_rise(0xbfu8 & (1 << i) != 0);
-        c.tick(false);
+        pulse(&mut c, 0xbfu8 & (1 << i) != 0);
+        c.tick(EPhase::Between);
         assert!(!c.irq());
     }
     assert_eq!(c.read(12), Some(0xbf));
-    c.tick(true);
+    c.tick(EPhase::Sync);
+    c.tick(EPhase::Data);
     assert!(!c.irq());
-    c.tick(true);
+    c.tick(EPhase::Data);
     assert!(c.irq());
     assert_eq!(c.read(13), Some(0x88));
     assert_eq!(c.read(13), Some(0));
@@ -210,18 +217,126 @@ fn serial_input_clocks_msb_first_and_interrupts_after_eight_edges() {
 #[test]
 fn changing_serial_direction_discards_partial_input() {
     let mut c = Cia::default();
-    c.cnt_rise(true);
+    pulse(&mut c, true);
     write(&mut c, 14, 0x40);
-    c.cnt_rise(true);
+    pulse(&mut c, true);
     write(&mut c, 12, 0x55);
     write(&mut c, 14, 0);
     for _ in 0..7 {
-        c.cnt_rise(false);
+        pulse(&mut c, false);
         assert_eq!(c.peek(12), Some(0x55));
     }
-    c.cnt_rise(true);
+    pulse(&mut c, true);
     assert_eq!(c.peek(12), Some(1));
     assert_eq!(c.peek(13), Some(8));
     write(&mut c, 13, 0x88);
     assert_eq!(c.read(13), Some(0x88));
+}
+
+fn timers(count: u8) -> Cia {
+    let mut cia = Cia::default();
+    for lo in [4, 6] {
+        write(&mut cia, lo, count);
+        write(&mut cia, lo + 1, 0);
+    }
+    edges(&mut cia, 3);
+    cia
+}
+
+// HRM Appendix F, timer input modes. Change CNT after A's terminal
+// pulse to distinguish sampling at the source from sampling at B.
+#[test]
+fn timer_b_gates_the_underflow_at_its_source() {
+    for (mode, high, want) in [(0x41, false, 1), (0x61, false, 2), (0x61, true, 1)] {
+        let mut c = timers(2);
+        c.serial_input(SerialPins {
+            sp: true,
+            cnt: high,
+        });
+        write(&mut c, 15, mode);
+        write(&mut c, 14, 9);
+        edges(&mut c, 4);
+        assert_eq!(c.terminal(), 1);
+        c.serial_input(SerialPins {
+            sp: true,
+            cnt: !high,
+        });
+        edges(&mut c, 3);
+        assert_eq!(c.peek(6), Some(want));
+    }
+}
+
+#[test]
+fn only_positive_transitions_clock_both_external_one_shots() {
+    let mut c = timers(1);
+    for reg in [14, 15] {
+        write(&mut c, reg, 0x29);
+    }
+    let high = SerialPins::default();
+    let low = SerialPins {
+        sp: false,
+        cnt: false,
+    };
+    for pins in [high, low, low, high, high] {
+        c.serial_input(pins);
+    }
+    assert_eq!((c.peek(4), c.peek(6), c.terminal()), (Some(0), Some(0), 0));
+    pulse(&mut c, true);
+    assert_eq!(c.terminal(), 3);
+    pulse(&mut c, true);
+    edges(&mut c, 1);
+    assert_eq!((c.peek(4), c.peek(6), c.icr()), (Some(1), Some(1), 3));
+    assert_eq!((c.peek(14), c.peek(15)), (Some(0x28), Some(0x28)));
+}
+
+#[test]
+fn external_timer_a_can_clock_timer_b_and_receive_data() {
+    let mut c = timers(1);
+    write(&mut c, 14, 0x21);
+    write(&mut c, 15, 0x61);
+    for _ in 0..8 {
+        pulse(&mut c, true);
+        edges(&mut c, 4);
+    }
+    assert_eq!((c.sdr(), c.icr()), (0xff, 11));
+}
+
+// HRM Appendix F, SDR output. Clock a second CIA from the resolved
+// pins and count the very same rising edges on transmitter Timer B.
+#[test]
+fn timer_driven_serial_output_is_double_buffered() {
+    let mut tx = timers(20);
+    let mut rx = Cia::default();
+    write(&mut tx, 15, 0x21);
+    write(&mut tx, 14, 0x41);
+    assert!(tx.drives_sp_low());
+    edges(&mut tx, 26);
+    assert!(tx.serial_pins().cnt);
+    write(&mut tx, 12, 0xa2);
+    for i in 0..32 {
+        for j in 0..24 {
+            edges(&mut tx, 1);
+            if tx.terminal() == 1 {
+                break;
+            }
+            assert!(j < 23);
+        }
+        let pins = tx.serial_pins();
+        assert_eq!(pins.cnt, i % 2 == 1);
+        let byte = if i < 16 { 0xa2 } else { 0x3d };
+        assert_eq!(pins.sp, byte & (0x80 >> ((i % 16) / 2)) != 0);
+        rx.serial_input(pins);
+        if i == 0 {
+            write(&mut tx, 12, 0x3d);
+        }
+        let done = i % 16 == 15;
+        assert_eq!(tx.read(13).unwrap() & 8 != 0, done);
+        assert_eq!(rx.read(13).unwrap() & 8 != 0, done);
+        if done {
+            assert_eq!(rx.sdr(), byte);
+        }
+    }
+    edges(&mut tx, 100);
+    assert_eq!(tx.serial_pins(), SerialPins::default());
+    assert_eq!(tx.peek(6), Some(4));
 }

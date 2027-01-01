@@ -114,6 +114,12 @@ appears at 48,813,792, exactly 16 PAL lines after $04. In the default
 keyboard mode `cia.cpp CIA_hsync_posthandler` polls every 16 lines,
 and `cia_keyreq` loads SDR directly. Rumiga's [keyboard wire
 model](../ports/README.md) clocks serial edges independently of HSYNC.
+The last rising CNT edge transfers $04 into SDR at 48,793,917.
+The 9,181-tick gap relative to the poll already exists at the byte
+boundary. The corresponding IRQ gap is 9,160 ticks and the handler
+gap is 9,176. The [phase sweep](../ports/README.md#cia-serial-and-interrupt-boundaries)
+holds that byte boundary fixed to isolate delivery. Both observed
+wire completions ($04 and $02) fall outside the affected E residues.
 The observed interval does not establish a hardware IRQ delay.
 FS-UAE already has VERTB set at $FC00D8 at tick 80, the second dispatch.
 

@@ -153,10 +153,29 @@ fn restore_mid_byte_with_a_pending_port_change() {
         }
         c.resume().unwrap();
         assert_eq!(
-            c.run_for(8500).unwrap().observation,
+            c.run_for(7652).unwrap().observation,
             Some((Tick(11000), Reply::Applied))
         );
-        assert_eq!(c.pins().unwrap().intreq & 8, 8);
+        // ACK ends at 4600. The next 23 thirds complete SDR at 17653.
+        // Sync at 17688, data at 17704 and 17744, then Paula at 17752.
+        for (tick, sdr, icr, ports) in [
+            (17652, 0, 0, 0),
+            (17653, 4, 0, 0),
+            (17743, 4, 0, 0),
+            (17744, 4, 0x88, 0),
+            (17751, 4, 0x88, 0),
+            (17752, 4, 0x88, 8),
+        ] {
+            let now = c.run_for(0).unwrap().end.0;
+            c.run_for(tick - now).unwrap();
+            let a = c.cia_serial().unwrap()[0];
+            let pins = c.pins().unwrap();
+            assert_eq!(
+                (a.sdr, a.icr, pins.irq[0], pins.intreq & 8),
+                (sdr, icr, icr != 0, ports),
+                "at {tick}"
+            );
+        }
         for (tick, reg, val) in [
             (18501, 0xbf_ec00, 4),
             (18502, 0xbf_ed00, 0x88),
@@ -308,4 +327,44 @@ fn keyboard_service_does_not_move_a_held_beam() {
     assert_eq!(drive(&mut board, 29_055, icr), Reply::Data(0));
     assert_eq!(drive(&mut board, 29_056, icr), Reply::Data(8));
     assert_eq!(drive(&mut board, 29_057, beam), Reply::Data(0x0500));
+}
+
+// HRM Appendix G. A nominal third of a bit lasts 20 microseconds.
+// This profile starts on the first board tick with no MCU delay.
+#[test]
+fn keyboard_waveform_and_external_count_share_the_same_pin() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut c = MachineController::default();
+    assert!(c.cia_serial().is_none());
+    c.start(Prepared::new(A500[0], &rom, &mut ram).unwrap())
+        .unwrap();
+    for (tick, reg, data) in [(1, 4, 32), (2, 5, 0), (160, 14, 0x21)] {
+        assert_eq!(
+            drive(
+                &mut c,
+                tick,
+                Input::Write(0xbf_e000 + reg * 256, Lanes::Lower, data)
+            ),
+            Reply::Applied
+        );
+    }
+    for (tick, sp, cnt) in [
+        (567, false, true),
+        (568, false, false),
+        (1135, false, false),
+        (1136, false, true),
+        (1703, true, true),
+    ] {
+        let now = c.run_for(0).unwrap().end.0;
+        c.run_for(tick - now).unwrap();
+        let [a, b] = c.cia_serial().unwrap();
+        assert_eq!(
+            (a.pins.sp, a.pins.cnt, a.sdr, a.icr),
+            (sp, cnt, 0, 0),
+            "at {tick}"
+        );
+        assert!(b.pins.sp && b.pins.cnt);
+    }
+    assert_eq!(drive(&mut c, 1704, Input::Read(0xbf_e400)), Reply::Data(31));
 }

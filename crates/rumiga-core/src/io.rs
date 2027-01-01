@@ -1,8 +1,8 @@
 //! A500 wiring. Input latches remain private to their respective chips.
 use crate::{Lanes, Reply, Tick};
 use rumiga_cia::Cia;
-use rumiga_gary::cia_edge;
 use rumiga_paula::Paula;
+use rumiga_signals::EPhase;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PinsView {
@@ -19,6 +19,14 @@ pub struct PinsView {
     pub bitplanes: rumiga_agnus::BitplaneBus,
     pub blit_status: u16,
     pub disk_word: Option<u16>,
+}
+
+/// Side-effect-free observation independent of the CPU bus change buffer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SerialView {
+    pub pins: rumiga_cia::SerialPins,
+    pub sdr: u8,
+    pub icr: u8,
 }
 
 // Four CPU clocks for the 68000 input pipeline. A STOP poll sees the
@@ -50,6 +58,14 @@ pub struct Io {
 }
 
 impl Io {
+    pub(crate) fn cia_serial(&self) -> [SerialView; 2] {
+        self.cia.each_ref().map(|chip| SerialView {
+            pins: chip.serial_pins(),
+            sdr: chip.sdr(),
+            icr: chip.icr(),
+        })
+    }
+
     pub(crate) const fn cpu_slot(&self, now: Tick) -> bool {
         use rumiga_agnus::Pal;
         self.raster.held()
@@ -115,13 +131,13 @@ impl Io {
         let service = self.service_due(phase);
         if self.keyboard.polled() {
             if service && let Some(data) = self.keyboard.service(self.raster.field_start(phase)) {
-                let skip = rumiga_gary::cia_wait(at) >= rumiga_signals::E_PERIOD;
-                self.cia[0].receive_serial_byte(data, skip);
+                self.cia[0].receive_serial_byte(data);
             }
-        } else if let Some(bit) = self.keyboard.tick(self.cia[0].serial_output()) {
-            self.cia[0].cnt_rise(bit);
+        } else {
+            let pins = self.keyboard.tick(self.cia[0].drives_sp_low());
+            self.cia[0].serial_input(pins);
         }
-        let edge = cia_edge(at);
+        let edge = EPhase::at(at);
         for chip in &mut self.cia {
             chip.tick(edge);
         }
