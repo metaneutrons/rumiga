@@ -25,6 +25,8 @@ pub enum Error {
 
 mod controller;
 mod fabric;
+mod io;
+pub use io::PinsView;
 mod state;
 
 pub use controller::{Activation, Change, Generation, MachineController, Mode};

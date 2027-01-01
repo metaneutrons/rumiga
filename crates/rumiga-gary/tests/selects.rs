@@ -22,3 +22,15 @@ fn the_expansion_has_its_own_select() {
     assert_eq!(decode(0xc7_fffe, true, true), Some(Slow(0x7fffe)));
     assert_eq!(decode(0xc8_0000, true, true), None);
 }
+
+#[test]
+fn cia_qualification_and_byte_selects() {
+    use rumiga_gary::{Select, cia_wait};
+    assert_eq!(decode(0xbf_ed01, true, false), Some(Select::CiaA(13)));
+    assert_eq!(decode(0xbf_df00, false, false), Some(Select::CiaB(15)));
+    assert_eq!(decode(0xdf_f09a, false, false), Some(Select::Custom(0x9a)));
+    assert_eq!(decode(0xbf_f000, true, false), None);
+    for (tick, wait) in [(7, 17), (8, 16), (9, 55), (40, 24), (9680, 24)] {
+        assert_eq!(cia_wait(rumiga_signals::Tick(tick)), wait);
+    }
+}

@@ -21,6 +21,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "rumiga-cia"
+version = "1.0.0-dev.1"
+dependencies = [
+ "rumiga-signals",
+]
+
+[[package]]
 name = "rumiga-conformance"
 version = "1.0.0-dev.1"
 dependencies = [
@@ -33,9 +40,11 @@ name = "rumiga-core"
 version = "1.0.0-dev.1"
 dependencies = [
  "rumiga-agnus",
+ "rumiga-cia",
  "rumiga-cpu",
  "rumiga-gary",
  "rumiga-memory",
+ "rumiga-paula",
  "rumiga-signals",
 ]
 
@@ -50,9 +59,19 @@ dependencies = [
 [[package]]
 name = "rumiga-gary"
 version = "1.0.0-dev.1"
+dependencies = [
+ "rumiga-signals",
+]
 
 [[package]]
 name = "rumiga-memory"
+version = "1.0.0-dev.1"
+dependencies = [
+ "rumiga-signals",
+]
+
+[[package]]
+name = "rumiga-paula"
 version = "1.0.0-dev.1"
 dependencies = [
  "rumiga-signals",

@@ -1,6 +1,9 @@
 //! Values shared across the board. A tick is one eighth of a PAL color clock.
 #![no_std]
 #![forbid(unsafe_code)]
+pub const TICKS_PER_CCK: u8 = 8;
+pub const CCK: u64 = TICKS_PER_CCK as u64;
+pub const E_PERIOD: u64 = 5 * CCK;
 
 #[derive(Debug, Default, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]
 pub struct Tick(pub u64);

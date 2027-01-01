@@ -6,6 +6,10 @@ inputs in the repository. Keep private captures local and regenerable.
 
 The [M2 probe guide](../../tools/conformance/references/README.md) specifies
 the executed WinUAE windows, controlled inputs and independent replay checks.
+The [A500 interrupt probes](../../tools/conformance/cases/interrupts/README.md)
+compare synthetic cold starts with WinUAE and a separate observer-only
+FS-UAE build. Keep the FS-UAE discrepancy visible. Evaluate SC-03 on the
+full workloads independently.
 
 ## Evidence model
 

@@ -1,10 +1,10 @@
 //! Controlled CPU port for synthetic programs. This does not advertise an
 //! EC020 socket on an A500 or implement the rest of the A1200 motherboard.
-use crate::{Error, Input, Lanes, MachineState, Reply, Tick};
+use crate::{Error, Lanes, MachineState, PinsView, Reply, Tick};
 use rumiga_agnus::{CCK, Owner, Pal};
 pub use rumiga_cpu::{Access, Edge, Kind, Model, Step, Width};
 use rumiga_cpu::{Cpu, Pins};
-use rumiga_gary::{Select, decode};
+use rumiga_gary::{CIA_RELEASE, Select, cia_wait};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Probe {
@@ -29,6 +29,8 @@ impl Probe {
 #[derive(Clone)]
 pub struct Trace {
     records: [(Tick, Edge); 128],
+    changes: [(Tick, PinsView); 16],
+    changed: usize,
     used: usize,
     overflow: bool,
 }
@@ -36,6 +38,8 @@ impl Default for Trace {
     fn default() -> Self {
         Self {
             records: [(Tick(0), Edge::Sample(0)); 128],
+            changes: [(Tick(0), PinsView::default()); 16],
+            changed: 0,
             used: 0,
             overflow: false,
         }
@@ -44,12 +48,29 @@ impl Default for Trace {
 impl Trace {
     pub const fn clear(&mut self) {
         self.used = 0;
+        self.changed = 0;
         self.overflow = false;
     }
     #[must_use]
     pub fn events(&self) -> &[(Tick, Edge)] {
         &self.records[..self.used]
     }
+    #[must_use]
+    pub fn changes(&self) -> &[(Tick, PinsView)] {
+        &self.changes[..self.changed]
+    }
+
+    fn change(&mut self, at: Tick, old: PinsView, new: PinsView) {
+        if old != new {
+            if let Some(slot) = self.changes.get_mut(self.changed) {
+                *slot = (at, new);
+                self.changed += 1;
+            } else {
+                self.overflow = true;
+            }
+        }
+    }
+
     #[must_use]
     pub const fn overflowed(&self) -> bool {
         self.overflow
@@ -114,14 +135,8 @@ impl MachineState<'_> {
 }
 
 impl Port<'_, '_> {
-    fn drive_word(&mut self, address: u32, write: Option<(Lanes, u16)>) -> u16 {
-        if self.fault.is_some() {
-            return 0;
-        }
-        let pins = write.map_or(Input::Read(address), |(lanes, value)| {
-            Input::Write(address, lanes, value)
-        });
-        match self.machine.apply(pins) {
+    fn drive_word(&mut self, select: Select, lanes: Lanes, write: Option<u16>) -> u16 {
+        match self.machine.strobe_word(select, lanes, write) {
             Reply::Data(value) => value,
             Reply::Applied => 0,
             _ => {
@@ -131,7 +146,7 @@ impl Port<'_, '_> {
         }
     }
 
-    fn transfer(&mut self, a: Access) -> u32 {
+    fn transfer(&mut self, a: Access, select: Select) -> u32 {
         let writing = a.kind == Kind::Write;
         let [b0, b1, b2, b3] = a.value.to_be_bytes();
         let lower = u16::from_be_bytes([b2, b3]);
@@ -140,26 +155,38 @@ impl Port<'_, '_> {
                 let high = a.addr.is_multiple_of(2);
                 let lanes = if high { Lanes::Upper } else { Lanes::Lower };
                 let data = self.drive_word(
-                    a.addr & !1,
-                    writing.then_some((lanes, u16::from_be_bytes([b3, b3]))),
+                    select,
+                    lanes,
+                    writing.then_some(u16::from_be_bytes([b3, b3])),
                 );
                 u32::from(data.to_be_bytes()[usize::from(!high)])
             }
             Width::Word => {
-                u32::from(self.drive_word(a.addr, writing.then_some((Lanes::Both, lower))))
+                u32::from(self.drive_word(select, Lanes::Both, writing.then_some(lower)))
             }
             Width::Long => {
+                let Some(second) = self.machine.route(a.addr.wrapping_add(2)) else {
+                    self.fault = Some(Error::UnsupportedPort);
+                    return 0;
+                };
                 let hi = self.drive_word(
-                    a.addr,
-                    writing.then_some((Lanes::Both, u16::from_be_bytes([b0, b1]))),
+                    select,
+                    Lanes::Both,
+                    writing.then_some(u16::from_be_bytes([b0, b1])),
                 );
-                let lo = self.drive_word(
-                    a.addr.wrapping_add(2),
-                    writing.then_some((Lanes::Both, lower)),
-                );
+                let lo = self.drive_word(second, Lanes::Both, writing.then_some(lower));
                 u32::from(hi) << 16 | u32::from(lo)
             }
         }
+    }
+
+    fn sample_level(&self, stopped: bool) -> u8 {
+        // M2 fixture supplies an already sampled level. A real A500 signal
+        // traverses the input pipeline, including the STOP idle interval.
+        self.config.ipl.map_or_else(
+            || self.machine.fabric.io.level(stopped),
+            |(at, lvl)| if self.now() >= at { lvl } else { 0 },
+        )
     }
 
     fn chip_address(&mut self, addr: u32) {
@@ -179,17 +206,25 @@ impl Port<'_, '_> {
 impl Pins for Port<'_, '_> {
     fn idle(&mut self, dt: u64) {
         if self.fault.is_none() {
-            self.fault = self.machine.advance(dt).err();
+            let mut last = self.machine.fabric.io.pins();
+            self.fault = self
+                .machine
+                .advance_observed(dt, |tick, io| {
+                    let pins = io.pins();
+                    self.trace.change(tick, last, pins);
+                    last = pins;
+                })
+                .err();
         }
     }
     fn now(&self) -> Tick {
         self.machine.fabric.now
     }
     fn level(&self) -> u8 {
-        self.config
-            .ipl
-            .filter(|(tick, _)| self.now() >= *tick)
-            .map_or(0, |(_, lvl)| lvl)
+        self.sample_level(false)
+    }
+    fn stop_level(&self) -> u8 {
+        self.sample_level(true)
     }
     fn observe(&mut self, edge: Edge) {
         // The synchronous interpreter can still call back while unwinding
@@ -213,40 +248,57 @@ impl Pins for Port<'_, '_> {
             self.fault = Some(Error::UnsupportedPort);
             return 0;
         }
+        // A vector probe binds its ROM independently of the overlay pin.
+        // Latch the word select before waiting for a grant or E phase.
+        let address = if a.kind == Kind::Vector {
+            0xfc_0000 + a.addr
+        } else {
+            a.addr
+        };
+        let Some(select) = self.machine.route(address) else {
+            self.fault = Some(Error::UnsupportedPort);
+            return 0;
+        };
         if a.kind == Kind::Vector {
-            // The benchmark origin is after reset vector load. Both reads
-            // are visible without adding an invented reset delay.
-            return self.transfer(Access {
-                addr: 0xfc_0000 + a.addr,
-                ..a
-            });
+            return self.transfer(Access { addr: address, ..a }, select);
         }
-        let chip = matches!(
-            decode(
-                a.addr,
-                self.machine.fabric.overlay,
-                self.machine.board.expanded()
-            ),
-            Some(Select::Chip(_) | Select::Slow(_))
-        );
-        if chip {
-            self.chip_address(a.addr);
-        } else if self.config.model == Model::M68000 {
-            self.idle(CCK);
-        }
+        let release = match select {
+            Select::CiaA(_) | Select::CiaB(_)
+                if self.config.model == Model::M68000 && a.width != Width::Long =>
+            {
+                self.idle(cia_wait(self.now()));
+                CIA_RELEASE
+            }
+            Select::Custom(_) if self.config.model != Model::M68000 || a.width != Width::Word => {
+                self.fault = Some(Error::UnsupportedPort);
+                return 0;
+            }
+            Select::Chip(_) | Select::Slow(_) | Select::Custom(_) => {
+                self.chip_address(a.addr);
+                CCK
+            }
+            Select::Rom(_) if self.config.model == Model::M68000 => {
+                self.idle(CCK);
+                CCK
+            }
+            Select::Rom(_) => 6,
+            _ => {
+                self.fault = Some(Error::UnsupportedPort);
+                return 0;
+            }
+        };
         if self.fault.is_some() {
             return 0;
         }
-        let data = self.transfer(a);
+        let before = self.machine.fabric.io.pins();
+        let data = self.transfer(a, select);
+        self.trace
+            .change(self.now(), before, self.machine.fabric.io.pins());
         self.observe(Edge::Strobe(
             a.addr,
             if a.kind == Kind::Write { a.value } else { data },
         ));
-        self.idle(if chip || self.config.model == Model::M68000 {
-            CCK
-        } else {
-            6
-        });
+        self.idle(release);
         data
     }
 }

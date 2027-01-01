@@ -55,7 +55,7 @@ def observe(name, source):
     return source
 
 
-def instrument(root, tmp):
+def instrument(root, tmp, observer=observe, sources=("newcpu", "custom")):
     build = root / "build"
     commands = subprocess.check_output(
         ["ninja", "-t", "commands", "winuae"], cwd=build, text=True
@@ -64,11 +64,11 @@ def instrument(root, tmp):
     if link[:2] != [":", "&&"] or link[-2:] != ["&&", ":"]:
         raise ValueError("Unexpected Ninja link command")
     link = link[2:-2]
-    for name in ("newcpu", "custom"):
+    for name in sources:
         obj = f"CMakeFiles/winuae_core.dir/{name}.cpp.o"
         src = root / "src" / (name + ".cpp")
         copy = tmp / src.name
-        copy.write_text(observe(name, src.read_text()))
+        copy.write_text(observer(name, src.read_text()))
         cmd = shlex.split(next(row for row in commands if obj + " -c " in row))
         flags = cmd[: cmd.index("-MD")]
         output = str(tmp / (name + ".o"))
@@ -107,15 +107,20 @@ def cases(run):
     yield "warm", run.A1200, words("warm"), 0xF8000E, 4
 
 
-def capture(run, tmp, binary, profile, program):
+def media(root, profile, program, tail, disk_size):
+    machine = dataclasses.replace(profile, rom=root / "probe.rom")
+    start = 0x1000000 - machine.rom_size + 8
+    data = struct.pack(">II", 0x4000, start) + bytes.fromhex(program + " 60fe")
+    machine.rom.write_bytes(data.ljust(machine.rom_size - len(tail), b"\0") + tail)
+    disk = root / "empty.adf"
+    disk.write_bytes(bytes(disk_size))
+    return machine, disk
+
+
+def capture(run, tmp, binary, profile, program, tail=b""):
     with tempfile.TemporaryDirectory(dir=tmp) as path:
         root = Path(path)
-        machine = dataclasses.replace(profile, rom=root / "probe.rom")
-        start = 0x1000000 - machine.rom_size + 8
-        data = struct.pack(">II", 0x4000, start) + bytes.fromhex(program + " 60fe")
-        machine.rom.write_bytes(data.ljust(machine.rom_size, b"\0"))
-        disk = root / "empty.adf"
-        disk.write_bytes(bytes(run.record.ADF_SIZE))
+        machine, disk = media(root, profile, program, tail, run.record.ADF_SIZE)
         run.BINARY = binary
         trace = run.capture(
             root,

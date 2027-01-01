@@ -1,8 +1,8 @@
 //! PAL OCS short-line arbiter. The caller supplies the line-relative slot origin.
 #![no_std]
 #![forbid(unsafe_code)]
+pub use rumiga_signals::CCK;
 use rumiga_signals::Tick;
-pub const CCK: u64 = 8;
 const SLOTS: u64 = 227;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

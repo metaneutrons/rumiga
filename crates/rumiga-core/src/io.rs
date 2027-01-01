@@ -1,0 +1,121 @@
+//! A500 wiring. Input latches remain private to their respective chips.
+use crate::{Lanes, Reply, Tick};
+use rumiga_cia::Cia;
+use rumiga_gary::cia_edge;
+use rumiga_paula::Paula;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PinsView {
+    pub terminal: [u8; 2],
+    pub irq: [bool; 2],
+    pub intena: u16,
+    pub intreq: u16,
+    pub ipl: u8,
+    pub disk_word: Option<u16>,
+}
+
+// Four CPU clocks for the 68000 input pipeline. A STOP poll sees the
+// sample at the beginning of its preceding four-clock idle interval.
+const SETUP: usize = 16;
+const STOP: usize = 2 * SETUP;
+#[derive(Clone, Copy, Default)]
+pub struct Io {
+    cia: [Cia; 2],
+    paula: Paula,
+    history: [u8; STOP],
+    next: usize,
+}
+
+impl Io {
+    pub(crate) const fn pins(&self) -> PinsView {
+        PinsView {
+            terminal: [self.cia[0].terminal(), self.cia[1].terminal()],
+            irq: [self.cia[0].irq(), self.cia[1].irq()],
+            intena: self.paula.enabled(),
+            intreq: self.paula.requests(),
+            ipl: self.paula.level(),
+            disk_word: self.paula.front(),
+        }
+    }
+    const fn resolve(&mut self) {
+        self.paula.external(self.cia[0].irq(), self.cia[1].irq());
+    }
+
+    pub(crate) fn tick(&mut self, at: Tick) {
+        self.history[self.next] = self.paula.level();
+        self.next = (self.next + 1) % STOP;
+        self.paula.tick();
+        let edge = cia_edge(at);
+        for chip in &mut self.cia {
+            chip.tick(edge);
+        }
+        self.resolve();
+    }
+
+    pub(crate) const fn level(&self, stopped: bool) -> u8 {
+        let index = if stopped {
+            self.next
+        } else {
+            (self.next + SETUP) % STOP
+        };
+        self.history[index]
+    }
+
+    pub(crate) fn sync(&mut self, vertical: bool, now: Tick) -> Reply {
+        Self::accepted(self.cia[usize::from(!vertical)].tod_pulse(now))
+    }
+    pub(crate) fn receive(&mut self, value: u16) -> Reply {
+        Self::accepted(self.paula.offer_word(value))
+    }
+    const fn accepted(ok: bool) -> Reply {
+        if ok { Reply::Applied } else { Reply::Busy }
+    }
+    pub(crate) fn take_word(&mut self) -> Reply {
+        self.paula.take_word().map_or(Reply::Busy, Reply::Data)
+    }
+
+    pub(crate) const fn overlay(&self) -> bool {
+        self.cia[0].port_a() & 1 != 0
+    }
+
+    pub(crate) fn cia(&mut self, b: bool, reg: u8, lanes: Lanes, write: Option<u16>) -> Reply {
+        let lane = if b { Lanes::Upper } else { Lanes::Lower };
+        if lanes != Lanes::Both && lanes != lane {
+            return Reply::NoSelect;
+        }
+        let chip = &mut self.cia[usize::from(b)];
+        let index = usize::from(!b);
+        let reply = match write {
+            Some(value) => {
+                if chip.write(reg, value.to_be_bytes()[index]) {
+                    Reply::Applied
+                } else {
+                    Reply::NoSelect
+                }
+            }
+            None => chip.read(reg).map_or(Reply::NoSelect, |v| {
+                let mut bytes = [0; 2];
+                bytes[index] = v;
+                Reply::Data(u16::from_be_bytes(bytes))
+            }),
+        };
+        self.resolve();
+        reply
+    }
+
+    pub(crate) const fn custom(&mut self, reg: u16, lanes: Lanes, write: Option<u16>) -> Reply {
+        match (reg, lanes, write) {
+            (0x01c, Lanes::Both, None) => Reply::Data(self.paula.enabled()),
+            (0x01e, Lanes::Both, None) => Reply::Data(self.paula.requests()),
+            (0x09a, Lanes::Both, Some(command)) => {
+                self.paula.intena(command);
+                Reply::Applied
+            }
+            (0x09c, Lanes::Both, Some(command)) => {
+                self.paula.intreq(command);
+                Reply::Applied
+            }
+            _ => Reply::NoSelect,
+        }
+    }
+}

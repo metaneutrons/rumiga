@@ -11,6 +11,7 @@ Cargo selects the pinned compiler. The tests use synthetic ROM contents.
 ```sh
 cargo test --locked -p rumiga-core --test session --test fences
 cargo test --locked --test reference --test edges
+cargo test --locked --test interrupts --test cia --test paula --test peripherals
 cargo test --locked --workspace
 cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
 ```
@@ -26,9 +27,14 @@ The [CPU probes](tools/conformance/references/README.md) run the
 [portable m68k interpreter](https://github.com/metaneutrons/m68k-rs/tree/13d4491703081ffd125fe2232beb52b979e776d8)
 and compare twelve short windows with WinUAE. They cover 68000 bus
 contention and an experimental EC020 instruction port for sequential NOP
-and MOVE.L (An),Dn. Interrupt and resume tests use controlled input pins.
-The scripted requester remains available independently. No drive, CIA,
-complete Copper or bootable A1200 is simulated yet.
+and MOVE.L (An),Dn. The scripted requester remains available independently.
+
+The [A500 interrupt probes](tools/conformance/cases/interrupts/README.md)
+run from reset through STOP and the interrupt handler. Two CIA timers drive
+Paula through the board. Four windows match WinUAE. FS-UAE 3.2.35 first
+differs at tick 48 on VERTB. Separate tests drive TOD inputs and Paula's
+receive FIFO. Raster-generated sync, a disk drive, a complete Copper and a
+bootable A1200 are still pending.
 
 ## Architecture
 

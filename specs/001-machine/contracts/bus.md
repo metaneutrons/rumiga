@@ -29,6 +29,30 @@ TOD inputs individually to the correct board sources. A CIA synchronizes
 them using its own internal state. A field marker is an observation only.
 No line boundary resets a pending transfer, E phase or timer deadline.
 
+## PAL A500 peripheral timing
+
+The [cold interrupt probes](../../../tools/conformance/cases/interrupts/README.md)
+exercise the following initial model. The scripted port drives an explicit
+strobe. The 68000 port instead submits a request and waits for the hardware.
+
+- A CIA request qualifies at the first tick with residue 8 modulo 40,
+  including the current tick. Strobe 16 ticks later and release after another
+  24 ticks. At residue 24, advance the CIA timer pipeline before the strobe.
+  Counting complete E periods at residue zero is independent of this edge.
+- Route CIA-A to PORTS and CIA-B to EXTER. A terminal count becomes an ICR
+  event one E period later. Paula latches the external request eight ticks
+  after IRQ assertion. Software writes change register readback at the
+  strobe and reach the priority encoder eight ticks later. A held source
+  reasserts after a clear. Reading ICR cannot retract a queued edge.
+- Retain the resolved IPL history in machine state. The 68000 samples the
+  level from 16 ticks earlier. A STOP poll at the end of a 16-tick idle
+  interval uses the sample at its start, 32 ticks before the return.
+  These delays are specific to this profile.
+- Drive the end of vertical sync into CIA-A and horizontal sync into CIA-B.
+  Each TOD pipeline accepts a single pending transfer. A second pulse while
+  busy leaves that transfer intact. A disk word stays in Paula until
+  accepted. Both pending signals and FIFO order survive a state transfer.
+
 ## Ordering within a tick
 
 The board holds the only `now`. Execute the following finite phases. Use a

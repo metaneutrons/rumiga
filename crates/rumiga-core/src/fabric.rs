@@ -1,12 +1,19 @@
+use crate::io::Io;
 use crate::{Error, Lanes, MachineState, Tick};
 use rumiga_gary::{Select, decode};
 use rumiga_memory::{sample, strobe};
-use rumiga_signals::Clock;
+use rumiga_signals::E_PERIOD;
 
 /// External test pins, driven at a specified tick. Word addresses must be even.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Input {
     Overlay(bool),
+    /// Rising edges on the active-low sync outputs, independently driven.
+    VsyncEnd,
+    HsyncEnd,
+    /// Bench injection at the disk word boundary and committed receiver read.
+    DiskWord(u16),
+    DiskAccept,
     Read(u32),
     Write(u32, Lanes, u16),
 }
@@ -18,6 +25,7 @@ pub enum Reply {
     ReadOnly,
     NoSelect,
     Unaligned,
+    Busy,
 }
 
 /// The single-entry stimulus slot bounds this interval to at most one reply.
@@ -31,7 +39,7 @@ pub struct Interval {
 #[derive(Clone, Copy)]
 pub struct Fabric {
     pub now: Tick,
-    e: Clock,
+    pub(crate) io: Io,
     pub overlay: bool,
     pending: Option<(Tick, Input)>,
 }
@@ -40,7 +48,7 @@ impl Default for Fabric {
     fn default() -> Self {
         Self {
             now: Tick(0),
-            e: Clock::new(1, 40).expect("fixed E period"),
+            io: Io::default(),
             overlay: true,
             pending: None,
         }
@@ -65,6 +73,14 @@ impl Fabric {
 
 impl MachineState<'_> {
     pub(crate) fn advance(&mut self, ticks: u64) -> Result<Interval, Error> {
+        self.advance_observed(ticks, |_, _| {})
+    }
+
+    pub(crate) fn advance_observed(
+        &mut self,
+        ticks: u64,
+        mut observe: impl FnMut(Tick, &Io),
+    ) -> Result<Interval, Error> {
         let end = self.fabric.now.after(ticks).ok_or(Error::TimeOverflow)?;
         let mut result = Interval {
             end,
@@ -73,19 +89,26 @@ impl MachineState<'_> {
         };
         while self.fabric.now < end {
             self.fabric.now.0 += 1;
-            result.e_edges += self.fabric.e.advance(1);
+            let now = self.fabric.now;
+            result.e_edges += u64::from(now.0.is_multiple_of(E_PERIOD));
+            self.fabric.io.tick(now);
             if let Some((at, input)) = self.fabric.pending
                 && at == self.fabric.now
             {
                 self.fabric.pending = None;
                 result.observation = Some((at, self.apply(input)));
             }
+            observe(now, &self.fabric.io);
         }
         Ok(result)
     }
 
-    pub(crate) fn apply(&mut self, input: Input) -> Reply {
+    fn apply(&mut self, input: Input) -> Reply {
         let (address, write) = match input {
+            Input::VsyncEnd => return self.fabric.io.sync(true, self.fabric.now),
+            Input::HsyncEnd => return self.fabric.io.sync(false, self.fabric.now),
+            Input::DiskWord(v) => return self.fabric.io.receive(v),
+            Input::DiskAccept => return self.fabric.io.take_word(),
             Input::Overlay(level) => {
                 self.fabric.overlay = level;
                 return Reply::Applied;
@@ -96,20 +119,40 @@ impl MachineState<'_> {
         if !address.is_multiple_of(2) {
             return Reply::Unaligned;
         }
+        let Some(select) = self.route(address) else {
+            return Reply::NoSelect;
+        };
+        let lanes = write.map_or(Lanes::Both, |w| w.0);
+        self.strobe_word(select, lanes, write.map(|w| w.1))
+    }
+
+    pub(crate) const fn route(&self, address: u32) -> Option<Select> {
+        decode(address & !1, self.fabric.overlay, self.board.expanded())
+    }
+
+    pub(crate) fn strobe_word(&mut self, select: Select, lanes: Lanes, data: Option<u16>) -> Reply {
         let (chip, slow) = self.ram.split_at_mut(self.board.chip_bytes());
-        let (bank, offset) = match decode(address, self.fabric.overlay, self.board.expanded()) {
-            Some(Select::Chip(i)) => (chip, i),
-            Some(Select::Slow(i)) => (slow, i),
-            Some(Select::Rom(i)) => {
-                return if write.is_some() {
+        let (bank, offset) = match select {
+            Select::CiaA(reg) => {
+                let reply = self.fabric.io.cia(false, reg, lanes, data);
+                if matches!(reply, Reply::Applied) && matches!(reg, 0 | 2) {
+                    self.fabric.overlay = self.fabric.io.overlay();
+                }
+                return reply;
+            }
+            Select::CiaB(reg) => return self.fabric.io.cia(true, reg, lanes, data),
+            Select::Custom(reg) => return self.fabric.io.custom(reg, lanes, data),
+            Select::Chip(i) => (chip, i),
+            Select::Slow(i) => (slow, i),
+            Select::Rom(i) => {
+                return if data.is_some() {
                     Reply::ReadOnly
                 } else {
                     read(self.rom, i)
                 };
             }
-            None => return Reply::NoSelect,
         };
-        if let Some((lanes, data)) = write {
+        if let Some(data) = data {
             assert!(
                 strobe(bank, offset, lanes, data),
                 "decoded address must fit physical RAM"

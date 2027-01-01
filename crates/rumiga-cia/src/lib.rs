@@ -1,0 +1,114 @@
+//! MOS 8520 subset. The board supplies E transitions and the TOD input.
+#![no_std]
+#![forbid(unsafe_code)]
+mod timer;
+mod tod;
+
+use rumiga_signals::Tick;
+use timer::Timer;
+use tod::Tod;
+
+#[derive(Default, Clone, Copy)]
+pub struct Cia {
+    port: u8,
+    direction: u8,
+    timers: [Timer; 2],
+    tod: Tod,
+    pending: u8,
+    icr: u8,
+    mask: u8,
+}
+impl Cia {
+    /// Port A with undriven inputs pulled high on the bare bench.
+    #[must_use]
+    pub const fn port_a(&self) -> u8 {
+        self.port | !self.direction
+    }
+    #[must_use]
+    pub const fn irq(&self) -> bool {
+        self.icr & 0x80 != 0
+    }
+    #[must_use]
+    pub const fn terminal(&self) -> u8 {
+        self.pending
+    }
+    const fn resolve(&mut self) {
+        if self.icr & self.mask != 0 {
+            self.icr |= 0x80;
+        }
+    }
+    /// Clock the timing pipelines by one board tick. E gates both timers.
+    pub const fn tick(&mut self, e: bool) {
+        if e {
+            self.icr |= self.pending;
+            let [a, b] = &mut self.timers;
+            let cascade = b.cascade();
+            let ta = a.clock(false);
+            let tb = b.clock(cascade);
+            if ta && cascade {
+                b.feed();
+            }
+            self.pending = ta as u8 | ((tb as u8) << 1);
+        }
+        if self.tod.tick(self.mask & 4 != 0) {
+            self.icr |= 4;
+        }
+        self.resolve();
+    }
+
+    /// Reject a second pulse before the previous transfer has completed.
+    pub fn tod_pulse(&mut self, at: Tick) -> bool {
+        self.tod.pulse(at)
+    }
+    const fn alarm(&self) -> bool {
+        self.timers[1].control & 0x80 != 0
+    }
+
+    /// Side-effect-free register view. Missing devices return no value.
+    #[must_use]
+    pub fn peek(&self, reg: u8) -> Option<u8> {
+        let r = usize::from(reg);
+        Some(match r {
+            0 => self.port_a(),
+            2 => self.direction,
+            4..=7 => self.timers[(r - 4) / 2].count.to_le_bytes()[r % 2],
+            8..=10 => self.tod.peek(r - 8),
+            13 => self.icr,
+            14 | 15 => self.timers[r - 14].control,
+            _ => return None,
+        })
+    }
+
+    pub fn read(&mut self, reg: u8) -> Option<u8> {
+        let value = self.peek(reg)?;
+        match reg {
+            8..=10 => self.tod.read(usize::from(reg - 8), self.alarm()),
+            13 => self.icr = 0,
+            _ => {}
+        }
+        Some(value)
+    }
+
+    /// No external CNT pulses or serial transmitter in the current population.
+    pub fn write(&mut self, reg: u8, value: u8) -> bool {
+        let r = usize::from(reg);
+        match r {
+            0 => self.port = value,
+            2 => self.direction = value,
+            4..=7 => self.timers[(r - 4) / 2].write_byte(r % 2 == 1, value),
+            8..=10 => self.tod.write(r - 8, value, self.alarm()),
+            13 => {
+                if value & 0x80 == 0 {
+                    self.mask &= !value;
+                } else {
+                    self.mask |= value & 0x1f;
+                }
+                self.resolve();
+            }
+            14 => self.timers[0].configure(value & 0x7f),
+            15 => self.timers[1].configure(value),
+            _ => return false,
+        }
+        true
+    }
+}

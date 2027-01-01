@@ -1,0 +1,107 @@
+# A500 timer interrupts from reset
+
+The [candidate](../../tests/interrupts.rs) runs four synthetic PAL A500
+programs through the board's 68000 port. Each starts cold with 512 KiB
+of zeroed Chip RAM, OCS, no expansion and no input script. The guest
+disables the overlay, writes a vector, enables Paula and one CIA timer,
+then executes STOP. Neither IPL nor a reference register is injected.
+The handler reads ICR and INTREQR, clears the request and reads both again.
+
+## Reproduce
+
+Run the public tests from the workspace root. No private media are used.
+
+```sh
+cargo test --locked --test interrupts --test cia --test paula --test peripherals
+```
+
+For new measurements, follow the [builder instructions](../../references/README.md)
+for the verified WinUAE build in a separate trusted `REF` checkout. Set `ARCHIVE` to the
+[FS-UAE 3.2.35 source archive](https://github.com/FrodeSolheim/fs-uae/releases/tag/v3.2.35)
+in tar.xz format. The [reference policy](../../../../specs/001-machine/verification.md)
+pins the SHA-256. Run the comparisons independently.
+
+```sh
+python3 -IB tools/conformance/references/interrupts.py "$REF"
+python3 -IB tools/conformance/references/fsuae.py "$REF" "$ARCHIVE"
+```
+
+The WinUAE runner compares the full one-field dispatch recording before
+and after adding the bus and interrupt probes. All four recordings stayed
+byte-identical within each pair. The FS-UAE runner inserts dispatch and
+field observers only, builds with JIT disabled and repeats each recording.
+Repeatability passed. The dispatch comparison against the same frozen
+expectations exits **1** for all four cases. Neither runner updates fixtures.
+
+## Inputs and comparison boundaries
+
+Use the M2 PAL A500 settings and an empty write-protected disk in the
+references. The candidate has no drive. The original [A](../../roms/irq-a.hex)
+and [B](../../roms/irq-b.hex) words select CIA-A timer A (level 2) or CIA-B
+timer B (level 6). Word 21, indexed from zero, selects count 3 or 4.
+Each 256 KiB ROM begins with SSP $4000, PC $FC0008 and 600 NOPs.
+WinUAE enables accurate CIA accesses during startup in `CIA_vsync_prehandler`.
+The NOPs put the first access after that transition. The probe checks the
+mode at every CIA strobe. The program ends in BRA.S to itself, followed by
+zero padding and eight big-endian autovector words $0018 through $001F for
+WinUAE's `iack_cycle`. Reset CCR is zero as in `newcpu.cpp`, `m68k_reset2`.
+This is a deterministic initialization choice, not a physical reset measurement.
+
+| Input | SHA-256 |
+| --- | --- |
+| a3 | `4de9252f711c4c1925ded476f9d23b352985cabdd436ca9bbeb39d06e88d8584` |
+| a4 | `39bb2a2cf235c310d466ec7a34356be5d543931fafdfc8cbe48108792bd73564` |
+| b3 | `cd3d54c7137393977968949ab657ae36e66667914fa50c670ba9a4ac18863d18` |
+| b4 | `251f70c080f1a10b64d4369851b9f2f9ed540a4c7e09ed2bd0f1f52e27cd3d2b` |
+| Empty ADF | `df62f37da18a38aea318c9312b32b445901c0f16934f25259f758a50277bf7f0` |
+
+Local measurements used Apple Clang 21.0.0, Python 3.15.3 and Rust 1.101.0.
+The WinUAE baseline binary had SHA-256
+`15c5d37b073c706e590fbe561d73d976da67f150ba0b0a1e5c685d5a38b4d37b`
+and the FS-UAE observer binary
+`29db2e35ebf5874d340fc50d7406eefd92b553a068d51dbb17b32e0932c0b9d6`.
+
+All times are decimal ticks (eight per CCK). Other values are hexadecimal.
+NOP dispatch `i` starts at `32 + 16*i`, PC `0xfc0008 + 2*i`, SR $2700.
+The fixtures continue at tick 9632 through the first dispatch of $FC0520.
+Keep both ordered streams, including repeated STOP polls.
+
+- `tick pc PC SR INTENA INTREQ D0 D1 A7` records CPU dispatches.
+- `tick bus address` records 19 data strobes per run outside ROM. Interleaved
+  `terminal` records the timer bit, `irq` the CIA request to Paula and `ext`
+  the external request latched by Paula. The latter two use the INTREQ mask.
+  These probes have no simultaneous events in this second stream.
+
+On the first implementation without CIA support the DDRA write to $BFE201
+failed. The first strobe must be at 9704, with the next dispatch at 9744.
+The handler must see ICR $81 or $82 and INTREQR $0008 or $2000, then zero
+for both. The candidate also repeats the comparison after saving and
+restoring at each of 122 instruction or STOP boundaries across these windows.
+
+| Count on either CIA | Terminal | IRQ | INTREQ | Handler $FC04FE, WinUAE and Rumiga | Handler, FS-UAE |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3 | 10664 | 10704 | 10712 | 10920 | 11000 |
+| 4 | 10704 | 10744 | 10752 | 10976 | 11032 |
+
+## Reference disagreement and limits
+
+The last shared dispatch is $FC0008 at tick 32. At $FC000A, tick 48,
+FS-UAE already has VERTB ($0020) in INTREQ. WinUAE and Rumiga read zero.
+FS-UAE `src/custom.cpp` raises the interrupt at vertical position zero.
+[WinUAE custom.cpp](https://github.com/tonioni/WinUAE/blob/877cde8bb3df2c141b5c0847f40da7ca04b30189/custom.cpp#L12225-L12228)
+uses a strobe transition. Rumiga has no raster-driven VERTB yet. Matching
+zero in this window does not qualify VERTB.
+
+After DDRA the dispatch at $FC04C0 occurs at 9736 in FS-UAE. Its
+`src/cia.cpp` uses the CIA event origin and `ECLOCK_DATA_CYCLE`.
+[WinUAE cia.cpp](https://github.com/tonioni/WinUAE/blob/877cde8bb3df2c141b5c0847f40da7ca04b30189/cia.cpp)
+uses `get_cia_sync_cycles` and `cia_wait_post`. The handler also sees
+$89 on CIA-A in FS-UAE (serial flag set). Later samples are diagnostic.
+No time shift or interrupt mask is applied to the comparison.
+
+Only the one-shot programs have the dual-reference measurements above.
+TOD tests drive sync edges using the PAL transfer hypothesis from the
+[vAmigaTS todtim observations](https://github.com/dirkwhoffmann/vAmigaTS/tree/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/CIA/TOD/todtim).
+The three-word receive FIFO uses source inspection of WinUAE `disk.cpp`
+(`DSKDAT` and `DSKDATR`) and driven offer/accept tests. No disk rotation,
+disk DMA, serial input, complete keyboard or physical machine was tested.

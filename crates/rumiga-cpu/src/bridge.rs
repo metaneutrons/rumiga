@@ -35,7 +35,13 @@ impl<'a, P: Pins> Bridge<'a, P> {
     }
 
     pub fn poll(&mut self) -> u8 {
-        let value = self.pins.level() & 7;
+        self.latch(self.pins.level())
+    }
+    pub fn sample_stop(&mut self) -> u8 {
+        self.latch(self.pins.stop_level())
+    }
+    fn latch(&mut self, level: u8) -> u8 {
+        let value = level & 7;
         self.sample = Some(value);
         self.pins.observe(Edge::Sample(value));
         value

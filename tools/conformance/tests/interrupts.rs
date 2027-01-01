@@ -1,0 +1,146 @@
+// A500 cold startup, WinUAE 877cde8b, cycle exact. See cases/interrupts.
+use rumiga_conformance::{
+    compare::{Verdict, compare},
+    rom,
+};
+use rumiga_core::{
+    A500, KIB, MachineController, PinsView, Prepared, Tick,
+    probe::{Edge, Model, Probe, Trace},
+};
+
+const A: &str = include_str!("../roms/irq-a.hex");
+const B: &str = include_str!("../roms/irq-b.hex");
+
+fn image(program: &str, count: u8) -> Vec<u8> {
+    let mut image = rom(0xfc_0008, &format!("{}{program} 60fe", "4e71 ".repeat(600)));
+    image[8 + 1200 + 2 * 21 + 1] = count;
+    let end = image.len();
+    for level in 0..8u8 {
+        image[end - 15 + usize::from(level) * 2] = 24 + level;
+    }
+    image
+}
+
+// Keep the bus stream separate from CPU dispatches, including repeated STOP polls.
+fn collect(trace: &Trace, mut prev: PinsView, events: &mut Vec<String>) {
+    let mut edges = Vec::new();
+    for &(t, e) in trace.events() {
+        if let Edge::Strobe(a, _) = e
+            && a < 0xf8_0000
+        {
+            edges.push((t, "bus", a));
+        }
+    }
+    for &(t, p) in trace.changes() {
+        for (i, mask) in [(0, 8), (1, 0x2000)] {
+            if p.terminal[i] != 0 && p.terminal[i] != prev.terminal[i] {
+                edges.push((t, "terminal", u32::from(p.terminal[i])));
+            }
+            if p.irq[i] && !prev.irq[i] {
+                edges.push((t, "irq", mask));
+            }
+        }
+        let raised = p.intreq & !prev.intreq;
+        if raised != 0 {
+            edges.push((t, "ext", u32::from(raised)));
+        }
+        prev = p;
+    }
+    edges.sort_by_key(|e| e.0);
+    // Independent taps do not establish an order within one tick.
+    assert!(edges.windows(2).all(|pair| pair[0].0 != pair[1].0));
+    for (tick, kind, value) in edges {
+        events.push(format!("{} {kind} {value:x}", tick.0));
+    }
+}
+
+fn run(image: &[u8], cut: Option<usize>) -> Vec<String> {
+    let mut ram = vec![0; 512 * KIB];
+    let mut spare = vec![0; 512 * KIB];
+    let mut board = MachineController::default();
+    let id = board
+        .start(Prepared::new(A500[0], image, &mut ram).unwrap())
+        .unwrap();
+    let mut trace = Trace::default();
+    assert_eq!(
+        board
+            .connect(id, Probe::new(Model::M68000, 0), &mut trace)
+            .unwrap(),
+        Tick(32)
+    );
+    let mut pc = 0xfc_0008;
+    let mut pcs = Vec::new();
+    let mut events = Vec::new();
+    let mut scratch = Some(spare.as_mut_slice());
+    for n in 1..=670u32 {
+        if cut == Some(pcs.len()) && n >= 601 {
+            board.suspend().unwrap();
+            let saved = board
+                .capture()
+                .unwrap()
+                .copy_into(image, scratch.take().unwrap())
+                .unwrap();
+            let _retired = board.change(id).unwrap().restore(saved);
+            board.resume().unwrap();
+        }
+        trace.clear();
+        let before = board.pins().unwrap();
+        let step = board
+            .step_cpu(&mut trace)
+            .unwrap_or_else(|e| panic!("{pc:x} {e:?} {:?}", trace.events()));
+        assert!(!trace.overflowed());
+        if !step.stopped {
+            pc = step.next_pc;
+        }
+        if n <= 600 {
+            assert_eq!(
+                (step.pc, step.end, step.sr),
+                (
+                    0xfc_0008 + 2 * (n - 1),
+                    Tick(32 + 16 * u64::from(n)),
+                    0x2700
+                )
+            );
+            assert_eq!((step.d0, step.d1, step.sp), (0, 0, 0x4000));
+            assert_eq!(before, PinsView::default());
+            assert_eq!(trace.changes(), []);
+        }
+        collect(&trace, before, &mut events);
+        if n < 600 {
+            continue;
+        }
+        let pins = board.pins().unwrap();
+        pcs.push(format!(
+            "{} pc {pc:x} {:x} {:x} {:x} {:x} {:x} {:x}",
+            step.end.0, step.sr, pins.intena, pins.intreq, step.d0, step.d1, step.sp
+        ));
+        if pc == 0xfc_0520 {
+            break;
+        }
+    }
+    assert_eq!(scratch.is_none(), cut.is_some());
+    pcs.extend(events);
+    pcs
+}
+
+#[test]
+fn cold_timer_interrupts() {
+    for (program, count, golden) in [
+        (A, 4, include_str!("../cases/interrupts/a4.txt")),
+        (B, 3, include_str!("../cases/interrupts/b3.txt")),
+        (A, 3, include_str!("../cases/interrupts/a3.txt")),
+        (B, 4, include_str!("../cases/interrupts/b4.txt")),
+    ] {
+        let image = image(program, count);
+        let expected: Vec<_> = golden.lines().map(str::to_owned).collect();
+        let n = expected.iter().take_while(|l| l.contains(" pc ")).count();
+        for cut in core::iter::once(None).chain((1..n).map(Some)) {
+            let observed = run(&image, cut);
+            assert_eq!(
+                compare(&expected, &observed),
+                Verdict::Exact,
+                "count {count}, cut {cut:?}"
+            );
+        }
+    }
+}

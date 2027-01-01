@@ -23,8 +23,8 @@ reviewed changes. [Verification](verification.md) defines the tests.
 
 ## M3 Classic boards
 
-- [ ] T012 [US4] Extend the independent reference adapters to cold workload runs under `tools/conformance/references/`. Freeze public probes, input manifests, required streams and unseen workload identities under `tools/conformance/cases/`.
-- [ ] T013 [US2] Test E, TOD, timer, FIFO and IRQ edges in `crates/rumiga-cia/src/lib.rs` and `crates/rumiga-paula/src/lib.rs`. Wire their board-level handshakes in `crates/rumiga-core/src/fabric.rs`.
+- [ ] T012 [US4] Extend the independent reference adapters to cold workload runs under `tools/conformance/references/`. Freeze public probes, input manifests, required streams and unseen workload identities under `tools/conformance/cases/`. The [public interrupt probes](../../tools/conformance/cases/interrupts/README.md) cover cold synthetic runs only. Workload manifests and holdouts remain open.
+- [x] T013 [US2] Test E, TOD, timer, FIFO and IRQ edges in `crates/rumiga-cia/src/lib.rs` and `crates/rumiga-paula/src/lib.rs`. Wire their board-level handshakes in `crates/rumiga-core/src/io.rs` and `crates/rumiga-core/src/fabric.rs`.
 - [ ] T014 [US2] Model rotation and media writes in `crates/rumiga-floppy/src/lib.rs`. Exercise DMA, eject and completion in `crates/rumiga-core/tests/disk.rs`.
 - [ ] T015 [US4] Exercise OCS fetch, Copper, Blitter and sprite collisions in `crates/rumiga-agnus/src/` and `crates/rumiga-denise/src/`. Connect keyboard, mouse and drive signals in `crates/rumiga-core/src/ports.rs`.
 - [ ] T016 [US3] Implement host-only persistence in `hosts/headless/src/state.rs`. Test cold restore, malformed input, mismatched identities and cross-population replacement in `hosts/headless/tests/restore.rs`.

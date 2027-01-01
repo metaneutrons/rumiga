@@ -1,4 +1,4 @@
-//! CPU-side adapter for the two M2 bus experiments. No board address map.
+//! Portable CPU-side adapter. The board owns the physical address map.
 #![no_std]
 #![forbid(unsafe_code)]
 use m68k::{CpuCore, CpuType, NoOpHleHandler, StepResult};
@@ -58,6 +58,10 @@ pub trait Pins {
     fn access(&mut self, access: Access) -> u32;
     fn observe(&mut self, edge: Edge);
     fn level(&self) -> u8;
+    /// STOP tests the pins at the start of its four-clock idle interval.
+    fn stop_level(&self) -> u8 {
+        self.level()
+    }
 }
 
 #[derive(Clone)]
@@ -74,6 +78,10 @@ pub struct Step {
     pub nominal: u32,
     pub stopped: bool,
     pub d0: u32,
+    pub d1: u32,
+    pub sp: u32,
+    pub sr: u16,
+    pub next_pc: u32,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -96,6 +104,9 @@ impl Cpu {
         let mut bridge = Bridge::new(pins, model, &mut stream);
         bridge.vectors = true;
         core.reset(&mut bridge);
+        // Deterministic cold initialization, WinUAE 877cde8b m68k_reset2.
+        // The interpreter defaults to the Musashi Z=1 convention.
+        core.set_ccr(0);
         bridge.vectors = false;
         core.set_a(0, operand);
         match model {
@@ -134,7 +145,7 @@ impl Cpu {
         let mut bridge = Bridge::new(pins, self.model, &mut self.stream);
         if self.core.is_stopped() {
             bridge.pins.idle(16);
-            self.core.set_irq(bridge.poll());
+            self.core.set_irq(bridge.sample_stop());
         }
         let result = self
             .core
@@ -165,6 +176,10 @@ impl Cpu {
             nominal,
             stopped: self.core.is_stopped(),
             d0: self.core.d(0),
+            d1: self.core.d(1),
+            sp: self.core.a(7),
+            sr: self.core.get_sr(),
+            next_pc: self.core.pc,
         })
     }
 }

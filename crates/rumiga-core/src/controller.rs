@@ -121,6 +121,12 @@ impl<'a> MachineController<'a> {
             .ok_or(Error::InvalidTransition)
     }
 
+    /// Non-destructive observation at the most recent settled cut.
+    #[must_use]
+    pub fn pins(&self) -> Option<crate::PinsView> {
+        self.session.as_ref().map(|s| s.machine.fabric.io.pins())
+    }
+
     fn running(&mut self) -> Result<&mut MachineState<'a>, Error> {
         self.session
             .as_mut()
