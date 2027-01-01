@@ -1,24 +1,27 @@
 # DF0 on the PAL A500
 
-These fourteen public ROMs isolate the internal DD drive, CIA lines, Paula
+These sixteen public ROMs isolate the internal DD drive, CIA lines, Paula
 serial port and Agnus DMA. The host supplies a blank disk and cold reset.
 The candidate runs the 68000 interpreter, with no supplied bus grants,
-memory patches, IPL, shifter phase correction or timing adjustment.
+memory patches, IPL, shifter state or timing adjustment from a capture.
 
 ## Run
 
 ```sh
 cargo test --locked --test drive --test dmal --test serial --test disk --test requests --test slots --test df0
+python3 -IB tools/conformance/references/disk.py "$REF" --buffered
 python3 -IB tools/conformance/references/disk.py "$REF" --archive "$ARCHIVE"
+python3 -IB tools/conformance/references/disk.py "$REF" --archive "$ARCHIVE" --buffered
 ```
 
 Use the [pinned Ninja build](../../references/README.md) and the
 [verified FS-UAE 3.2.35 tar.xz](../../../../specs/001-machine/verification.md).
-Omit `--archive` to compare only with WinUAE. The second command reports
-each first difference and returns 1 for any discrepancy. It verifies the
-frozen WinUAE observations before comparing them. The offline Rust tests
-assert the qualified windows and individual invariants. They do not turn
-the unresolved windows into exact matches.
+Omit `--archive` to compare only with WinUAE. The runner reports each
+first difference and returns 1 for any discrepancy. It verifies the
+frozen WinUAE observations before comparing them. Without `--buffered`,
+the reader uses the motor edge. The flag selects the buffered model for
+every program and both reference inputs. All three commands use the same
+fixtures. Only the buffered WinUAE-only comparison currently exits zero.
 
 The Python runner builds the Rust observer with Cargo, generates each
 reference input, runs the normal CPU recorder and repeats with disk taps.
@@ -99,6 +102,10 @@ the data slot returned $AAAA at tick 12840. WinUAE returned zero at 12832.
 The adjacent `race131` reads $AAAA at 12848. Both tests retain the full
 CPU and DMA sequence through completion.
 
+With `--buffered` all 16 programs match WinUAE across 208596 CPU
+dispatches, 167 disk events and 18 rising request masks. The default
+reader matches the eleven programs outside active WORDSYNC.
+
 | Program | WinUAE comparison |
 | --- | --- |
 | read, race130, race131 | Exact CPU and disk events including all six RAM strobes |
@@ -107,16 +114,25 @@ CPU and DMA sequence through completion.
 | one | Exact including completion at 11576 without a RAM strobe and DSKBLK at 11592 |
 | unselected | Exact CPU, 18 disk events and idle DSKSYN at 10528 |
 | latches | Exact across 35816 dispatches, one DSKLEN and four request edges |
-| sync, syncshift | First DSKSYN at 126688 versus 124176 and 126768 versus 124120 respectively. Both programs first receive a grant at 129032 versus 125416. Rumiga writes a sixth word ($AAAA), WinUAE leaves it zero |
-| syncfast | Idle DSKSYN, VERTB, both DSKLEN writes, five grants and five RAM strobes match. End at 127368 versus 127352. One CPU dispatch differs at 127376 |
+| sync, syncshift | Buffered DSKSYN at 124176 and 124120 respectively. Both first grants at 125416 |
+| syncfast | Buffered end at 127352, DSKBLK at 127368. Idle DSKSYN remains set |
+| syncack | Acknowledging the idle request exposes the marker at 122024 |
+| syncwrap | Motor starts before line service and FAST follows it. Block ends during the final RAM strobe at 129056 |
 | eject | Exact across 38615 dispatches. Both read $EE then $E2. DSKSYN rises at 566608 |
 
-All fourteen FS-UAE CPU streams first differ at tick 48 on VERTB. In
+All sixteen FS-UAE CPU streams first differ at tick 48 on VERTB. In
 `latches` the first DSKLEN is 32 ticks later in FS-UAE. In the other DMA
-programs it is eight ticks earlier. Both CIA-A samples match. The final
-D0/D1 values agree in twelve cases. In `syncfast` FS-UAE reads $2AAA
-from the last location and Rumiga reads zero. In `latches` FS-UAE reads
-$20 twice, Rumiga and WinUAE read $1000 then zero.
+programs it is eight ticks earlier. Both CIA-A samples match. FS-UAE
+reads $20 twice in `latches`, Rumiga and WinUAE read $1000 then zero.
+
+FS-UAE returns $4489 and $2AAA in all five active WORDSYNC programs
+using its index start. With the same index start, Rumiga returns that
+pair in `sync` and `syncshift` on the spindle clock. The other three
+and all five buffered runs read zero at the last location. Source
+inspection of FS-UAE 3.2.35 disk.cpp shows that `doreaddma` suppresses
+the word for an initial length of one. Its `DSKDATR` waits for an empty
+FIFO and does not check the slot. The two references also differ in
+their initial angles and slow-mode cell consumption.
 
 ## Interrupt edges
 
@@ -165,25 +181,45 @@ The original `sync` started at cell zero and first received a grant at
 ends at cell (350 + 3 × 544 + 3) × 16 = 31760. The probes bracket the
 motor edge and the second DSKLEN. Positions below count raw cells.
 
-| Case | Motor | DMA start | WinUAE cell | Rumiga cell |
-| --- | ---: | ---: | ---: | ---: |
-| sync | 10184 | 10760 | 29735 | 29690 |
-| syncshift | 10264 | 10840 | 29738 | 29690 |
-| syncfast | 5464 | 5960 | 29689 | 29688 |
+| Case | Motor | DMA start | WinUAE cell | Spindle cell | First spindle difference from WinUAE |
+| --- | ---: | ---: | ---: | ---: | --- |
+| sync | 10184 | 10760 | 29735 | 29690 | DSKSYN 126688 vs 124176 |
+| syncshift | 10264 | 10840 | 29738 | 29690 | DSKSYN 126768 vs 124120 |
+| syncwrap | 10704 | 11280 | 29754 | 29690 | DSKSYN 127208 vs 123672 |
+| syncfast | 5464 | 5960 | 29689 | 29688 | DMA end 127368 vs 127352 |
+| syncack | 5464 | 6040 | 29690 | 29690 | DSKSYN 121968 vs 122024 |
+
+## Buffered WORDSYNC
 
 Four NOPs before motor selection in `syncshift` move both strobes by
-80 ticks. The physical interval remains 576 ticks, enough for ten cells.
-WinUAE processes the interval from the preceding disk update in one
-batch at ADKCON. Before FAST, `getonebit` consumes two or three raw
-cells per sample. The motion tap still sees cell 29680 at selection.
-The differing positions at equal elapsed time rule out a constant
-angular correction. Rumiga keeps the motor edge causal. Its initial
-DSKSYN appears at 126688 versus 124176 in the original `sync`.
+80 ticks. The elapsed interval remains 576 ticks, enough for ten cells.
+WinUAE processes the open interval since the preceding disk service at
+ADKCON. Before FAST, `getonebit` consumes two or three raw cells per
+sample. The motion tap sees cell 29680 at selection. The resulting
+different angles for the same elapsed time rule out a fixed correction.
 
-With 300 prefix NOPs and FAST set before selection, `syncfast` places
-motor start eight ticks after the horizontal update. The remaining
-completion difference is two CCK. The WinUAE callback can process
-multiple cells. An exact callback in one program does not prove a
-physical bit edge. The shifter startup noise, open-line behavior, analog
-clock recovery, write splice and physical divider origins remain
-unqualified. These measurements cover synthetic programs only.
+The buffered model uses the [service clock](../../../../specs/001-machine/contracts/bus.md#buffered-dd-reads).
+A separate xorshift32 stream starts with the cold seed. The pre-motor
+draws account for the reset and line services, disk register accesses
+and the ready delay before the motor transient. The stream reproduces
+the initial bit count without reading shifter state from the reference.
+This models cold selection in these tests. Later random draws on other
+devices and analog startup noise are unqualified.
+
+In `syncfast` WinUAE services the line at 127128 with four samples
+left after processing the batch. The next completion occurs at
+127128 + 4 × 56 = 127352. The nominal reader instead counts from
+the DMA start. Acknowledging the idle interrupt in `syncack` exposes
+the different marker times even when both readers start DMA on the
+same cell.
+
+In `syncwrap`, the sixth word arrives at 129000 after the DMAL sample.
+The two reserved transfers leave one late word in the FIFO. The original
+board issued a further grant at 130864. WinUAE disk.cpp `DSKDATR` ends
+the block on slot 2 at 129056. Both readers now use that same rule.
+The [board test](../../../../crates/rumiga-core/tests/disk.rs) checks
+the cold cells and restores nine ticks before each request.
+
+The measurements cover synthetic PAL programs. Open-line behavior,
+analog recovery, write splice and physical divider origins remain
+unqualified. Callback timing alone cannot establish electrical timing.

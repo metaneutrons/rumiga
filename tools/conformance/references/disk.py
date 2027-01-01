@@ -65,10 +65,15 @@ def programs():
         setup.replace("8100", "8500").replace("13fc 0077", "4e71 " * 4 + "13fc 0077")
         + sync,
     )
+    # ADKCON now follows the line service that first samples the drive.
+    yield "syncwrap", "4e71 " * 32 + setup.replace("8100", "8500") + sync
     # Program FAST before selecting DF0, close to the horizontal boundary.
     early = winuae.words("df0").replace("33fc 8100 00df f09e", "")
     early = early.replace("13fc 0077", "33fc 8500 00df f09e 13fc 0077")
-    yield "syncfast", "4e71 " * 300 + early + " " + sync
+    fast = "4e71 " * 300 + early + " "
+    yield "syncfast", fast + sync
+    # Clear the idle request to make the actual marker edge observable.
+    yield "syncack", fast + sync.replace("f07e ", "f07e 33fc 1000 00df f09c ")
     yield (
         "eject",
         setup
@@ -271,11 +276,13 @@ def candidate(*args):
     return initial, traces
 
 
-def compare(run, tmp, fs=None):
+def compare(run, tmp, fs=None, *, buffered=False):
     # Both cold inputs are fixed before executing the references.
-    cell, win_cases = candidate()
+    args = ["--buffered"] if buffered else []
+    print("DD reader", "buffered" if buffered else "spindle")
+    cell, win_cases = candidate(*args)
     if fs:
-        index, fs_cases = candidate("--index")
+        index, fs_cases = candidate("--index", *args)
         if fs_cases.keys() != win_cases.keys():
             raise ValueError("Different candidate program sets")
     run.verify_build()
@@ -356,6 +363,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ref", type=Path)
     parser.add_argument("--archive", type=Path)
+    parser.add_argument(
+        "--buffered",
+        action="store_true",
+        help="use buffered DD timing for all comparisons",
+    )
     args = parser.parse_args()
     sys.path.insert(0, str(args.ref.resolve() / "scripts/winuae"))
     import run
@@ -370,7 +382,7 @@ def main():
             fsuae.compile_reference(
                 sys.modules["build"], args.archive, tmp, observer_fs
             )
-        return compare(run, tmp, tmp if args.archive else None)
+        return compare(run, tmp, tmp if args.archive else None, buffered=args.buffered)
 
 
 if __name__ == "__main__":

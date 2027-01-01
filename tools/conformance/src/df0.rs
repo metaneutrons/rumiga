@@ -5,7 +5,7 @@ use rumiga_core::{
     probe::{Edge, Model, Probe, Trace},
 };
 
-pub const CASES: [(&str, &str); 14] = [
+pub const CASES: [(&str, &str); 16] = [
     ("read", include_str!("../cases/disk/read.txt")),
     ("write", include_str!("../cases/disk/write.txt")),
     ("latches", include_str!("../cases/disk/latches.txt")),
@@ -15,12 +15,16 @@ pub const CASES: [(&str, &str); 14] = [
     ("arm", include_str!("../cases/disk/arm.txt")),
     ("sync", include_str!("../cases/disk/sync.txt")),
     ("syncshift", include_str!("../cases/disk/syncshift.txt")),
+    ("syncwrap", include_str!("../cases/disk/syncwrap.txt")),
+    ("syncack", include_str!("../cases/disk/syncack.txt")),
     ("syncfast", include_str!("../cases/disk/syncfast.txt")),
     ("unselected", include_str!("../cases/disk/unselected.txt")),
     ("race130", include_str!("../cases/disk/race130.txt")),
     ("race131", include_str!("../cases/disk/race131.txt")),
     ("eject", include_str!("../cases/disk/eject.txt")),
 ];
+
+const SEED: u32 = 34952;
 
 /// Initial angular position for the pinned A500 recorder.
 ///
@@ -30,7 +34,7 @@ pub const CASES: [(&str, &str); 14] = [
 /// This is an input to a fresh board, independent of the guest program.
 #[must_use]
 pub fn insertion_cell() -> usize {
-    let mut x = 34952u32;
+    let mut x = SEED;
     let mut draw = || {
         x ^= x << 13;
         x ^= x >> 17;
@@ -102,7 +106,7 @@ fn program(name: &str) -> Vec<u8> {
     let setup = match name {
         "unselected" => setup.replace("13fc 0077", "13fc 007f"),
         "syncshift" => setup.replace("13fc 0077", "4e71 4e71 4e71 4e71 13fc 0077"),
-        "syncfast" => setup
+        "syncfast" | "syncack" => setup
             .replace("33fc 8500 00df f09e", "")
             .replace("13fc 0077", "33fc 8500 00df f09e 13fc 0077"),
         _ => setup,
@@ -127,7 +131,7 @@ fn program(name: &str) -> Vec<u8> {
             ""
         };
         let wait = match name {
-            "sync" | "syncshift" | "syncfast" => "4e71 ".repeat(24000),
+            n if n.starts_with("sync") => "4e71 ".repeat(24000),
             "race130" | "race131" => format!(
                 "{}3038 1000 {}",
                 "4e71 ".repeat(if name == "race130" { 130 } else { 131 }),
@@ -135,7 +139,9 @@ fn program(name: &str) -> Vec<u8> {
             ),
             _ => "4e71 ".repeat(650),
         };
-        let sync = if name.starts_with("sync") {
+        let sync = if name == "syncack" {
+            "33fc 4489 00df f07e 33fc 1000 00df f09c "
+        } else if name.starts_with("sync") {
             "33fc 4489 00df f07e "
         } else {
             ""
@@ -146,7 +152,11 @@ fn program(name: &str) -> Vec<u8> {
         0xfc_0008,
         &format!(
             "{}{setup} {body} 60fe",
-            "4e71 ".repeat(if name == "syncfast" { 300 } else { 600 })
+            "4e71 ".repeat(match name {
+                "syncfast" | "syncack" => 300,
+                "syncwrap" => 632,
+                _ => 600,
+            })
         ),
     )
 }
@@ -183,10 +193,16 @@ fn collect(trace: &Trace, mut before: PinsView, bus: &mut Vec<String>, requests:
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reader {
+    Spindle,
+    Buffered,
+}
+
 /// # Panics
 /// The start cell must be in range and the program must reach its terminal branch.
 #[must_use]
-pub fn observe(name: &str, cell: usize) -> (Vec<String>, Vec<String>, Vec<String>) {
+pub fn observe(name: &str, cell: usize, reader: Reader) -> (Vec<String>, Vec<String>, Vec<String>) {
     let image = program(name);
     let mut disk = blank();
     let mut ram = vec![0; 512 * KIB];
@@ -194,6 +210,9 @@ pub fn observe(name: &str, cell: usize) -> (Vec<String>, Vec<String>, Vec<String
     let mut board = Prepared::new(A500[0], &image, &mut ram)
         .unwrap()
         .with_disk(Medium::writable(&mut disk).unwrap());
+    if reader == Reader::Buffered {
+        board = board.with_buffered_dd(SEED);
+    }
     board.set_disk_cell(cell).unwrap();
     let id = c.start(board).unwrap();
     let mut trace = Trace::default();

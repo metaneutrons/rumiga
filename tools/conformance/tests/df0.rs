@@ -1,8 +1,8 @@
 //! Frozen `WinUAE` 877cde8b windows. Run references/disk.py for both
-//! unabridged comparisons, including the unresolved intervals.
+//! unabridged comparisons, including direct request edges.
 use rumiga_conformance::{
     compare::{Verdict, compare},
-    df0::{CASES, observe},
+    df0::{CASES, Reader, insertion_cell, observe},
 };
 
 fn expand(golden: &str) -> (Vec<String>, Vec<String>) {
@@ -28,10 +28,16 @@ fn expand(golden: &str) -> (Vec<String>, Vec<String>) {
 }
 
 #[test]
-fn cold_dma_and_cpu_competition() {
-    assert_eq!(rumiga_conformance::df0::insertion_cell(), 29680);
+fn buffered_dma_and_cpu_competition() {
+    assert_eq!(insertion_cell(), 29680);
     for (name, fixture) in CASES {
-        let (cpu, bus, requests) = observe(name, rumiga_conformance::df0::insertion_cell());
+        let (cpu, bus, requests) = observe(name, insertion_cell(), Reader::Buffered);
+        if !name.starts_with("sync") {
+            let (raw_cpu, raw_bus, raw_requests) = observe(name, insertion_cell(), Reader::Spindle);
+            assert_eq!(compare(&cpu, &raw_cpu), Verdict::Exact, "{name}");
+            assert_eq!(bus, raw_bus, "{name}");
+            assert_eq!(requests, raw_requests, "{name}");
+        }
         let (expected, events) = expand(fixture);
         match name {
             "latches" => assert_eq!(
@@ -45,69 +51,62 @@ fn cold_dma_and_cpu_competition() {
             ),
             "unselected" => assert_eq!(requests, ["10528 request 1000"]),
             "eject" => assert_eq!(requests, ["43616 request 20", "566608 request 1000"]),
+            "sync" => assert_eq!(requests, ["43616 request 20", "124176 request 1000"]),
+            "syncshift" => assert_eq!(requests, ["43616 request 20", "124120 request 1000"]),
+            "syncwrap" => assert_eq!(requests, ["43616 request 20", "123672 request 1000"]),
+            "syncack" => assert_eq!(
+                requests,
+                [
+                    "5368 request 1000",
+                    "43616 request 20",
+                    "122024 request 1000"
+                ]
+            ),
             "syncfast" => assert_eq!(requests, ["5368 request 1000", "43616 request 20"]),
             _ => {}
         }
-        match name {
-            "sync" | "syncshift" | "syncfast" => {
-                // Check the nominal model separately from raw reference equality.
-                // The second DSKLEN starts a new window. The first marker on
-                // this track ends at (350 + 3*544 + 3)*16, cell 31760.
-                let (motor, start) = match name {
-                    "sync" => (10184, 10760),
-                    "syncshift" => (10264, 10840),
-                    _ => (5464, 5960),
-                };
-                let remaining = 31760 - 29680 - (start - motor) / 56;
-                let irq = start + remaining * 56 + 8;
-                let cutoff = match name {
-                    "sync" => 124_176,
-                    "syncshift" => 124_128,
-                    _ => 127_376,
-                };
-                let n = expected
-                    .iter()
-                    .position(|row| row.starts_with(&format!("{cutoff} pc ")))
-                    .unwrap();
-                assert_eq!(compare(&expected[..n], &cpu[..n]), Verdict::Exact, "{name}");
-                if name != "syncfast" {
-                    let first = cpu
-                        .iter()
-                        .find(|row| row.split_whitespace().nth(5) == Some("1020"))
-                        .unwrap();
-                    assert!(first.starts_with(&format!("{irq} pc ")));
-                }
-                assert!(bus.last().unwrap().ends_with(" irq 2"));
-                if name == "syncfast" {
-                    // All grants and writes match, completion differs by 16 ticks.
-                    assert_eq!(&bus[..12], &events[..12]);
-                    assert_eq!(bus.len(), 14);
-                    assert!(cpu.last().unwrap().ends_with(" 4489 0 4000"));
-                } else {
-                    assert_eq!(&bus[..2], &events[..2]);
-                    assert_eq!(bus[2], "129032 grant 1");
-                    assert!(cpu.last().unwrap().ends_with(" 4489 aaaa 4000"));
-                }
-            }
-            "eject" => {
-                assert_eq!(compare(&expected, &cpu), Verdict::Exact);
-                assert_eq!(bus, [] as [std::string::String; 0]);
-                assert!(cpu.last().unwrap().ends_with(" ee e2 4000"));
-                assert_eq!(
-                    cpu.last().unwrap().split_whitespace().next(),
-                    Some("619040")
-                );
-            }
-            _ => {
-                assert_eq!(compare(&expected, &cpu), Verdict::Exact, "{name}");
-                assert_eq!(compare(&events, &bus), Verdict::Exact, "{name}");
-            }
+        assert_eq!(compare(&expected, &cpu), Verdict::Exact, "{name}");
+        if name == "eject" {
+            assert_eq!(bus, [] as [String; 0]);
+            assert!(cpu.last().unwrap().ends_with(" ee e2 4000"));
+            assert!(cpu.last().unwrap().starts_with("619040 "));
+        } else {
+            assert_eq!(compare(&events, &bus), Verdict::Exact, "{name}");
         }
+    }
+}
+
+// Keep the physical clock independent of reference scheduling. Markers
+// start at sector 3 after 350 gap words, 3 sectors and 2 preamble words.
+#[test]
+fn spindle_uses_only_time_since_motor_selection() {
+    for (name, motor, start) in [
+        ("sync", 10184, 10760),
+        ("syncshift", 10264, 10840),
+        ("syncwrap", 10704, 11280),
+        ("syncack", 5464, 6040),
+    ] {
+        let marker = (350 + 3 * 544 + 3) * 16;
+        let cells = marker - insertion_cell() - (start - motor) / 56;
+        let irq = start + cells * 56 + 8;
+        let (_, bus, requests) = observe(name, insertion_cell(), Reader::Spindle);
+        assert!(bus.last().unwrap().ends_with(" irq 2"));
+        assert_eq!(
+            requests.last(),
+            Some(&format!("{irq} request 1000")),
+            "{name}"
+        );
     }
 }
 
 #[test]
 fn no_allocation_during_dma_or_surface_copy() {
+    for reader in [Reader::Spindle, Reader::Buffered] {
+        check_allocations(reader);
+    }
+}
+
+fn check_allocations(reader: Reader) {
     use rumiga_core::{
         A500, DISK_WORDS, Input, KIB, Lanes, MachineController, Medium, Prepared, Tick,
     };
@@ -117,13 +116,13 @@ fn no_allocation_during_dma_or_surface_copy() {
     let mut words = vec![0xaaaa; DISK_WORDS];
     let mut scratch = words.clone();
     let mut c = MachineController::default();
-    let id = c
-        .start(
-            Prepared::new(A500[0], &rom, &mut ram)
-                .unwrap()
-                .with_disk(Medium::writable(&mut words).unwrap()),
-        )
-        .unwrap();
+    let mut board = Prepared::new(A500[0], &rom, &mut ram)
+        .unwrap()
+        .with_disk(Medium::writable(&mut words).unwrap());
+    if reader == Reader::Buffered {
+        board = board.with_buffered_dd(34952);
+    }
+    let id = c.start(board).unwrap();
     let count = rumiga_conformance::allocations(|| {
         for (i, (a, v)) in [
             (0xbf_d100, 0x7700),
