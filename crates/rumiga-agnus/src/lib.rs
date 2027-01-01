@@ -6,6 +6,7 @@ use rumiga_signals::{LineStrobe, Tick};
 const SLOTS: u64 = 227;
 const STROBE: u64 = SLOTS - 1;
 const FIELD_LINES: u16 = 312;
+const VBLANK_END: u16 = 25;
 
 /// An OCS Chip RAM pointer consists of three high bits and an even low word.
 const fn write_pointer(pointer: &mut u32, high: bool, value: u16) {
@@ -43,7 +44,7 @@ impl Raster {
             return None;
         }
         Some(match self.line {
-            25 => {
+            VBLANK_END => {
                 self.blank = false;
                 LineStrobe::VerticalBlank
             }
@@ -141,6 +142,8 @@ impl Pal {
     }
 }
 
+mod sprites;
+pub use sprites::{SpriteBus, SpriteFetch, SpriteGrant, Sprites};
 mod bitplanes;
 pub use bitplanes::{BitplaneBus, Bitplanes, Fetch, Grant, Selection};
 
@@ -161,6 +164,10 @@ impl DmaControl {
     #[must_use]
     pub const fn value(self) -> u16 {
         self.0
+    }
+    #[must_use]
+    pub const fn sprites(self) -> bool {
+        self.0 & 0x220 == 0x220
     }
     #[must_use]
     pub const fn bitplanes(self) -> bool {

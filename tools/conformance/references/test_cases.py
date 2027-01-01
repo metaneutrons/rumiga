@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cold
 import denise
+import sprites
 
 
 class VideoTests(unittest.TestCase):
@@ -25,6 +26,15 @@ class VideoTests(unittest.TestCase):
             self.assertIn("x=751 y=571 VPOS=311", log.getvalue())
         with self.assertRaises(ValueError):
             denise.verdict("case", "ref", image[:-2], image)
+
+    def test_collision_words_are_checked_even_after_a_timing_difference(self):
+        expected = ["97808 pc fc2f62 2708 0 20 8023 8001 4000"]
+        other = ["97800 pc fc2f62 2708 0 20 8023 8001 4000"]
+        with patch("sys.stdout", new_callable=io.StringIO):
+            self.assertFalse(sprites.collisions("single", "ref", expected, other))
+            for value in ("8023", "8001"):
+                changed = [other[0].replace(value, "8000")]
+                self.assertTrue(sprites.collisions("single", "ref", expected, changed))
 
     def test_field_framing(self):
         field = b"probe\n" + bytes(denise.FIELD)

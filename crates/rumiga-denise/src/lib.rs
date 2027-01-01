@@ -4,6 +4,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod sprites;
+
 // Short PAL lines. In the board phase used by Agnus, HSTART clears the
 // BPL1DAT gate at lores position 11. The DIW latch can remain set across it.
 // OCS BURST suppresses the persistent gate over positions $40..$51.
@@ -13,6 +15,7 @@ const BURST: core::ops::Range<u16> = (0x40 * 2)..(0x52 * 2);
 #[derive(Clone, Copy, Default)]
 pub struct Denise {
     colors: [u16; 32],
+    sprites: sprites::Sprites,
     mode: u16,
     priority: u16,
     next_priority: Option<u16>,
@@ -31,10 +34,16 @@ pub struct Denise {
 }
 
 impl Denise {
+    /// CLXDAT acknowledges all accumulated matches on the read strobe.
+    pub fn read_collisions(&mut self) -> u16 {
+        self.sprites.read()
+    }
+
     /// A word strobe on the custom bus. DIW vertical edges belong to Agnus.
     pub fn write(&mut self, reg: u16, value: u16) -> bool {
         match reg {
             0x08e | 0x090 => self.window[usize::from(reg == 0x090)] = value.to_le_bytes()[0],
+            0x098 | 0x140..=0x17e if reg & 1 == 0 => self.sprites.write(reg, value),
             0x100 => self.mode = value,
             0x102 => self.scroll_pipe[1] = Some(value),
             0x104 => self.next_priority = Some(value),
@@ -136,7 +145,13 @@ impl Denise {
             self.enabled = false;
             self.held = self.colors[0];
         }
+        let dual = self.mode & 0x400 != 0;
         if dot == u16::from(self.window[0]) * 2 {
+            // OCS checks the preceding sprite sample against zero at
+            // the opening edge (drawing.cpp do_hstrt_ecs).
+            if !self.inside && self.enabled {
+                self.sprites.collide(None, dual);
+            }
             self.inside = true;
         }
         if dot == (u16::from(self.window[1]) | 0x100) * 2 {
@@ -144,6 +159,7 @@ impl Denise {
         }
         if dot & 1 == 0 {
             self.load(dot, hires);
+            self.sprites.shift(dot);
         }
         let mut index = 0;
         for (i, bits) in self.shift.iter_mut().enumerate() {
@@ -153,7 +169,12 @@ impl Denise {
             }
         }
         let rgb = if self.enabled && self.inside {
-            self.color(index)
+            self.sprites.collide(Some(index), dual);
+            let playfield = self.color(index);
+            let pf2 = !dual || self.playfield(index as usize) >= 8;
+            self.sprites
+                .color(self.priority, index != 0, pf2)
+                .map_or(playfield, |i| self.colors[i])
         } else {
             self.colors[0]
         };

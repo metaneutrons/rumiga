@@ -15,6 +15,7 @@ pub struct PinsView {
     pub copper_address: Option<u32>,
     pub copper: Option<rumiga_agnus::CopperBeat>,
     pub blitter: Option<rumiga_agnus::BlitBeat>,
+    pub sprites: rumiga_agnus::SpriteBus,
     pub bitplanes: rumiga_agnus::BitplaneBus,
     pub blit_status: u16,
     pub disk_word: Option<u16>,
@@ -29,6 +30,7 @@ pub struct Io {
     cia: [Cia; 2],
     pub(crate) raster: rumiga_agnus::Raster,
     pub(crate) denise: rumiga_denise::Denise,
+    pub(crate) sprites: rumiga_agnus::Sprites,
     pub(crate) bitplanes: rumiga_agnus::Bitplanes,
     pub(crate) blitter: rumiga_agnus::Blitter,
     pub(crate) cpu_wait: u8,
@@ -50,7 +52,9 @@ impl Io {
         Pal::available(
             Pal::from_reset(now),
             self.copper.bus().is_some(),
-            self.dma.occupied() || self.bitplanes.view().fetch.is_some(),
+            self.dma.occupied()
+                || self.sprites.view().fetch.is_some()
+                || self.bitplanes.view().fetch.is_some(),
         ) && self.blitter.bus().is_none()
     }
 
@@ -64,6 +68,7 @@ impl Io {
             disk: self.disk_view(),
             copper_address: self.copper.address(),
             copper: self.copper.bus(),
+            sprites: self.sprites.view(),
             bitplanes: self.bitplanes.view(),
             blitter: self.blitter.bus(),
             blit_status: self.blitter.status(),
@@ -169,11 +174,13 @@ impl Io {
             // A single strobe reaches both chips even for shared registers.
             let display = self.denise.write(reg, value);
             let dma = self.bitplanes.write(reg, value);
-            if display || dma || self.blitter.write(reg, value) {
+            let sprite = self.sprites.write(&self.raster, reg, value);
+            if display || dma || sprite || self.blitter.write(reg, value) {
                 return Reply::Applied;
             }
         }
         match (reg, lanes, write) {
+            (0x00e, Lanes::Both, None) => Reply::Data(self.denise.read_collisions()),
             (0x002, Lanes::Both, None) => Reply::Data(self.control.value() | self.blitter.status()),
             (0x096, Lanes::Both, Some(command)) => {
                 self.control.write(command);

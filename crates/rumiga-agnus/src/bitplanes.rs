@@ -61,6 +61,11 @@ pub struct Bitplanes {
 
 impl Bitplanes {
     #[must_use]
+    pub fn running(&self) -> bool {
+        self.phase != Phase::Idle
+    }
+
+    #[must_use]
     pub const fn view(&self) -> BitplaneBus {
         self.bus
     }

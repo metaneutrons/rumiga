@@ -17,6 +17,7 @@ cargo test --locked --test sequencer --test copper_bus --test copper
 cargo test --locked --test blits --test blitter_bus --test blitter
 cargo test --locked --test playfield --test bitplane_bus --test bitplanes
 cargo test --locked --test shifters --test video --test denise
+cargo test --locked --test sprite_slots --test sprite_mixer --test sprites
 python3 -IB tools/conformance/references/test_cases.py
 cargo test --locked --workspace
 cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
@@ -69,8 +70,14 @@ case.
 The [Denise probes](tools/conformance/cases/denise/README.md) compare
 every pixel of the first PAL field, including the borders. All 44 fields
 match WinUAE and 38 match FS-UAE. The board emits a 12-bit RGB value
-every two ticks. The host chooses how to store or display it. Sprite
-DMA, sprite mixing and collisions remain pending.
+every two ticks. The host chooses how to store or display it.
+
+The [sprite probes](tools/conformance/cases/sprites/README.md) cover all
+eight OCS channels, attached pairs, playfield priority and collisions.
+All 50 programs match WinUAE on CPU dispatches, sprite bus stages,
+CLXDAT reads and pixels. FS-UAE agrees on 48 fields and on both
+collision reads in 20 programs. Its first sprite fetch in the basic
+case occurs one PAL line later.
 
 The [workload definitions](tools/conformance/cases/README.md)
 freeze five private runs and two independent holdouts. Full raster-driven

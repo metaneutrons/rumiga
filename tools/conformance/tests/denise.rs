@@ -1,34 +1,10 @@
-use rumiga_conformance::denise::{HEIGHT, WIDTH, field, programs};
+#[path = "support/video.rs"]
+mod video;
+use rumiga_conformance::denise::programs;
 
 #[test]
 fn pal_rgb565_fields() {
-    let mut lines = include_str!("../cases/denise/windows.txt").lines();
-    for (name, program) in programs() {
-        assert_eq!(lines.next(), Some(name));
-        let actual = field(program);
-        let mut y = 0;
-        while y < HEIGHT {
-            let mut runs = lines.next().unwrap().split_whitespace();
-            let count = runs.next().unwrap().parse::<usize>().unwrap();
-            assert!(count > 0 && y + count <= HEIGHT);
-            let mut row = Vec::new();
-            for run in runs {
-                let (length, value) = run.split_once(':').unwrap();
-                row.extend(std::iter::repeat_n(
-                    u16::from_str_radix(value, 16).unwrap(),
-                    length.parse().unwrap(),
-                ));
-            }
-            assert_eq!(row.len(), WIDTH);
-            for _ in 0..count {
-                for (x, &pixel) in row.iter().enumerate() {
-                    assert_eq!(actual[y * WIDTH + x], pixel, "{name} VPOS {} x={x}", y + 26);
-                }
-                y += 1;
-            }
-        }
-    }
-    assert_eq!(lines.next(), None);
+    video::check(include_str!("../cases/denise/windows.txt"), programs());
 }
 
 #[test]

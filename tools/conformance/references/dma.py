@@ -79,7 +79,7 @@ def measure(run, tmp, probe, fs=None):
             yield name, ref, rows, [r for r in bus if int(r.split()[0]) <= terminal]
 
 
-def compare(run, tmp, probe, fs=None):
+def compare(run, tmp, probe, fs=None, extra=None):
     raw = subprocess.check_output(
         ["cargo", "run", "--locked", "--quiet", "--example", probe.EXAMPLE],
         text=True,
@@ -103,6 +103,8 @@ def compare(run, tmp, probe, fs=None):
                 bus = [row for row in bus if row.split()[1] not in probe.FS_DETAIL]
             events = [row for row in events if row.split()[1] == probe.FS_EVENT]
         different |= disk.verdict(name, ref + " CPU", rows, cpu)
+        if extra:
+            different |= extra(name, ref, rows, cpu)
         label = "fetches" if probe.FS_EVENT == "fetch" else "writes"
         different |= disk.verdict(
             name, ref + (" bus" if ref == "WinUAE" else f" {label}"), bus, events
@@ -123,7 +125,7 @@ def compare(run, tmp, probe, fs=None):
     return int(different)
 
 
-def main(probe):
+def main(probe, check=compare):
     parser = argparse.ArgumentParser(description=probe.__doc__)
     parser.add_argument("ref", type=Path)
     parser.add_argument("--archive", type=Path)
@@ -141,4 +143,4 @@ def main(probe):
             fsuae.compile_reference(
                 sys.modules["build"], args.archive, tmp, probe.observe_fs
             )
-        return compare(run, tmp, probe, tmp if args.archive else None)
+        return check(run, tmp, probe, tmp if args.archive else None)

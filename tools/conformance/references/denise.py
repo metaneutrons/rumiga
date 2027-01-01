@@ -56,14 +56,14 @@ def capture(run, root, program, fs=None, pixels=True):
         return data[4:]
 
 
-def measure(run, root, fs):
+def measure(run, root, fs, suite):
     run.verify_build()
     print("WinUAE", run.record.digest(run.BINARY))
     if fs:
         for folder in (fs / "plain", fs):
             run.record.OUT = folder
             print("FS-UAE", run.record.digest(run.record.reference_binary()))
-    for name, prog in bitplanes.programs("denise"):
+    for name, prog in bitplanes.programs(suite):
         for label, folder in [("WinUAE", None), ("FS-UAE", fs)]:
             if label == "FS-UAE" and not folder:
                 continue
@@ -77,9 +77,9 @@ def measure(run, root, fs):
             yield name, label, rgb
 
 
-def candidate(data):
+def candidate(data, suite="denise"):
     stream = io.BytesIO(data)
-    for name, _ in bitplanes.programs("denise"):
+    for name, _ in bitplanes.programs(suite):
         if stream.readline() != f"{name}\n".encode():
             raise ValueError(f"{name}: invalid candidate order")
         buf = stream.read(FIELD)
@@ -108,14 +108,24 @@ def verdict(name, label, rgb, actual):
     return count
 
 
-def compare(run, root, fs):
+def compare(run, root, fs, suite="denise"):
     raw = subprocess.check_output(
-        ["cargo", "run", "--locked", "--release", "--quiet", "--example", "denise"],
+        [
+            "cargo",
+            "run",
+            "--locked",
+            "--release",
+            "--quiet",
+            "--example",
+            "denise",
+            "--",
+            suite,
+        ],
         cwd=HERE.parents[2],
     )
     different = 0
-    inputs = iter(candidate(raw))
-    observations = iter(measure(run, root, fs))
+    inputs = iter(candidate(raw, suite))
+    observations = iter(measure(run, root, fs, suite))
     for case, actual in inputs:
         for reference in ["WinUAE", "FS-UAE"] if fs else ["WinUAE"]:
             if (observation := next(observations, None)) is None or observation[:2] != (

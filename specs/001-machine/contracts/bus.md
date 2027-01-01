@@ -107,6 +107,32 @@ pointer modulo 512 KiB and blocks the CPU in that slot. Disabling DMA
 leaves accepted transfers in flight. Preserve the staged register writes,
 window latches, fetch position, outstanding selection and grant on restore.
 
+### PAL OCS sprite DMA and mixing
+
+The [sprite probes](../../../tools/conformance/cases/sprites/README.md)
+use the same three bus stages as the playfield. Channel n has two
+selection opportunities at raw Agnus positions 23 + 4n and 25 + 4n.
+Line 25 and the nine-bit vertical stop select POS and CTL. Stop wins
+over start. An active channel selects DATA and DATB. The OCS bitplane
+sequencer inhibits a selection or its subsequent grant even during an
+unused plane position. A granted word retires independently of later
+DMA enables. Preserve channel state, pending requests and grants across
+state transfer.
+
+Agnus uses the vertical parts of POS and CTL. Denise sees their horizontal
+parts and the odd channel's attach bit. Route CPU, Copper and DMA writes
+to the same inputs. DATA arms and CTL disarms the horizontal comparison.
+A match captures both words. Output starts on the next Lores pixel and
+continues for 16 pixels even in Hires. Keep the partial words and the
+current pixel through suspend.
+
+Collect collisions before sprite and playfield priority. CLXCON gates odd
+channels and specifies enabled plane bits and their expected levels.
+CLXDAT returns the accumulated matches with bit 15 set and clears the
+latch on that read. A pin observation has no such side effect. At the
+left DIW edge, compare the preceding sprite sample against zero. Keep
+the normal comparison within the enabled display.
+
 ### PAL OCS playfield output
 
 The [Denise probes](../../../tools/conformance/cases/denise/README.md)

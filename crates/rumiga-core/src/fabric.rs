@@ -145,6 +145,16 @@ impl MachineState<'_> {
                 assert!(strobe(chip, beat.address as usize, Lanes::Both, beat.data));
             }
         }
+        let word = io.sprites.view().grant.map_or(0, |grant| {
+            sample(chip, grant.address as usize).expect("OCS Chip RAM")
+        });
+        io.sprites
+            .clock(now, &io.raster, io.control, io.bitplanes.running(), word);
+        let sprites = io.sprites.view();
+        if let Some(fetch) = sprites.fetch {
+            io.chip_latch = fetch.data;
+            io.denise.write(fetch.grant.reg, fetch.data);
+        }
         let word = io.bitplanes.view().grant.map_or(0, |grant| {
             sample(chip, grant.address as usize).expect("OCS Chip RAM")
         });
@@ -155,7 +165,8 @@ impl MachineState<'_> {
             io.denise
                 .write(0x110 + 2 * u16::from(fetch.plane - 1), fetch.data);
         }
-        let reserved = planes.grant.is_some() || io.dma.pending().is_some();
+        let reserved =
+            sprites.grant.is_some() || planes.grant.is_some() || io.dma.pending().is_some();
         io.copper.clock(
             now,
             &io.raster,
