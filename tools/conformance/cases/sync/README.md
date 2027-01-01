@@ -84,10 +84,10 @@ No physical hardware was measured here.
 WinUAE agrees on 12 complete windows. In `horiz` the first difference
 is the dispatch at tick 464 after the read at $FC002C. WinUAE returns
 one while Rumiga still returns zero. Three reads differ in total.
-WinUAE `cia.cpp CIA_tod_event_check` compares horizontal position
-with `tod_offset` on access. The early observations remain separate
-from the measured input edges. FS-UAE differs on all 13 CPU windows
-and agrees on all reads in `mirror` and `writeonly` only.
+Both WinUAE builds start with the CIA accuracy flag clear. See the
+[reset control](#reset-control) before interpreting these early reads.
+FS-UAE differs on all 13 CPU windows and agrees on all reads in
+`mirror` and `writeonly` only.
 
 ## Private cold start
 
@@ -151,3 +151,87 @@ No offset search, image filter or scaling is used to align the content.
 This checks one complete active picture. Earlier pictures, blanking,
 audio and [booting from a disk](../README.md#workbench-13d) are outside
 this comparison.
+
+## TOD polling and alarm audit
+
+The four [vAmigaTS todtim programs and A500 ECS photographs](https://github.com/dirkwhoffmann/vAmigaTS/tree/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/CIA/TOD/todtim)
+provide a cross-check on the PAL transfer hypothesis. Set `TOD` to that
+revision's `CIA/TOD/todtim` directory and use the same private ROM as
+above. Each program boots from reset with DF0 inserted, the wire keyboard
+and no injected events.
+
+```sh
+python3 -IB tools/conformance/references/tod.py --disks "$TOD"
+python3 -IB tools/conformance/references/tod.py --disks "$TOD" --ref "$REF" --archive "$ARCHIVE"
+```
+
+`todcntA1` polls for the first increment after reset at VERTB.
+`todcntB1` polls for five. The IRQ cases read VHPOSR in the handler.
+The bars encode the sampled line and a running average of the low byte.
+Read both bytes MSB first, at x 360 and every fourth line starting at
+VPOS 50 and 98. RGB565 $3186 and $CE79 correspond to zero and one.
+The first command checks the line throughout fields 200–460, requires
+the photographed word to occur and checks the final word separately.
+The second compares the decoded words at field 460 and exits nonzero
+on any difference. FS-UAE must repeat its CPU stream with the video tap.
+
+| Probe | Photo | Rumiga range | Rumiga 460 | WinUAE 877cde8b | WinUAE 98487502 | FS-UAE 3.2.35 |
+| --- | --- | --- | --- | --- | --- | --- |
+| todcntA1 | 05CF | 05CE–05D0 | 05CF | 0598 | 0644 | 0525 |
+| todcntB1 | 0571 | 056F–0572 | 0570 | 0560 | 0483 | 053B |
+| todirqA1 | 0658 | 0658–065A | 0659 | 0658 | 0658 | 0576 |
+| todirqB1 | 0669 | 0669–066B | 0669 | 0669 | 0669 | 0576 |
+
+The photos have no known sample count. Rumiga and both references
+use OCS. The observed agreement with ECS is consistent with the model
+but cannot resolve an individual 8520 transition. No new physical run
+was made. The fixed field check protects repeatability only.
+
+### Reset control
+
+To isolate `horiz` and `vertical`, log `acc_mode()`, the counter and
+the pending deadline at `CIA_tod_handler`, `CIA_tod_inc` and after
+`CIA_tod_check` in the TODLO read. Log the assignment in
+[`CIA_vsync_prehandler`](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/cia.cpp#L1420-L1455).
+Both two-field CPU traces remained byte-identical with those taps on
+each build.
+
+- Both builds first set `cia_cycle_accurate` at tick 5,456. In the
+  newer build, the CIA-B deadlines are 760 and 2,680. Reads at 424 and
+  2,424 increment early through the `!acc_mode()` path. Initializing
+  just this flag to true in a control build moves both increments to
+  their deadlines. Rumiga's corresponding ticks are 600 and 2,520.
+- The CIA-A pulse at 7,408 arrives with the flag set. WinUAE 877cde8b
+  increments at 7,816, Rumiga at 7,800 and 98487502 at 7,960. The
+  read at 7,904 separates the newer build from the other two. Thus
+  the newer build differs in two of the 13 windows. The reset flag
+  does not explain the field 87 disagreement.
+
+### WinUAE controls
+
+In a separate checkout of the same builder, change only `REVISION` in
+`scripts/winuae/build_reference.py` to
+[984875027c38d332261809b58fafce53306f1a61](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/cia.cpp#L1114-L1210)
+and rebuild. This keeps the original baseline available.
+Applying [1275c43d](https://github.com/tonioni/WinUAE/commit/1275c43da170ebd99334a7f7b9990b791caed117)
+alone to the baseline also reproduces all four newer words. It changes
+the pending TOD checks to use a deadline on the continuous CCK clock
+and handles scheduled updates on repeated accesses. The fixed part
+of `tod_inc_delay` stays at 12 E periods.
+
+With the polled keyboard, both empty DF0 and Workbench now share
+1,293,701 starts with the newer build. At the same CIA-A input tick
+49,343,296 the deadline is CCK 6,167,975 (63 CCK later). Reads at
+ticks 49,343,504 and 49,343,744 return zero, then 49,343,984 returns
+one. Rumiga already sees one on the second read. The first different
+dispatch at $FE8F96 is now tick 49,343,784, SR $14 in WinUAE and $19
+in Rumiga. The empty-drive picture at marker 256 still matches. With
+buffered disk DMA the [first Workbench block](../README.md#isolating-keyboard-timing)
+still differs at word 52 with 549 of 7,358 write times different.
+
+In a separate sensitivity run, reducing only `TOD_INC_DELAY` in the
+newer WinUAE build from 12 to 8 E periods produced 05CF and 0570 for
+the polls but 069A and 0655 for the handlers. This modified build is
+excluded from the reference table. Keep the [counter and alarm](../../../../crates/rumiga-cia/src/tod.rs)
+deadlines separate. The experiment gives no basis for a global delay
+change.

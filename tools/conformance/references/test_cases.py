@@ -15,6 +15,7 @@ import cold
 import denise
 import ports
 import sprites
+import tod
 
 
 class BootTests(unittest.TestCase):
@@ -34,8 +35,12 @@ class BootTests(unittest.TestCase):
             self.assertTrue(different(one, one))
             boundary = row.copy()
             boundary[5] = 20
-            self.assertFalse(boot.compare([row, boundary, [1, 2]], iter([one]), 80, "test"))
-            self.assertTrue(boot.compare([row, boundary, [1, 2]], iter([one]), 81, "test"))
+            self.assertFalse(
+                boot.compare([row, boundary, [1, 2]], iter([one]), 80, "test")
+            )
+            self.assertTrue(
+                boot.compare([row, boundary, [1, 2]], iter([one]), 81, "test")
+            )
             self.assertTrue(different(one.replace("32", "36")))
             self.assertIn("DIFFERENT after 0 starts", log.getvalue())
             with self.assertRaises(ValueError):
@@ -84,14 +89,18 @@ class BootTests(unittest.TestCase):
         with patch("sys.stdout", new_callable=io.StringIO) as log:
             self.assertFalse(boot.compare_read(writes, writes))
             self.assertTrue(boot.compare_read(writes, [writes[0], "RAM 1266 1002"]))
-            self.assertIn("word 2 RAM 1250 1002 candidate RAM 1266 1002", log.getvalue())
+            self.assertIn(
+                "word 2 RAM 1250 1002 candidate RAM 1266 1002", log.getvalue()
+            )
             self.assertTrue(boot.compare_read(writes, [writes[0], "RAM 1250 1004"]))
             self.assertTrue(boot.compare_read(writes, writes[:1]))
             self.assertTrue(boot.compare_read(writes[:1], writes))
             self.assertTrue(boot.compare_read(writes, []))
 
     def test_first_read_requires_the_complete_event(self):
-        line = "disk 1 tick 97757880 field 172 Some(Read) words 7358 address 6b14 track 0"
+        line = (
+            "disk 1 tick 97757880 field 172 Some(Read) words 7358 address 6b14 track 0"
+        )
         with patch("sys.stdout", new_callable=io.StringIO):
             self.assertFalse(boot.first_read("field 1 complete\n" + line))
             self.assertTrue(boot.first_read(""))
@@ -166,7 +175,6 @@ class PortTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ports.reads(program.replace("3239", "4e75"), rows)
 
-
     def test_rmw_flags_are_not_move_samples(self):
         rows = [
             "320 pc fc0008 2700 0 0 0 126 4000",
@@ -175,6 +183,28 @@ class PortTests(unittest.TestCase):
         ]
         program = "0279 0001 00df f004 3239 00df f006"
         self.assertEqual(ports.reads(program, rows), ["fc0010 13a"])
+
+
+class TodTests(unittest.TestCase):
+    def test_field_header_bar_order_and_invalid_colour(self):
+        image = bytearray(denise.FIELD)
+        for n, bit in enumerate("0000010111001111"):
+            line = 24 + (n // 8) * 48 + (n % 8) * 4
+            offset = line * denise.PITCH + 720
+            colour = 0x3186 if bit == "0" else 0xCE79
+            image[offset : offset + 2] = colour.to_bytes(2, "little")
+        cold.TARGET.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=cold.TARGET) as tmp:
+            path = Path(tmp) / "field.bin"
+            path.write_bytes((200).to_bytes(8, "little") + image)
+            self.assertEqual(tod.sample(path, 200), 0x05CF)
+            with self.assertRaisesRegex(ValueError, "Expected field"):
+                tod.sample(path, 201)
+        image[offset] = 0
+        with self.assertRaisesRegex(ValueError, "bar colour"):
+            tod.bars(image)
+        with self.assertRaisesRegex(ValueError, "complete"):
+            tod.bars(image[:-1])
 
 
 class VideoTests(unittest.TestCase):

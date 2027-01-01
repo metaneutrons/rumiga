@@ -102,6 +102,8 @@ No time shift or interrupt mask is applied to the comparison.
 Only the one-shot programs have the dual-reference measurements above.
 TOD tests drive sync edges using the PAL transfer hypothesis from the
 [vAmigaTS todtim observations](https://github.com/dirkwhoffmann/vAmigaTS/tree/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/CIA/TOD/todtim).
+See the separate [polling and alarm audit](../sync/README.md#tod-polling-and-alarm-audit)
+for full guest runs and the limits of the hardware photographs.
 The three-word receive FIFO uses source inspection of WinUAE `disk.cpp`
 (`DSKDAT` and `DSKDATR`) and driven offer/accept tests. No disk rotation,
 disk DMA, serial input, complete keyboard or physical machine was tested.
