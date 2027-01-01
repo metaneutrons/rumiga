@@ -2,7 +2,7 @@
 
 Read the [constitution](.specify/memory/constitution.md) and the relevant
 [design](specs/001-machine/plan.md) before editing. The product is **Rumiga**.
-The first release target is 1.0.0. This repository starts with design only.
+The first release target is 1.0.0. The first executable scope is the scripted board bench.
 
 ## Implementation rules
 
@@ -36,16 +36,19 @@ The first release target is 1.0.0. This repository starts with design only.
 - Follow the [test strategy](specs/001-machine/verification.md). Start with the
   focused reproducer, then test affected neighbors, cold boot and restore.
   Do not bless a mismatch as a pass. A screenshot cannot establish compatibility.
-- Once the Rust workspace exists, commit Cargo.lock and use locked builds.
+- Commit Cargo.lock and use locked builds.
   Run `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`
   and `cargo test --locked --workspace`. Check the core independently with
   `cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf`.
-  Exercise the portable CPU dependency without host features. A host test cannot
+  When adding the CPU, exercise it without host features. A host test cannot
   replace the cross-check. Record unrun checks and why.
 - Pin stable Rust. Workspace MSRV is four minor versions behind that pin with
-  patch zero. All packages inherit `rust-version.workspace = true`. Review
-  dependency and license changes. Audit the resolved graph. Pin Actions by full
-  SHA. Test new gates with a passing case and a counterexample.
+  patch zero. All packages inherit `rust-version.workspace = true`. Run
+  `python3 -I scripts/policy.py`, `python3 -I scripts/test-contribution-license.py`
+  and `cargo deny --workspace --locked check`. Review dependency and licence changes.
+  The CI floor is 95% line coverage. Run
+  `cargo llvm-cov --locked --workspace --summary-only --fail-under-lines 95`.
+  Pin Actions by full SHA. Test new gates with a passing case and a counterexample.
 - Keep private ROMs, disk images, captures, traces and credentials out of Git.
   Missing media is an explicit skip in discovery and an actionable error in a
   selected private run. Keep generated output in `target/`. Bound trace windows,
@@ -62,9 +65,10 @@ The first release target is 1.0.0. This repository starts with design only.
 - Check the current base and worktree first. Never push, open an external issue
   or PR, change forge settings or merge without specific
   approval. Each upstream PR requires explicit approval for that PR. No red
-  check bypass. Preserve authorship and third-party notices. Apply Rumiga's
-  contribution licence to external contributors individually. The owner is
-  exempt for their own work. Never sign for someone else.
+  check bypass. Preserve authorship and third-party notices. Owner `metaneutrons`
+  needs no CLA comment or sign-off for their own work, including forks.
+  Follow the [contribution licence](CONTRIBUTING.md#contribution-licence) for
+  every external participant. Never sign for someone else.
 - Keep CPU changes in individual topics on the m68k fork. Fast-forward `master`
   from upstream only. Build `next` from topic merges, test and pin a full SHA.
   No vendored patches in the board. Local pins are permitted.

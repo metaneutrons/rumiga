@@ -20,3 +20,5 @@ pre-push:
   commands:
     secrets:
       run: sh scripts/hooks/check-push-secrets.sh
+    clippy:
+      run: cargo clippy --locked --workspace --all-targets -- -D warnings
