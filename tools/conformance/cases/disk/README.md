@@ -1,6 +1,6 @@
 # DF0 on the PAL A500
 
-These twenty-two public ROMs isolate the internal DD drive, CIA lines, Paula
+These twenty-three public ROMs isolate the internal DD drive, CIA lines, Paula
 serial port and Agnus DMA. The host supplies a blank disk and cold reset.
 The candidate runs the 68000 interpreter, with no supplied bus grants,
 memory patches, IPL, shifter state or timing adjustment from a capture.
@@ -40,6 +40,8 @@ print the actual digests on each rebuild.
 | --- | --- |
 | WinUAE 877cde8b | `15c5d37b073c706e590fbe561d73d976da67f150ba0b0a1e5c685d5a38b4d37b` |
 | WinUAE plus disk hooks | `2e60f2f9ebc47c05d2719872a3d2ea7d74b641c8365af67dd9aa7a8b8af734d1` |
+| WinUAE 98487502 | `535f68c1c0cd16f0e835fc914840f4bf17c5245e180fa33162b8779ff351fa1b` |
+| WinUAE 98487502 plus disk hooks | `c829b1a7b5c00fd52f63c9f50516611f8c2c3b2d4b44f467c3fe2168fc056c26` |
 | FS-UAE 3.2.35 | `652012c3439828c7a4603938a2c459c92392dbb805b5dde133db22af7df46cb3` |
 | FS-UAE plus disk hooks | `256fd8299ced697608cbe421783ecee513c222b062522b1e35997080f125c540` |
 
@@ -102,8 +104,8 @@ the data slot returned $AAAA at tick 12840. WinUAE returned zero at 12832.
 The adjacent `race131` reads $AAAA at 12848. Both tests retain the full
 CPU and DMA sequence through completion.
 
-With `--buffered` all 22 programs match WinUAE across 226931 CPU
-dispatches, 481 disk events and 24 rising request masks. The default
+With `--buffered` all 23 programs match WinUAE 877cde8b and 98487502
+across 231869 CPU dispatches, 547 disk events and 26 rising request masks. The default
 reader matches the eleven programs outside the WORDSYNC and phase probes
 and the recorded CPU and bus streams in `phaseedge`.
 
@@ -123,11 +125,12 @@ and the recorded CPU and bus streams in `phaseedge`.
 | phaseedge | Second DSKLEN at 10904 coincides with horizontal service, end at 16464 |
 | phasestep | Two STEP pulses, DMA begins on cell 29871, end at 47336 |
 | phaseidle | Motor running across deselection, idle DSKSYN at 12728, end at 52784 |
+| phaseselect | PRB reselects DF0 on horizontal service at 47224, end at 76504 |
 | phaseclock | ADKCON during deselection, idle DSKSYN at 14544, end at 45632 |
 | phasehold | External sync hold before selection, VERTB at 83784, end at 84096 |
 | eject | Exact across 38615 dispatches. Both read $EE then $E2. DSKSYN rises at 566608 |
 
-All twenty-two FS-UAE CPU streams first differ at tick 48 on VERTB. In
+All twenty-three FS-UAE CPU streams first differ at tick 48 on VERTB. In
 `latches` and `phasehold` the first DSKLEN is 32 ticks later in FS-UAE. In the other DMA
 programs it is eight ticks earlier. Both CIA-A samples match. FS-UAE
 reads $20 twice in `latches`, Rumiga and WinUAE read $1000 then zero.
@@ -232,6 +235,31 @@ the open fraction at cell 29736. The remaining nine CCK advance one cell
 and leave 16 ticks. Closing the line first loses those 16 ticks even though
 the short guest trace still matches. Check the fraction both with scheduled
 writes and at the first CPU dispatch after the grant.
+
+### Drive selection on a service edge
+
+The [phaseselect input](../../roms/df0-phase.txt) extends the deselected
+interval of `phaseidle` to 2223 NOPs. WinUAE 877cde8b and 98487502 record
+4938 dispatches and 66 disk events. With the old select level, tick 76528
+was the first CPU mismatch. INTREQ was $1020 instead of $1022. Compare
+the two adjacent E strobes by changing the NOP count in the same interval.
+The [board test](../../../../crates/rumiga-core/tests/disk.rs) drives the
+same writes without the CPU and checks the first word and DSKBLK edge.
+
+| NOPs | CIA-B PRB | Second DSKLEN | Cell | First word | DSKBLK |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2220 | 47184 | 48432 | 30407 | $AAAA | 76520 |
+| 2223 | 47224 | 48472 | 30408 | $AAAA | 76520 |
+| 2224 | 47264 | 48512 | 30409 | $5555 | 76576 |
+
+The WinUAE `disk.cpp` function `DISK_update` samples the select level
+for the whole buffered interval. The spindle retains fractional cell
+time during deselection. The undriven receiver counts only complete
+periods in the interval. A coincident PRB write is already visible at
+service. Defer the idle batch and its idle sync comparison through the
+strobe. Active DMA and the continuous spindle use their existing clocks.
+FS-UAE first differs at tick 48 on VERTB and writes DSKLEN at 48384
+instead of 48392. Its last sampled word is $AAAA instead of zero.
 
 ## Index gap
 

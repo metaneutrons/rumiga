@@ -4,6 +4,11 @@ use rumiga_gary::{Select, decode};
 use rumiga_memory::{sample, strobe};
 use rumiga_signals::E_PERIOD;
 
+/// CIA-B PRB and DDRB both change the pins sampled by DF0.
+pub const fn drive_port(select: Select) -> bool {
+    matches!(select, Select::CiaB(1 | 3))
+}
+
 /// External test pins, driven at a specified tick. Word addresses must be even.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Input {
@@ -92,7 +97,7 @@ impl MachineState<'_> {
     pub(crate) fn advance_observed(
         &mut self,
         ticks: u64,
-        custom_at_end: bool,
+        strobe: Option<Select>,
         mut video: impl FnMut(Tick, u16),
         mut observe: impl FnMut(Tick, &Io, (u16, u16)),
     ) -> Result<Interval, Error> {
@@ -119,7 +124,10 @@ impl MachineState<'_> {
                 self.fabric.pending = None;
                 result.observation = Some((now, self.apply(Input::Eject)));
             }
-            self.disk_tick(now, service);
+            let drive_write = service
+                && (now == end && strobe.is_some_and(drive_port)
+                    || self.scheduled_drive_write(now));
+            self.disk_tick(now, service, drive_write);
             // The dispatch tap precedes this CCK's custom write. A settled
             // pin view includes that write, even on a shared timestamp.
             let paula = &self.fabric.io.paula;
@@ -139,12 +147,18 @@ impl MachineState<'_> {
                 self.fabric.pending = None;
                 result.observation = Some((now, self.apply(input)));
             }
-            if service && !(custom_at_end && now == end) {
+            if service && !(strobe.is_some() && now == end) {
                 self.settle_disk_line();
             }
             observe(now, &self.fabric.io, interrupts);
         }
         Ok(result)
+    }
+
+    fn scheduled_drive_write(&self, now: Tick) -> bool {
+        matches!(self.fabric.pending,
+            Some((Trigger::At(t), Input::Write(addr, _, _)))
+            if t == now && self.route(addr).is_some_and(drive_port))
     }
 
     fn chip_tick(&mut self, master: Tick) {
@@ -282,7 +296,7 @@ impl MachineState<'_> {
             Select::CiaB(reg) => {
                 let io = &mut self.fabric.io;
                 let reply = io.cia(true, reg, lanes, data);
-                if matches!(reply, Reply::Applied) && matches!(reg, 1 | 3) {
+                if matches!(reply, Reply::Applied) && drive_port(select) {
                     io.select_drive(!self.fabric.removed && self.disk.is_some());
                 }
                 return reply;

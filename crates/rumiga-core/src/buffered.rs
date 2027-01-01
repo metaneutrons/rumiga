@@ -89,6 +89,7 @@ impl Io {
         disk: Option<&Medium<'_>>,
         phase: crate::Tick,
         service: bool,
+        drive_write: bool,
     ) {
         let Some(clock) = &mut self.buffered else {
             return;
@@ -112,12 +113,13 @@ impl Io {
             // strobe already advanced disk_hpos to >= 1, DISK_update(1)
             // does nothing. Finish the idle tail after the bus strobe so
             // a new transfer resets its fractional window first.
-            if clock.elapsed <= PAL_LINE_TICKS
-                && self.dma.direction().is_none()
+            // WinUAE 98487502 samples CIA-B drive lines after a coincident
+            // port write. Only the idle batch waits for the strobe.
+            let tail = clock.elapsed <= PAL_LINE_TICKS
                 && self.drive.running()
                 && self.drive.selected()
-                && disk.is_some()
-            {
+                && disk.is_some();
+            if self.dma.direction().is_none() && (drive_write || tail) {
                 clock.split_line = true;
                 return;
             }
@@ -191,22 +193,22 @@ impl Io {
             }
         }
     }
+
+    pub(crate) fn line_pending(&self) -> bool {
+        self.buffered.is_some_and(|clock| clock.split_line)
+    }
 }
 
 impl crate::MachineState<'_> {
     pub(crate) fn settle_disk_line(&mut self) {
-        if self
-            .fabric
-            .io
-            .buffered
-            .is_some_and(|clock| clock.split_line)
-        {
+        if self.fabric.io.line_pending() {
             let disk = if self.fabric.removed {
                 None
             } else {
                 self.disk.as_ref()
             };
             self.fabric.io.close_read(disk, true);
+            self.fabric.io.idle_sync(disk.is_some());
         }
     }
 }

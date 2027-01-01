@@ -5,7 +5,8 @@ use rumiga_core::{
     probe::{Edge, Trace},
 };
 
-pub const CASES: [(&str, &str); 22] = [
+pub const CASES: [(&str, &str); 23] = [
+    ("phaseselect", include_str!("../cases/disk/phaseselect.txt")),
     ("phaseread", include_str!("../cases/disk/phaseread.txt")),
     ("phaseedge", include_str!("../cases/disk/phaseedge.txt")),
     ("phasestep", include_str!("../cases/disk/phasestep.txt")),

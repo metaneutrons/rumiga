@@ -515,3 +515,42 @@ fn buffered_start_at_horizontal_service() {
     put(&mut c, 10904, 0xdf_f024, 0x8006);
     assert_eq!(c.drive().unwrap().position(), (29737, 16));
 }
+
+// WinUAE 877cde8b, phaseselect and the two adjacent CIA-B strobes.
+// The motor stays on across deselection. The drive keeps its fraction,
+// while an undriven receiver counts only complete cells in each line.
+#[test]
+fn buffered_selection_at_line_service_uses_the_new_port_value() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let image = vec![0xaaaa; DISK_WORDS];
+    for (select, cell, done, word) in [
+        (47184, 30407, 76520, 0xaaaa),
+        (47224, 30408, 76520, 0xaaaa),
+        (47264, 30409, 76576, 0x5555),
+    ] {
+        let mut b = Prepared::new(A500[0], &rom, &mut ram)
+            .unwrap()
+            .with_buffered_dd(34952)
+            .with_disk(Medium::protected(&image).unwrap());
+        b.set_disk_cell(29680).unwrap();
+        let mut c = MachineController::default();
+        c.start(b).unwrap();
+        put(&mut c, 9944, 0xbf_d100, 0x7f00);
+        put(&mut c, 10064, 0xbf_d300, 0xff00);
+        put(&mut c, 10184, 0xbf_d100, 0x7700);
+        put(&mut c, 10360, 0xdf_f022, 0x1000);
+        put(&mut c, 10440, 0xdf_f096, 0x8210);
+        put(&mut c, 10520, 0xdf_f09e, 0x8100);
+        put(&mut c, 11424, 0xbf_d100, 0xff00);
+        put(&mut c, select - 120, 0xbf_d100, 0x7f00);
+        put(&mut c, select, 0xbf_d100, 0x7700);
+        put(&mut c, select + 1168, 0xdf_f024, 0x8020);
+        put(&mut c, select + 1248, 0xdf_f024, 0x8020);
+        assert_eq!(c.drive().unwrap().position(), (cell, 0));
+        assert_eq!(read(&mut c, done - 1, 0xdf_f01e) & 2, 0);
+        assert_eq!(read(&mut c, done, 0xdf_f01e) & 2, 2);
+        c.suspend().unwrap();
+        assert_eq!(c.capture().unwrap().chip_word(0x1000), Some(word));
+    }
+}

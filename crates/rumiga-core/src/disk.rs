@@ -34,7 +34,7 @@ impl Io {
     }
     // Idle comparison is observable at disk register service or the
     // horizontal service edge. Neither event advances the physical track.
-    fn idle_sync(&mut self, present: bool) {
+    pub(crate) fn idle_sync(&mut self, present: bool) {
         let idle = if self.drive.selected() {
             self.drive.running() && !present
         } else {
@@ -155,7 +155,7 @@ impl Io {
 }
 
 impl MachineState<'_> {
-    pub(crate) fn disk_tick(&mut self, now: Tick, service: bool) {
+    pub(crate) fn disk_tick(&mut self, now: Tick, service: bool, drive_write: bool) {
         let io = &mut self.fabric.io;
         let channel = io.channel();
         let tx = io.transmitting();
@@ -169,7 +169,7 @@ impl MachineState<'_> {
         let phase = io.raster.phase(now);
         let line = !io.raster.held() && service;
         if io.buffered.is_some() && !tx {
-            io.buffered_tick(disk.as_deref(), phase, service);
+            io.buffered_tick(disk.as_deref(), phase, service, drive_write);
             if present {
                 io.drive.spin_tick();
             }
@@ -188,7 +188,7 @@ impl MachineState<'_> {
                 io.serial((connected || bit).then_some(bit), channel);
             }
         }
-        if line {
+        if line && !io.line_pending() {
             io.idle_sync(present);
         }
         if !io.raster.held()

@@ -32,7 +32,9 @@ fn buffered_dma_and_cpu_competition() {
             "eject" => assert_eq!(requests, ["43616 request 20", "566608 request 1000"]),
             "phasestep" => assert_eq!(requests, ["43616 request 20"]),
             "phasehold" => assert_eq!(requests, ["83784 request 20"]),
-            "phaseidle" => assert_eq!(requests, ["12728 request 1000", "43616 request 20"]),
+            "phaseidle" | "phaseselect" => {
+                assert_eq!(requests, ["12728 request 1000", "43616 request 20"]);
+            }
             "phaseclock" => assert_eq!(requests, ["14544 request 1000", "43616 request 20"]),
             "sync" => assert_eq!(requests, ["43616 request 20", "124176 request 1000"]),
             "syncshift" => assert_eq!(requests, ["43616 request 20", "124120 request 1000"]),

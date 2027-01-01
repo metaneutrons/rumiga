@@ -236,32 +236,25 @@ impl<V: FnMut(Tick, u16)> Port<'_, '_, V> {
         )
     }
 
-    fn advance(&mut self, dt: u64, custom_at_end: bool) {
+    fn advance(&mut self, dt: u64, strobe: Option<Select>) {
         if self.fault.is_none() {
             let mut last = self.machine.fabric.io.pins();
             self.fault = self
                 .machine
-                .advance_observed(
-                    dt,
-                    custom_at_end,
-                    &mut self.video,
-                    |tick, io, interrupts| {
-                        self.trace.dispatch_interrupts = Some(interrupts);
-                        if tick.0.is_multiple_of(CCK)
-                            && io.raster.field_start(io.raster.phase(tick))
-                        {
-                            self.trace.field_start = Some(tick);
-                        }
-                        let pins = io.pins();
-                        self.trace.change(tick, last, pins);
-                        last = pins;
-                    },
-                )
+                .advance_observed(dt, strobe, &mut self.video, |tick, io, interrupts| {
+                    self.trace.dispatch_interrupts = Some(interrupts);
+                    if tick.0.is_multiple_of(CCK) && io.raster.field_start(io.raster.phase(tick)) {
+                        self.trace.field_start = Some(tick);
+                    }
+                    let pins = io.pins();
+                    self.trace.change(tick, last, pins);
+                    last = pins;
+                })
                 .err();
         }
     }
 
-    fn chip_address(&mut self, addr: u32, custom: bool) {
+    fn chip_address(&mut self, addr: u32, custom: Option<Select>) {
         self.advance(CCK, custom);
         // Re-evaluate the *current* slot after every wait, never predict a line.
         while self.fault.is_none() {
@@ -270,7 +263,7 @@ impl<V: FnMut(Tick, u16)> Port<'_, '_, V> {
             }
             let wait = &mut self.machine.fabric.io.cpu_wait;
             *wait = wait.saturating_add(1);
-            if custom {
+            if custom.is_some() {
                 self.machine.settle_disk_line();
             }
             self.advance(CCK, custom);
@@ -282,7 +275,7 @@ impl<V: FnMut(Tick, u16)> Port<'_, '_, V> {
 
 impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
     fn idle(&mut self, dt: u64) {
-        self.advance(dt, false);
+        self.advance(dt, None);
     }
     fn now(&self) -> Tick {
         self.machine.fabric.now
@@ -329,12 +322,15 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
         if a.kind == Kind::Vector {
             return self.transfer(Access { addr: address, ..a }, select);
         }
-        let custom = matches!(select, Select::Custom(_) | Select::LocalCustom(_));
+        // A coincident line service may have to sample this strobe first.
+        let strobe = (matches!(select, Select::Custom(_) | Select::LocalCustom(_))
+            || a.kind == Kind::Write && crate::fabric::drive_port(select))
+        .then_some(select);
         let release = match select {
             Select::CiaA(_) | Select::CiaB(_)
                 if self.config.model == Model::M68000 && a.width != Width::Long =>
             {
-                self.idle(cia_wait(self.now()));
+                self.advance(cia_wait(self.now()), strobe);
                 CIA_RELEASE
             }
             Select::Custom(_) | Select::LocalCustom(_)
@@ -346,7 +342,7 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
                 return 0;
             }
             Select::Chip(_) | Select::Slow(_) | Select::Custom(_) => {
-                self.chip_address(a.addr, custom);
+                self.chip_address(a.addr, strobe);
                 CCK
             }
             // Unpopulated I/O including the clock still consumes a chip cycle.
@@ -355,7 +351,7 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
             Select::VacantChipBus
                 if self.config.model == Model::M68000 && a.kind != Kind::Fetch =>
             {
-                self.chip_address(a.addr, custom);
+                self.chip_address(a.addr, strobe);
                 CCK
             }
             Select::EmptyExtension
@@ -365,7 +361,7 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
                 CCK
             }
             Select::LocalCustom(_) | Select::Rom(_) if self.config.model == Model::M68000 => {
-                self.advance(CCK, custom);
+                self.advance(CCK, strobe);
                 CCK
             }
             Select::Rom(_) => 6,
@@ -379,7 +375,7 @@ impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
         }
         let before = self.machine.fabric.io.pins();
         let data = self.transfer(a, select);
-        if custom {
+        if strobe.is_some() {
             self.machine.settle_disk_line();
         }
         // WinUAE 877cde8b memory.cpp dummy_get_safe. No ROM data is

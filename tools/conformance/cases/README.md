@@ -259,9 +259,9 @@ errors independently of the phase difference at the first start.
 - In the isolated three-group TOD control above, block 4 starts at 190,131,280.
   The two DSKLEN writes straddle the line boundary at positions 222 and 1.
   Starting before the five-CCK tail preserves cell 18723 and phase seven.
-  The first 25 blocks in this control now match WinUAE in full.
+  Before the IPL fix, the first 25 blocks in this control matched WinUAE in full.
 
-In that control, the first timing difference in block 26 is word 2
+In that earlier run, the first timing difference in block 26 was word 2
 at tick 433,039,536 versus 433,039,520. The first data difference is
 word 46. Earlier STEP writes are already delayed. At 431,452,256
 and 431,782,768 the head and fractional position agree, but WinUAE
@@ -270,6 +270,51 @@ ticks carried into a 1,816-tick line the selected receiver clocks
 33 bits and the idle receiver 32. This accounts for phase six versus
 eight on the same cell 99912. All five WinUAE video checkpoints match
 in this control despite the disk differences. It is not a passing run.
+
+### Distinguishing interrupt delivery from drive selection
+
+Repeat the 4,000-field Workbench replay above with WinUAE
+`984875027c38d332261809b58fafce53306f1a61` and FS-UAE 3.2.35. For the
+isolated comparison only, apply the [+4 E counter control](sync/README.md#counter-deadline-sensitivity)
+and use `--buffered --polled-keyboard`. Delay the count by one group and
+shorten the subsequent alarm delay by the same amount. This control misses
+both photographed counter values and is excluded from normal verdicts.
+
+1. Before the [IPL hold](interrupts/README.md#interrupt-during-movem), the
+   first CPU mismatch followed 2,321,745 starts and 5,812,161 STOP polls
+   in field 329 between reads 3 and 4. After MOVEM.L at $FEAABC, WinUAE
+   dispatched RTS at $FEAAC0 at 186,888,072. Rumiga reached the interrupt
+   handler at $FC0D14 at 186,888,256 instead. The fix restored the PRB
+   write at 431,451,624 and STEP at 431,452,584, both previously 720 ticks
+   late. Through marker 850 all 217,698 writes agree, including 4,328 in
+   the open read. The first 41 complete reads match over the longer replay.
+2. On read 42 the first word was $5555 instead of $AAAA. The first timing
+   error was word 39, 16 ticks late. At 614,864,624 both runs wrote $71 to
+   CIA-B PRB. WinUAE sampled DF0 selected at line service, Rumiga deselected.
+   Both advanced from cell 2494 with 32 ticks carried to cell 2527 with
+   zero carry. Only the selected receiver saw all 33 bits. See the
+   [synthetic control](disk/README.md#drive-selection-on-a-service-edge).
+3. After both changes the first 80 reads (588,607 writes) agree. Read 81
+   starts at 1,135,244,040 on track 65 in field 1997. The first write
+   to $6B14 at 1,135,244,984 is $4A92 in WinUAE and $A549 in Rumiga.
+   Word 20 retires 16 ticks early. Across 152 reads the control has 87
+   matching WinUAE start ticks and no paired destination differences.
+
+With the standard wire keyboard, spindle and TOD, all 152 starts agree
+with both references on track, programmed length and destination. No
+complete block matches. Read 1 retires 7,357 words against WinUAE's
+7,358, with $AAAA instead of $5555 at word 1. FS-UAE starts at 97,724,208
+instead of 97,757,880. The first CPU difference against WinUAE is still
+in field 86 after 1,283,667 starts. FS-UAE first differs on VERTB at tick
+80 and on dispatch time in field 16. These are CPU and DMA comparisons
+only. The video results above belong to their original runs.
+
+CPU agreement in the control ends earlier, after 2,757,751 starts and
+10,647,785 STOP polls in field 503. At 285,953,800 BTST at $FC5A70 reads
+$23 from DMACONR in WinUAE and $63 in Rumiga. The first register mismatch
+is SR at $FC5A78 at 285,953,824. A D-only blit starting at 285,778,840
+writes $12A00 at 285,789,280 in WinUAE and 16 ticks later in Rumiga.
+The cause of the read 81 difference remains open.
 
 ### Initial bus accesses
 
