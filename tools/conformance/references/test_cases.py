@@ -167,6 +167,16 @@ class PortTests(unittest.TestCase):
             ports.reads(program.replace("3239", "4e75"), rows)
 
 
+    def test_rmw_flags_are_not_move_samples(self):
+        rows = [
+            "320 pc fc0008 2700 0 0 0 126 4000",
+            "416 pc fc0010 2704 0 0 0 126 4000",
+            "480 pc fc0016 2700 0 0 0 13a 4000",
+        ]
+        program = "0279 0001 00df f004 3239 00df f006"
+        self.assertEqual(ports.reads(program, rows), ["fc0010 13a"])
+
+
 class VideoTests(unittest.TestCase):
     def test_last_dot_of_second_row_is_observed(self):
         image = bytes(denise.FIELD * 2)

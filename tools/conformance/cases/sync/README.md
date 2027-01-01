@@ -37,7 +37,7 @@ fixtures, CPU streams and RGB buffers stay under `target/`.
 
 ## Public observations
 
-The [12 programs](../../roms/sync.txt) run twice per reference. The
+The [13 programs](../../roms/sync.txt) run twice per reference. The
 recorder requires identical repeated traces, then compares the CPU
 window through entry to the terminal branch and the corresponding
 register reads. The [compact windows](windows.txt) preserve WinUAE's
@@ -47,6 +47,11 @@ nonzero on a difference.
 - `beam`, `long` and `pause` cover VPOSR/VHPOSR, byte lanes, LOF, and
   BPLCON0 external sync without a signal. After release the first
   VHPOSR read is $0207. Immediate release incorrectly gives $0209.
+- `beamwrite` covers direct writes and ANDI.W read-modify-writes to
+  the read-only raster ports. The CPU completes both cycles. VPOSR
+  stays zero and VHPOSR progresses from $0126 to $014E. The nine CPU
+  starts and four MOVE reads match WinUAE. FS-UAE first differs at
+  $FC0010 (VERTB) and returns $0025 for the first VHPOSR read.
 - `empty` and `mirror` exercise unpopulated expansion space and custom
   mirrors. The empty extension read in `empty` follows a ROM fetch.
   WinUAE `memory.cpp dummy_get_safe` distinguishes ROM from RAM execution.
@@ -76,12 +81,12 @@ It also checks an in-flight transfer across suspend and external sync.
 The counter delay follows the existing [todtim hypothesis](../interrupts/README.md).
 No physical hardware was measured here.
 
-WinUAE agrees on 11 complete windows. In `horiz` the first difference
+WinUAE agrees on 12 complete windows. In `horiz` the first difference
 is the dispatch at tick 464 after the read at $FC002C. WinUAE returns
 one while Rumiga still returns zero. Three reads differ in total.
 WinUAE `cia.cpp CIA_tod_event_check` compares horizontal position
 with `tod_offset` on access. The early observations remain separate
-from the measured input edges. FS-UAE differs on all 12 CPU windows
+from the measured input edges. FS-UAE differs on all 13 CPU windows
 and agrees on all reads in `mirror` and `writeonly` only.
 
 ## Private cold start

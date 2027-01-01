@@ -131,7 +131,9 @@ def reads(program, rows):
     for before, after in itertools.pairwise(rows):
         pc = before.split()[2]
         op = words[(int(pc, 16) - 0xFC0008) // 2]
-        if op in ("4e71", "13fc", "33fc"):
+        # ANDI.W exercises a read-modify-write. Its flags are in
+        # the CPU stream, not a separate D0/D1 read sample.
+        if op in ("4e71", "13fc", "33fc", "0279"):
             continue
         if op not in ("1039", "1239", "3039", "3239"):
             raise ValueError(f"{pc} unexpected opcode {op}")

@@ -284,7 +284,12 @@ impl MachineState<'_> {
                 return reply;
             }
             Select::Custom(reg) | Select::LocalCustom(reg) => {
-                if data.is_none() && matches!(reg, 0x004 | 0x006) {
+                if matches!(reg, 0x004 | 0x006) {
+                    // VPOSR and VHPOSR still complete the write half of
+                    // a read-modify-write. The beam write ports have separate offsets.
+                    if data.is_some() {
+                        return Reply::ReadOnly;
+                    }
                     let (high, low) = self.fabric.io.raster.position(self.fabric.now);
                     return Reply::Data(if reg == 4 { high } else { low });
                 }
