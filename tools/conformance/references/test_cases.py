@@ -210,6 +210,18 @@ class BootTests(unittest.TestCase):
 
 
 class PortTests(unittest.TestCase):
+    def test_windows_are_bound_to_the_reference_and_suite(self):
+        rows = (ports.HERE.parent / "cases/sync/windows.txt").read_text().splitlines()
+        ports.verify_windows(ports.winuae.REVISION, "sync", rows)
+        for revision, suite, sample in [
+            (ports.winuae.REVISION, "sync", rows[:-1]),
+            (ports.CONTINUOUS_TOD, "sync", rows),
+            (ports.CONTINUOUS_TOD, "ports", rows),
+            ("unknown", "sync", rows),
+        ]:
+            with self.assertRaises(ValueError):
+                ports.verify_windows(revision, suite, sample)
+
     def test_move_width_register_and_pc_are_observable(self):
         rows = [
             "32 pc fc0008 2700 0 0 0 0 4000",

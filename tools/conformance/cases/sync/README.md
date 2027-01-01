@@ -37,7 +37,7 @@ fixtures, CPU streams and RGB buffers stay under `target/`.
 
 ## Public observations
 
-The [13 programs](../../roms/sync.txt) run twice per reference. The
+The [17 programs](../../roms/sync.txt) run twice per reference. The
 recorder requires identical repeated traces, then compares the CPU
 window through entry to the terminal branch and the corresponding
 register reads. The [compact windows](windows.txt) preserve WinUAE's
@@ -81,13 +81,66 @@ It also checks an in-flight transfer across suspend and external sync.
 The counter delay follows the existing [todtim hypothesis](../interrupts/README.md).
 No physical hardware was measured here.
 
-WinUAE agrees on 12 complete windows. In `horiz` the first difference
+WinUAE 877cde8b agrees on 13 complete windows. In `horiz` the first difference
 is the dispatch at tick 464 after the read at $FC002C. WinUAE returns
 one while Rumiga still returns zero. Three reads differ in total.
 Both WinUAE builds start with the CIA accuracy flag clear. See the
 [reset control](#reset-control) before interpreting these early reads.
-FS-UAE differs on all 13 CPU windows and agrees on all reads in
+FS-UAE differs on all 17 CPU windows and agrees on all reads in
 `mirror` and `writeonly` only.
+
+### TOD phase controls
+
+These four public 68000 programs isolate the three CIA-A reads from the
+[private field 87 comparison](#byte-polling-control). They run without
+Kickstart or a guest disk driver. VPOSW selects LOF. A brief external
+sync hold places both VSYNC end edges at residue 96 modulo 160. The
+first edge in the long case is at tick 8,416 (HP 132), the short one at
+7,456 (HP 18). The three TODLO strobes follow at +208, +448 and +688
+ticks. Each MOVE.B result is visible in D0 on the next dispatch, 40 ticks
+after its strobe. The private long-field pulse is at 49,343,296 with
+the same residue and strobe offsets.
+
+The alarm variants change only the immediate alarm value from 2 to 1.
+The next increment reaches 1. ICR masks stay clear in all four cases.
+
+| Program | Rumiga | WinUAE 877cde8b | WinUAE 98487502 | FS-UAE 3.2.35 |
+| --- | --- | --- | --- | --- |
+| `todlong` | 0 1 1 | 1 1 1 | 0 0 1 | 0 0 0 |
+| `todshort` | 0 1 1 | 0 1 1 | 0 0 1 | 0 0 0 |
+| `todlongalarm` | 0 1 1 | 0 0 1 | 0 0 1 | 0 0 0 |
+| `todshortalarm` | 0 1 1 | 0 0 1 | 0 0 1 | 0 0 0 |
+
+- [877cde8b](https://github.com/tonioni/WinUAE/blob/877cde8bb3df2c141b5c0847f40da7ca04b30189/cia.cpp#L1149-L1208)
+  compares horizontal position with a relative delay of 63 CCK. The first
+  long-field read is at HP 158, so the read increments immediately. At
+  HP 44 in the short field it schedules HP 63 instead. Predicting an
+  alarm bypasses that lazy path. The scheduled increments occur at 8,920
+  and 7,960, both +504 ticks from the input.
+- [98487502](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/cia.cpp#L1150-L1216)
+  uses continuous CCK deadlines 1,115 and 995. It increments at +504
+  in every case. Run `ports.py "$REF" --sync` against the separate
+  [builder](#winuae-controls). The runner verifies the complete ordered
+  compact trace against a revision-specific SHA-256. Eleven of 17 CPU
+  windows agree. Both live comparisons exit 1.
+- FS-UAE executes these reads eight ticks later. Its `CIAA_tod_inc`
+  call occurs at tick 9,112 for both field lengths, coincident with
+  the final long-field read and after the final short-field read.
+  The handler runs after all three reads. These CPU timelines already
+  differ at reset.
+- In the [board test](../../../../crates/rumiga-core/tests/peripherals.rs)
+  the same input phase produces the first count at +344. It checks the
+  tick before and at transfer, with and without earlier polling. Only
+  the matching alarm sets ICR bit 2. The IRQ pin remains inactive.
+
+For the diagnostic taps, log the input handler, counter increment and
+TODLO read in `cia.cpp` with `get_cycles() * 8 / CYCLE_UNIT`. For
+WinUAE log `current_hpos()` and `tod_offset` or `tod_cck` after
+`CIA_tod_check`. Each of the four two-field CPU recordings matched
+the corresponding uninstrumented recording on all three builds.
+The [offline CPU test](../../tests/sync.rs) checks the prefix against
+877cde8b and the entire three-read sequence against the board contract.
+The live runner compares every dispatch directly against its reference.
 
 ## Private cold start
 
@@ -210,7 +263,7 @@ each build.
 - The CIA-A pulse at 7,408 arrives with the flag set. WinUAE 877cde8b
   increments at 7,816, Rumiga at 7,800 and 98487502 at 7,960. The
   read at 7,904 separates the newer build from the other two. Thus
-  the newer build differs in two of the 13 windows. The reset flag
+  the newer build differs in both reset probes. The reset flag
   does not explain the field 87 disagreement.
 
 ### WinUAE controls
@@ -241,3 +294,45 @@ the polls but 069A and 0655 for the handlers. This modified build is
 excluded from the reference table. Keep the [counter and alarm](../../../../crates/rumiga-cia/src/tod.rs)
 deadlines separate. The experiment gives no basis for a global delay
 change.
+
+### Counter deadline sensitivity
+
+Use isolated builds of the same Rumiga tree. In `Tod::pulse` change the
+fixed `2 * GROUP` term to one or three groups. Compensate `ALARM_DELAY`
+by the opposite amount to hold the enabled alarm deadline fixed. Each
+group spans four E periods (160 board ticks). Use `tod.py --disks "$TOD"`
+as above. The table shows field 460. A match with a photo requires the
+word to occur somewhere in fields 200 through 460.
+
+| Count shift | todcntA1 | todcntB1 | todirqA1 | todirqB1 | Photo words observed |
+| --- | --- | --- | --- | --- | --- |
+| −4 E | 05BB | 055C | 0659 | 0669 | 2/4 |
+| Stock | 05CF | 0570 | 0659 | 0669 | 4/4 |
+| +4 E | 0644 | 0483 | 0659 | 0669 | 2/4 |
+
+Repeat the empty-drive comparison with `--polled-keyboard --fields 89`.
+The −4 E build moves the first difference from field 87 to 88 against
+877cde8b, after 1,303,167 common starts. The +4 E build matches all
+1,316,021 starts against 98487502 before tick 50,469,984. Both shifted
+builds miss both photographed counter words throughout the sampling
+interval. The narrower private comparison cannot justify a global
+timing change. These controls are excluded from stock results.
+
+For a downstream control, boot the [Workbench case](../README.md#workbench-13d)
+with buffered DMA, polling and no input through marker 188. Record
+98487502 twice, once with the hooks in `blocks.py` and once without.
+Both CPU streams have SHA-256
+`2d45cc72335387005dd005b7d14faaa9395ac1f28ed363727f32e20193b4a9f3`.
+This short control has a separate digest from the 4,000-field gate.
+Use `boot.first_words` and `boot.compare_read` on the first read.
+
+- Stock counter timing first differs in field 87. The first DMA write
+  time difference occurs at word 52. Of 7,358 writes, 549 differ in
+  time and the data stream leads by one bit.
+- At +4 E, all 7,358 write times, addresses and values match. The CPU
+  traces first differ after 1,339,864 common starts in field 90. Both
+  dispatch STOP at $FC0F90 at tick 51,583,224. WinUAE records another
+  1,476 rows at that PC. Rumiga's next row is the handler at $FC0D14
+  at 51,607,040, also present at that tick in WinUAE. The comparison
+  keeps every row and reports a difference. This probe cannot establish
+  agreement for later blocks.

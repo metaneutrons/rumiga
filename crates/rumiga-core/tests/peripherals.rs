@@ -191,3 +191,32 @@ fn restore_pending_vertical_sync_and_held_beam() {
     let _retired = c.change(c.generation()).unwrap().restore(state);
     finish(&mut c);
 }
+
+// PAL OCS, see cases/sync "TOD phase controls". The two programs put
+// VSYNC end in the same four-E phase. Drive the edge directly to separate
+// the register boundary from 68000 instruction and raster scheduling.
+#[test]
+fn tod_transfer_is_independent_of_polling_and_alarm_prediction() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    for alarm in [1, 2] {
+        for poll in [false, true] {
+            let mut board = bench(&rom, &mut ram);
+            drive(&mut board, 1, Write(0xbf_e800, Lower, 0), Applied);
+            drive(&mut board, 2, Write(0xbf_ef00, Lower, 0x80), Applied);
+            drive(&mut board, 3, Write(0xbf_e800, Lower, alarm), Applied);
+            let edge = 96;
+            drive(&mut board, edge, Input::VsyncEnd, Applied);
+            if poll {
+                drive(&mut board, edge + 208, Read(0xbf_e800), Data(0));
+                drive(&mut board, edge + 343, Read(0xbf_e800), Data(0));
+            }
+            for delay in [344, 448, 688] {
+                drive(&mut board, edge + delay, Read(0xbf_e800), Data(1));
+            }
+            let cause = if alarm == 1 { 4 } else { 0 };
+            drive(&mut board, edge + 689, Read(0xbf_ed00), Data(cause));
+            assert!(!board.pins().unwrap().irq[0]);
+        }
+    }
+}

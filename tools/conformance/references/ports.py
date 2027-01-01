@@ -1,6 +1,7 @@
 """PAL A500 controller inputs, POT lines and keyboard handshake."""
 
 import argparse
+import hashlib
 import os
 import subprocess
 import sys
@@ -180,6 +181,29 @@ def sync_measure(run, tmp, fs):
             yield name, label, list(disk.dispatches(run.record, trace))
 
 
+# The continuous-clock TOD build changes four compact rows. Pin the
+# complete ordered suite independently without duplicating all the rows.
+CONTINUOUS_TOD = "984875027c38d332261809b58fafce53306f1a61"
+CONTINUOUS_SHA256 = "24d6500503a4f31191a577ec7dd6bed4155339d4f3933637b7f1bfba9ebc13f8"
+
+
+def verify_windows(revision, suite, rows):
+    if revision == winuae.REVISION:
+        valid = (
+            rows
+            == (HERE.parent / f"cases/{suite}/windows.txt").read_text().splitlines()
+        )
+    elif suite == "sync" and revision == CONTINUOUS_TOD:
+        data = ("\n".join(rows) + "\n").encode()
+        valid = hashlib.sha256(data).hexdigest() == CONTINUOUS_SHA256
+    else:
+        raise ValueError(f"Unverified WinUAE revision {revision} for {suite}")
+    if not valid:
+        raise ValueError(
+            f"WinUAE {revision} does not reproduce the frozen {suite} windows"
+        )
+
+
 def compare(run, tmp, fs, *, sync=False, polled=False):
     suite = "sync" if sync else "ports"
     mode = ["--polled-keyboard"] if polled else []
@@ -209,8 +233,7 @@ def compare(run, tmp, fs, *, sync=False, polled=False):
                 reads(program, expected),
                 reads(program, floating[name]),
             )
-    if frozen != (HERE.parent / f"cases/{suite}/windows.txt").read_text().splitlines():
-        raise ValueError("WinUAE does not reproduce the frozen windows")
+    verify_windows(run.REVISION, suite, frozen)
     return int(different)
 
 
