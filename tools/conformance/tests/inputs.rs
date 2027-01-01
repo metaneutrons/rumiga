@@ -60,3 +60,47 @@ fn inputs_do_not_allocate() {
         0
     );
 }
+
+#[test]
+fn workbench_replay_orders_motion_and_button_edges() {
+    use rumiga_conformance::ports::recording;
+    use rumiga_core::Buttons;
+    let input = recording(include_str!("../cases/inputs/workbench13.input")).unwrap();
+    assert_eq!(input.len(), 12);
+    for (n, &(field, event)) in input[..8].iter().enumerate() {
+        assert_eq!(field, 3500 + n as u64 * 4);
+        assert_eq!(event, PortInput::Motion { dx: 72, dy: 12 });
+    }
+    for (event, (at, fire)) in
+        input[8..]
+            .iter()
+            .zip([(3550, true), (3553, false), (3557, true), (3560, false)])
+    {
+        assert_eq!(
+            *event,
+            (
+                at,
+                PortInput::Buttons(Buttons {
+                    fire,
+                    ..Buttons::default()
+                })
+            )
+        );
+    }
+    assert!(recording("unknown").is_err());
+    for invalid in [
+        "0 mouse 1 1",
+        "2 mouse 1 1",
+        "3 mouse 1",
+        "3 buttons 0 1",
+        "3 mouse 1 1 1",
+        "3 mouse 32768 0",
+    ] {
+        assert!(
+            recording(&format!(
+                "rumiga.input-recording.v1\n2 mouse -1 0\n{invalid}"
+            ))
+            .is_err()
+        );
+    }
+}

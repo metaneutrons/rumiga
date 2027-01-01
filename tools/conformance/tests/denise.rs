@@ -73,3 +73,19 @@ fn active_capture_requires_a_complete_field_after_wrap() {
     capture.wrap(Tick(wrap + 312 * 1816));
     assert_eq!(capture.latest().0, 2);
 }
+
+#[test]
+fn wrap_does_not_truncate_the_last_forty_dots() {
+    use rumiga_conformance::denise::Capture;
+    use rumiga_core::Tick;
+    let mut capture = Capture::default();
+    for at in (45_802..=564_864).step_by(2) {
+        capture.dot(Tick(at), if at > 564_784 { 0xf00 } else { 0 });
+        if at == 564_784 {
+            capture.wrap(Tick(at));
+        }
+    }
+    let (n, dots) = capture.latest();
+    assert_eq!(n, 1);
+    assert_eq!(dots.iter().filter(|&&dot| dot == 0xf800).count(), 40);
+}

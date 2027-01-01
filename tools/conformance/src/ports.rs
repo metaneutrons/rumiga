@@ -18,6 +18,44 @@ fn named(cases: &'static str) -> impl Iterator<Item = (&'static str, &'static st
     cases.lines().map(|line| line.split_once(' ').unwrap())
 }
 
+/// Decode a port-zero mouse recording with at most one action per field.
+/// # Errors
+/// Reject malformed rows, repeated fields and unsupported contact changes.
+pub fn recording(s: &str) -> Result<Vec<(u64, PortInput)>, String> {
+    let mut lines = s.lines();
+    if lines.next() != Some("rumiga.input-recording.v1") {
+        return Err("unexpected input format".into());
+    }
+    let mut last = 0;
+    let mut events = Vec::new();
+    for line in lines {
+        let mut words = line.split_whitespace();
+        let field = words
+            .next()
+            .and_then(|v| v.parse().ok())
+            .filter(|&n| n > last)
+            .ok_or("reordered event")?;
+        let mut value = || words.next().ok_or("missing input");
+        let event = match (value()?, value()?, value()?) {
+            ("mouse", x, y) => PortInput::Motion {
+                dx: x.parse().map_err(|_| "invalid dx")?,
+                dy: y.parse().map_err(|_| "invalid dy")?,
+            },
+            ("buttons", b @ ("0" | "1"), "0") => PortInput::Buttons(Buttons {
+                fire: b == "1",
+                ..Buttons::default()
+            }),
+            _ => return Err("unexpected event".into()),
+        };
+        if words.next().is_some() {
+            return Err("extra input".into());
+        }
+        last = field;
+        events.push((field, event));
+    }
+    Ok(events)
+}
+
 fn events(kind: &str, x: i16, y: i16, buttons: u8) -> Vec<(Tick, Input)> {
     let port = if kind == "stick" {
         GamePort::One

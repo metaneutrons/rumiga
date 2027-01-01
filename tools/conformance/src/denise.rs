@@ -32,6 +32,7 @@ const LAST: u64 = FIRST + (HEIGHT as u64 - 1) * LINE + (WIDTH as u64 - 1) * 2;
 #[derive(Default)]
 pub struct Capture {
     first: Option<u64>,
+    next: Option<u64>,
     current: Vec<u16>,
     complete: Vec<u16>,
     number: u64,
@@ -39,13 +40,18 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn wrap(&mut self, at: rumiga_core::Tick) {
-        self.first = Some(at.0 + LINE + FIRST - 8);
-        self.current.clear();
-        self.number += 1;
+    pub const fn wrap(&mut self, at: rumiga_core::Tick) {
+        // The fixed broadcast crop can cross the Agnus wrap by 40
+        // Hires dots. Keep its tail until the next active window.
+        self.next = Some(at.0 + LINE + FIRST - 8);
     }
 
     pub fn dot(&mut self, tick: rumiga_core::Tick, rgb: u16) {
+        if self.next.is_some_and(|start| tick.0 >= start) {
+            self.first = self.next.take();
+            self.current.clear();
+            self.number += 1;
+        }
         let first = self.first.unwrap_or(FIRST);
         if tick.0 >= first
             && tick.0 - first <= LAST - FIRST

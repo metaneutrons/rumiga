@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,6 +33,10 @@ class BootTests(unittest.TestCase):
             self.assertFalse(different(one, "80 pc 0 0 0 0 0 0 0"))
             self.assertTrue(different())
             self.assertTrue(different(one, one))
+            boundary = row.copy()
+            boundary[5] = 20
+            self.assertFalse(boot.compare([row, boundary, [1, 2]], iter([one]), 80, "test"))
+            self.assertTrue(boot.compare([row, boundary, [1, 2]], iter([one]), 81, "test"))
             self.assertTrue(different(one.replace("32", "36")))
             self.assertIn("DIFFERENT after 0 starts", log.getvalue())
             with self.assertRaises(ValueError):
@@ -46,7 +51,12 @@ class BootTests(unittest.TestCase):
         ):
             reference = Path(work) / "reference"
             candidate = Path(work) / "candidate"
-            reference.write_bytes((3).to_bytes(4, "little") + bytes(denise.FIELD * 2))
+            reference.write_bytes(
+                b"".join(
+                    n.to_bytes(4, "little") + bytes(denise.FIELD * 2)
+                    for n in range(1, 4)
+                )
+            )
             candidate.write_bytes((3).to_bytes(8, "little") + bytes(denise.FIELD))
             paths = {"test": reference}
             self.assertFalse(boot.compare_video(candidate, paths, 3))
@@ -55,6 +65,59 @@ class BootTests(unittest.TestCase):
                 output.seek(-1, os.SEEK_END)
                 output.write(b"\x01")
             self.assertTrue(boot.compare_video(candidate, paths, 3))
+            candidate.write_bytes((2).to_bytes(8, "little") + bytes(denise.FIELD))
+            self.assertFalse(boot.compare_video(candidate, paths, 2))
+            with reference.open("r+b") as output:
+                output.seek(8 + denise.FIELD * 2)
+                output.write(b"\x01")
+            self.assertTrue(boot.compare_video(candidate, paths, 2))
+
+    def test_fs_drive_requires_effective_write_protection(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            config = root / "boot.fs-uae"
+            debug = root / "debug.uae"
+
+            def capture(*args, **kwargs):
+                recorder.write_config()
+                self.assertIn("uae_floppy0wp = true", config.read_text())
+
+            recorder = SimpleNamespace(record=capture, write_config=lambda: config)
+            for setting in ["floppy0wp=false", "floppy1wp=true"]:
+                debug.write_text(setting)
+                with self.assertRaisesRegex(ValueError, "write protection"):
+                    boot.capture_fs(recorder, root, None, "drive", None)
+            debug.write_text("floppy0wp=true\n")
+            boot.capture_fs(recorder, root, None, "drive", None, pixels=True)
+
+    def test_workbench_requires_the_disk_and_all_checkpoints(self):
+        matrix = cold.definitions()
+        with (
+            tempfile.TemporaryDirectory() as work,
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(cold, "definitions", return_value=matrix),
+            patch("sys.stdout", new_callable=io.StringIO) as log,
+        ):
+            rom = Path(work) / "rom"
+            rom.touch()
+            matrix[0]["media"]["a500"] = cold.digest(rom)
+            os.environ["RUMIGA_MEDIA_A500"] = str(rom)
+            command = ["boot.py", "--workbench"]
+            with patch.object(sys, "argv", command):
+                self.assertEqual(boot.main(), 0)
+                self.assertIn("SKIP", log.getvalue())
+                self.assertIn("RUMIGA_MEDIA_WB13", log.getvalue())
+            for options, message in [
+                (["--ref", "."], "RUMIGA_MEDIA_WB13"),
+                (["--fields", "1"], "empty DF0 only"),
+            ]:
+                with (
+                    patch.object(sys, "argv", command + options),
+                    patch("sys.stderr", new_callable=io.StringIO) as error,
+                    self.assertRaises(SystemExit),
+                ):
+                    boot.main()
+                self.assertIn(message, error.getvalue())
 
     def test_missing_rom_skips_only_discovery(self):
         with (

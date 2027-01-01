@@ -47,39 +47,70 @@ pub fn insertion_cell() -> usize {
     ((draw() | (draw() << 16)) & 0x00ff_ffff) as usize % (TRACK_WORDS * 16)
 }
 
-// Blank DD ADF. Each sector consists of sync, odd/even header, zero
-// label, header checksum, zero data checksum and zero payload.
-fn blank() -> Vec<u16> {
+const SECTORS: usize = 11;
+const WORDS: usize = 544;
+const MASK: u32 = 0x5555_5555;
+pub const ADF_BYTES: usize = 160 * SECTORS * 512;
+
+const fn put(dst: &mut [u16], at: usize, value: u32) {
+    let [a, b, c, d] = value.to_be_bytes();
+    dst[at] = u16::from_be_bytes([a, b]);
+    dst[at + 1] = u16::from_be_bytes([c, d]);
+}
+
+const fn split(dst: &mut [u16], at: usize, distance: usize, value: u32) -> u32 {
+    let (odd, even) = ((value >> 1) & MASK, value & MASK);
+    put(dst, at, odd);
+    put(dst, at + distance, even);
+    odd ^ even
+}
+
+const fn preamble(previous: u16) -> u16 {
+    if previous & 1 == 0 { 0xaaaa } else { 0x2aaa }
+}
+
+/// Encode a standard 80-cylinder double-sided `AmigaDOS` ADF for the
+/// host fixture. See `WinUAE` 877cde8b disk.cpp `decode_amigados`.
+#[must_use]
+pub fn encode_adf(data: &[u8]) -> Option<Vec<u16>> {
+    if data.len() != ADF_BYTES {
+        return None;
+    }
     let mut surface = vec![0xaaaa; DISK_WORDS];
+    let mut sectors = data.as_chunks::<512>().0.iter();
     for (track, words) in (0u8..).zip(surface.as_chunks_mut::<TRACK_WORDS>().0.iter_mut()) {
+        let mut previous = 0;
         for (sector, raw) in (0u8..).zip(
-            words[TRACK_WORDS - 11 * 544..]
-                .as_chunks_mut::<544>()
+            words[TRACK_WORDS - SECTORS * WORDS..]
+                .as_chunks_mut::<WORDS>()
                 .0
                 .iter_mut(),
         ) {
+            raw[0] = preamble(previous);
             raw[2..4].fill(0x4489);
             let id = u32::from_be_bytes([255, track, sector, 11 - sector]);
-            let (odd, even) = ((id >> 1) & 0x5555_5555, id & 0x5555_5555);
-            for (offset, value) in [(4, odd), (6, even), (24, 0), (26, odd ^ even)] {
-                let [a, b, c, d] = value.to_be_bytes();
-                raw[offset] = u16::from_be_bytes([a, b]);
-                raw[offset + 1] = u16::from_be_bytes([c, d]);
+            let header = split(raw, 4, 2, id);
+            split(raw, 24, 2, header);
+            let mut checksum = 0;
+            for (i, &bytes) in sectors.next()?.as_chunks::<4>().0.iter().enumerate() {
+                checksum ^= split(raw, 32 + 2 * i, 256, u32::from_be_bytes(bytes));
             }
-            let mut last = true;
-            for w in &mut raw[4..29] {
-                *w &= 0x5555;
-                for i in (0..16).rev().step_by(2) {
-                    let data = *w & (1 << (i - 1)) != 0;
-                    if !last && !data {
-                        *w |= 1 << i;
-                    }
-                    last = data;
-                }
+            split(raw, 28, 2, checksum);
+            previous = 0;
+            for word in &mut raw[4..] {
+                let bits = *word & 0x5555;
+                let clocks = !(bits << 1 | bits >> 1 | previous << 15) & 0xaaaa;
+                *word = bits | clocks;
+                previous = bits & 1;
             }
         }
+        words[0] = preamble(previous);
     }
-    surface
+    Some(surface)
+}
+
+fn blank() -> Vec<u16> {
+    encode_adf(&vec![0; ADF_BYTES]).expect("blank DD geometry")
 }
 
 fn program(name: &str) -> Vec<u8> {

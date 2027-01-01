@@ -1,4 +1,4 @@
-"""Private PAL A500 Kickstart 1.3 cold start with empty DF0."""
+"""Private PAL A500 cold start with empty DF0 or the stock Workbench replay."""
 
 import argparse
 import dataclasses
@@ -90,12 +90,17 @@ def end_tick(record, path, fields, label):
 def compare(rows, candidate, limit, label):
     """Compare dispatches up to the reference's exclusive last marker."""
     previous = None
-    count = field = 0
+    count = field = recorded = 0
     for row in rows:
         if row[0]:
-            if row[0] != field + 1 or row[1] != count:
+            if row[0] != field + 1 or row[1] != recorded:
                 raise ValueError("Lost or reordered field")
             field = row[0]
+            continue
+        # WinUAE can emit a dispatch on the tick of the closing marker.
+        # It counts towards that marker, outside the interval under test.
+        recorded += 1
+        if row[5] * 4 >= limit:
             continue
         expected = interrupts.dispatch(row)
         actual = next(candidate, "").strip()
@@ -136,20 +141,58 @@ def compare_video(output, paths, fields):
     different = False
     for name, path in paths.items():
         with path.open("rb") as stream:
-            stream.seek(-4 - denise.FIELD * 2, os.SEEK_END)
+            stream.seek((fields - 1) * (4 + denise.FIELD * 2))
             if int.from_bytes(stream.read(4), "little") != fields:
                 raise ValueError(f"{name} missing or interlaced field")
             different |= bool(
-                denise.verdict(f"RGB565 field {number}", name, stream.read(), actual)
+                denise.verdict(
+                    f"RGB565 field {number}",
+                    name,
+                    stream.read(denise.FIELD * 2),
+                    actual,
+                )
             )
     return different
 
 
-def measure(run, rom, fields, archive, root, video):
+def capture_fs(record, root, machine, disk, replay, *, pixels=False):
+    if disk is None:
+        record.record(root, machine, disk, replay, pixels=pixels)
+        return
+    write = record.write_config
+
+    def protected(*args):
+        path = write(*args)
+        with path.open("a") as out:
+            out.write("\nuae_floppy0wp = true\n")
+        return path
+
+    with patch.object(record, "write_config", protected):
+        record.record(root, machine, disk, replay, pixels=pixels)
+    if "floppy0wp=true" not in (root / "debug.uae").read_text().splitlines():
+        raise ValueError("Expected FS-UAE DF0 write protection")
+
+
+def measure(run, files, fields, archive, root, video, stock):
     record = run.record
+    rom = files["a500"]
     machine = dataclasses.replace(run.A500, rom=rom)
-    replay = record.Replay(None, fields, "")
-    trace, pixels = capture_win(run, root, machine, replay, video)
+    disk = None
+    options = []
+    if stock:
+        run.verify_build()
+        disk = files[stock["disk"]]
+        events = cold.CASES / "inputs" / (stock["input"] + ".input")
+        replay = record.Replay(events, fields, "")
+        options = [disk, events, ",".join(map(str, stock["checkpoints"]))]
+        if "floppy0wp=true" not in run.settings(machine, root):
+            raise ValueError("Expected WinUAE DF0 write protection")
+        extra = run.Extra(synchronous_denise=True)
+        trace = run.capture(root, root, machine, disk, replay, False, extra)
+        pixels = run.capture(root, root, machine, disk, replay, True, extra)
+    else:
+        replay = record.Replay(None, fields, "")
+        trace, pixels = capture_win(run, root, machine, replay, video)
     traces = {"WinUAE": trace}
     windows = {"WinUAE": pixels}
     if archive:
@@ -157,17 +200,17 @@ def measure(run, rom, fields, archive, root, video):
             sys.modules["build"], archive, root, denise.video if video else None
         )
         record.OUT = root / "plain" if video else root
-        record.record(root, machine, None, replay)
+        capture_fs(record, root, machine, disk, replay)
         traces["FS-UAE"] = root / record.reference_name(False)
         if video:
             record.OUT = root
             tapped = root / "tapped"
-            record.record(tapped, machine, None, replay)
+            capture_fs(record, tapped, machine, disk, replay)
             if cold.digest(tapped / record.reference_name(False)) != cold.digest(
                 traces["FS-UAE"]
             ):
                 raise ValueError("Video observer changed FS-UAE dispatches")
-            record.record(root, machine, None, replay, pixels=True)
+            capture_fs(record, root, machine, disk, replay, pixels=True)
             windows["FS-UAE"] = root / record.reference_name(True)
     limits = {
         name: end_tick(record, path, fields, name) for name, path in traces.items()
@@ -188,12 +231,20 @@ def measure(run, rom, fields, archive, root, video):
                 rom,
                 str(limit),
                 *([root / "window.bin"] if video else []),
+                *options,
             ],
             cwd=HERE.parents[2],
             stdout=stream,
             check=False,
         )
+    return check(
+        record, root, traces, windows, limits, fields, stock, video, result.returncode
+    )
+
+
+def check(record, root, traces, windows, limits, fields, stock, video, status):
     different = False
+    output = root / "dispatch.txt"
     for name, path in traces.items():
         with path.open("rb") as ref, output.open() as actual:
             rows = (
@@ -202,41 +253,68 @@ def measure(run, rom, fields, archive, root, video):
                 for row in record.ROW.iter_unpack(data)
             )
             different |= compare(rows, actual, limits[name], name)
-    if video and not result.returncode:
-        different |= compare_video(root / "window.bin", windows, fields)
-    return result.returncode or int(different)
+    if video and not status:
+        window = root / "window.bin"
+        if stock:
+            for n in stock["checkpoints"]:
+                different |= compare_video(window.with_suffix(f".{n}.bin"), windows, n)
+        else:
+            different |= compare_video(window, windows, fields)
+    return status or int(different)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ref", type=Path)
     parser.add_argument("--archive", type=Path)
-    parser.add_argument("--fields", type=int, default=256)
+    parser.add_argument("--fields", type=int)
+    parser.add_argument(
+        "--workbench",
+        action="store_true",
+        help="run the complete stock Workbench 1.3D replay including all video checkpoints",
+    )
     parser.add_argument(
         "--video", action="store_true", help="also compare the final active PAL window"
     )
     args = parser.parse_args()
-    if not 1 <= args.fields <= 256 or ((args.archive or args.video) and not args.ref):
-        parser.error("Use 1..256 fields and --ref with --archive")
     matrix, _ = cold.definitions()
+    stock = matrix["case"]["stock"] if args.workbench else None
+    if args.fields is not None and (stock or not 1 <= args.fields <= 256):
+        parser.error("--fields selects 1..256 markers for empty DF0 only")
+    if (args.archive or args.video) and not args.ref:
+        parser.error("Use --ref with --archive or --video")
+    fields = stock["checkpoints"][-1] if stock else args.fields or 256
+    profile = "stock" if stock else "a500"
     try:
-        rom = cold.resolve_media(matrix, {"a500"})["a500"]
+        files = (
+            cold.resolve(matrix, stock)
+            if stock
+            else cold.resolve_media(matrix, {"a500"})
+        )
     except FileNotFoundError as e:
         if args.ref:
             parser.error(str(e))
-        print("a500 SKIP", e)
+        print(profile, "SKIP", e)
         return 0
     if not args.ref:
-        print("a500 VERIFIED")
+        print(profile, "VERIFIED")
         return 0
     sys.path.insert(0, str(args.ref.resolve() / "scripts/winuae"))
     import run
 
     cold.TARGET.mkdir(exist_ok=True)
-    if shutil.disk_usage(cold.TARGET).free < args.fields * 16 * 1024**2 + 1024**3:
+    if shutil.disk_usage(cold.TARGET).free < fields * 16 * 1024**2 + 1024**3:
         raise ValueError("Insufficient space for full CPU recording")
     with tempfile.TemporaryDirectory(dir=cold.TARGET) as tmp:
-        return measure(run, rom, args.fields, args.archive, Path(tmp), args.video)
+        return measure(
+            run,
+            files,
+            fields,
+            args.archive,
+            Path(tmp),
+            args.video or args.workbench,
+            stock,
+        )
 
 
 if __name__ == "__main__":

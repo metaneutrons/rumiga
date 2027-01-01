@@ -1,10 +1,94 @@
 //! Private PAL A500 cold start. The host runner checks ROM identity and
 //! supplies an exclusive master tick limit from the reference field markers.
+use rumiga_conformance::ports::recording;
 use rumiga_core::{
-    A500, KIB, MachineController, Prepared,
+    A500, GamePort, KIB, MachineController, Medium, PortInput, Prepared,
     probe::{Model, Probe, Trace},
 };
-use std::io::{BufWriter, Write};
+
+use std::{
+    io::{BufWriter, Write},
+    path::Path,
+};
+
+fn save(
+    path: &Path,
+    video: &rumiga_conformance::denise::Capture,
+    number: u64,
+) -> Result<(), String> {
+    let (n, dots) = video.latest();
+    if n != number || n == 0 {
+        return Err(format!("expected window {number}, last complete {n}"));
+    }
+    let mut bytes = n.to_le_bytes().to_vec();
+    bytes.extend(dots.iter().flat_map(|dot| dot.to_le_bytes()));
+    std::fs::write(path, bytes).map_err(|e| e.to_string())
+}
+
+#[derive(Default)]
+struct Replay {
+    field: u64,
+    dma: u64,
+    active: bool,
+    inputs: std::collections::VecDeque<(u64, PortInput)>,
+    points: std::collections::VecDeque<u64>,
+}
+
+impl Replay {
+    fn schedule(&mut self, board: &mut MachineController<'_>) -> Result<(), String> {
+        if self
+            .inputs
+            .front()
+            .is_some_and(|(n, _)| *n == self.field + 1)
+            && let Some((_, event)) = self.inputs.pop_front()
+        {
+            board
+                .schedule_port_at_wrap(board.generation(), GamePort::Zero, event)
+                .map_err(|e| format!("{e:?}"))?;
+        }
+        Ok(())
+    }
+
+    fn observe(
+        &mut self,
+        board: &mut MachineController<'_>,
+        trace: &Trace,
+        video: &mut rumiga_conformance::denise::Capture,
+        path: Option<&Path>,
+    ) -> Result<(), String> {
+        if let Some(start) = trace.field_start {
+            self.field += 1;
+            video.wrap(start);
+            self.schedule(board)?;
+        }
+        for (t, p) in trace.changes() {
+            let active = p.disk.direction.is_some();
+            if active && !self.active {
+                self.dma += 1;
+                eprintln!(
+                    "disk {} tick {} field {} {:?} words {} address {:x} track {}",
+                    self.dma,
+                    t.0,
+                    self.field,
+                    p.disk.direction,
+                    p.disk.remaining,
+                    p.disk.address,
+                    board.drive().ok_or("missing drive")?.track()
+                );
+            }
+            self.active = active;
+        }
+        if let Some(path) = path
+            && let Some(&n) = self.points.front()
+            && n <= video.latest().0
+        {
+            save(&path.with_extension(format!("{n}.bin")), video, n)?;
+            self.points.pop_front();
+            eprintln!("field {n} complete, {} disk transfers", self.dma);
+        }
+        Ok(())
+    }
+}
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
@@ -17,7 +101,33 @@ fn main() -> Result<(), String> {
     let rom = std::fs::read(path).map_err(|e| e.to_string())?;
     let mut ram = vec![0; 512 * KIB];
     let mut board = MachineController::default();
-    let machine = Prepared::new(A500[0], &rom, &mut ram).map_err(|e| format!("{e:?}"))?;
+    let mut machine = Prepared::new(A500[0], &rom, &mut ram).map_err(|e| format!("{e:?}"))?;
+    let path = args.next().map(std::path::PathBuf::from);
+    let surface;
+    let mut replay = Replay::default();
+    if let Some(adf) = args.next() {
+        surface =
+            rumiga_conformance::df0::encode_adf(&std::fs::read(adf).map_err(|e| e.to_string())?)
+                .ok_or("expected standard DD ADF")?;
+        machine = machine.with_disk(Medium::protected(&surface).ok_or("bad track length")?);
+        machine
+            .set_disk_cell(rumiga_conformance::df0::insertion_cell())
+            .map_err(|e| format!("{e:?}"))?;
+        replay.inputs = recording(
+            &std::fs::read_to_string(args.next().ok_or("missing input")?)
+                .map_err(|e| e.to_string())?,
+        )?
+        .into();
+        replay.points = args
+            .next()
+            .ok_or("missing checkpoints")?
+            .to_str()
+            .ok_or("invalid checkpoints")?
+            .split(',')
+            .map(str::parse::<u64>)
+            .collect::<Result<_, _>>()
+            .map_err(|_| "bad checkpoint")?;
+    }
     let id = board.start(machine).map_err(|e| format!("{e:?}"))?;
     let mut trace = Trace::default();
     let mut at = board
@@ -32,13 +142,19 @@ fn main() -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     let mut count = 1_u64;
-    let path = args.next();
+
     let mut video = rumiga_conformance::denise::Capture::default();
-    while at.0 < limit {
+    replay.schedule(&mut board)?;
+    // The final PAL crop can extend into the next line. CPU rows
+    // are still limited to the exact reference interval.
+    let video_end = limit
+        .checked_add(if path.is_some() { 1816 } else { 0 })
+        .ok_or("tick overflow")?;
+    while at.0 < video_end {
         trace.clear();
         let step = board
             .step_cpu_with_video(&mut trace, |tick, rgb| {
-                if tick.0 < limit && path.is_some() {
+                if tick.0 < video_end && path.is_some() {
                     video.dot(tick, rgb);
                 }
             })
@@ -52,9 +168,7 @@ fn main() -> Result<(), String> {
         if step.end <= at || trace.overflowed() {
             return Err(format!("invalid CPU trace at {}", at.0));
         }
-        if let Some(start) = trace.field_start {
-            video.wrap(start);
-        }
+        replay.observe(&mut board, &trace, &mut video, path.as_deref())?;
         at = step.end;
         if step.stopped || at.0 >= limit {
             continue;
@@ -72,12 +186,11 @@ fn main() -> Result<(), String> {
     }
     out.flush().map_err(|e| e.to_string())?;
     eprintln!("Rumiga MEASURED {count} starts before tick {limit}");
+    if !replay.points.is_empty() || !replay.inputs.is_empty() {
+        return Err("unreached checkpoint or input".into());
+    }
     if let Some(path) = path {
-        let (number, dots) = video.latest();
-        eprintln!("Rumiga last complete active window {number}");
-        let mut bytes = number.to_le_bytes().to_vec();
-        bytes.extend(dots.iter().flat_map(|dot| dot.to_le_bytes()));
-        std::fs::write(path, bytes).map_err(|e| e.to_string())?;
+        save(&path, &video, video.latest().0)?;
     }
     Ok(())
 }

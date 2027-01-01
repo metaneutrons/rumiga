@@ -2,7 +2,8 @@
 
 A portable Amiga motherboard simulator in Rust, in development for 1.0.0.
 The PAL A500 can cold-start a
-private Kickstart 1.3 ROM and reach the disk prompt in the headless harness.
+private Kickstart 1.3 ROM, boot Workbench 1.3D from DF0 and open its
+disk window on a replayed double-click in the headless harness.
 
 ## Run the board and CPU probes
 
@@ -94,8 +95,13 @@ The [cold-start and sync probes](tools/conformance/cases/sync/README.md)
 exercise automatic CIA-A and CIA-B time-of-day inputs. With DF0 empty,
 the active picture at field 256 matches both references. The CPU trace
 diverges from WinUAE during keyboard startup and from FS-UAE on the
-first VERTB observation. The [disk workloads](tools/conformance/cases/README.md)
-and two independent holdouts have separate qualification criteria.
+first VERTB observation.
+
+The [Workbench replay](tools/conformance/cases/README.md#workbench-13d)
+runs 4,000 PAL fields. Five sampled pictures match WinUAE pixel for pixel.
+Only the free-memory digits differ from FS-UAE at the four desktop
+checkpoints. The CPU traces diverge at the same events as with empty DF0.
+Full workload qualification and the independent holdouts remain open.
 
 ## Architecture
 

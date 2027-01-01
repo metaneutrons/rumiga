@@ -130,3 +130,46 @@ fn check_allocations(reader: Reader) {
     });
     assert_eq!(count, 0);
 }
+
+// WinUAE 877cde8b disk.cpp decode_amigados, standard DD geometry.
+// Exercise both bit lanes, the track seam, and nonzero data checksums.
+#[test]
+fn adf_surface_preserves_data_and_clock_boundaries() {
+    use rumiga_conformance::df0::{ADF_BYTES, encode_adf};
+    use rumiga_core::TRACK_WORDS;
+    let mut image = vec![0; ADF_BYTES];
+    assert!(encode_adf(&image[1..]).is_none());
+    image[..4].copy_from_slice(&0xa509_7390u32.to_be_bytes());
+    image[511] = 1;
+    image[ADF_BYTES - 1] = 1;
+    let raw = encode_adf(&image).unwrap();
+    let gap = TRACK_WORDS - 11 * 544;
+    let word = |i: usize| (u32::from(raw[i]) << 16 | u32::from(raw[i + 1])) & 0x5555_5555;
+    for (n, sector) in image.as_chunks::<512>().0.iter().enumerate() {
+        let start = (n / 11) * TRACK_WORDS + gap + (n % 11) * 544;
+        assert_eq!(&raw[start + 2..start + 4], &[0x4489, 0x4489]);
+        let id = (word(start + 4) << 1) | word(start + 6);
+        assert_eq!(
+            id.to_be_bytes(),
+            [
+                255,
+                u8::try_from(n / 11).unwrap(),
+                u8::try_from(n % 11).unwrap(),
+                u8::try_from(11 - n % 11).unwrap()
+            ]
+        );
+        for (i, payload) in sector.as_chunks::<4>().0.iter().enumerate() {
+            let odd = start + 32 + i * 2;
+            assert_eq!(
+                (word(odd) << 1) | word(odd + 256),
+                u32::from_be_bytes(*payload)
+            );
+        }
+        for range in [4..28, 28..544] {
+            assert_eq!(range.step_by(2).fold(0, |v, i| v ^ word(start + i)), 0);
+        }
+    }
+    assert_eq!(raw[gap + 544], 0x2aaa);
+    assert_eq!(raw[159 * TRACK_WORDS], 0x2aaa);
+    assert_eq!(raw[0], 0xaaaa);
+}

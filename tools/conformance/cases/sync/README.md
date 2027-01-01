@@ -46,10 +46,18 @@ nonzero on a difference.
   BPLCON0 external sync without a signal. After release the first
   VHPOSR read is $0207. Immediate release incorrectly gives $0209.
 - `empty` and `mirror` exercise unpopulated expansion space and custom
-  mirrors. The 68000 probe only qualifies empty extension reads with a
-  preceding ROM instruction fetch. WinUAE `memory.cpp dummy_get_safe`
-  distinguishes ROM from RAM execution. RAM open-bus behavior remains
-  unqualified. See also `memory_reset` and `fill_ce_banks`.
+  mirrors. The empty extension read in `empty` follows a ROM fetch.
+  WinUAE `memory.cpp dummy_get_safe` distinguishes ROM from RAM execution.
+  See also `memory_reset` and `fill_ce_banks`.
+- The [68000 bus tests](../../../../crates/rumiga-core/tests/fences.rs)
+  also execute a short program in Chip RAM at $0400. Reads of the
+  absent clock and nearby vacant ports ($D8, $DB, $DC and $DD banks)
+  expose the next instruction word. D0 is $72AA after the word read
+  and $72BB after the odd byte read. WinUAE and Rumiga observe these
+  values at ticks 936 and 1,016. FS-UAE observes them at 928 and 1,008.
+  This does not qualify every floating bus or DMA interaction.
+  The ROM write probe checks that the 68000 completes the cycle and
+  reads the original word back (WinUAE `memory.cpp kickmem_wput`).
 - `uart`, `period` and `volume` cover idle SERDATR and register latches.
   They do not test serial transmission or audio DMA. `writeonly` covers
   the idle OCS read path and its write side effect in `custom_wget_1`.
@@ -79,7 +87,10 @@ and agrees on all reads in `mirror` and `writeonly` only.
 Time is in eighths of a CCK. The recorder compares tick, PC, SR,
 INTENA, INTREQ, D0, D1 and A7 from reset without realignment.
 Field zero precedes the first marker. Each reference supplies its
-own end tick. The candidate runs to the later bound even after a
+own exclusive end tick. A CPU record at the final marker tick counts
+towards the recorder's marker but lies outside the comparison. With
+one field WinUAE records 15,688 rows, of which 15,687 precede tick
+564,784 and match. The candidate runs to the later bound even after a
 mismatch. CPU comparison reports the first difference per reference.
 
 The 86-marker WinUAE run matches all 1,283,310 dispatches. In the
@@ -91,8 +102,13 @@ Rumiga continues at $FC1FAE at 48,784,864 with $1040. A separate
 observation of `Trace::changes` and `Trace::events` finds the CIA-A
 interrupt at 48,793,984. The handler starts at 48,794,216 and reads
 $88 from ICR at 48,795,624 and $04 from SDR at 48,796,784. Thus the
-same byte arrives with different timing. See the [keyboard wire
-model](../ports/README.md). FS-UAE already has
+same byte arrives with different timing. The next WinUAE byte ($02)
+appears at 48,813,792, exactly 16 PAL lines after $04. In the default
+keyboard mode `cia.cpp CIA_hsync_posthandler` polls every 16 lines,
+and `cia_keyreq` loads SDR directly. Rumiga's [keyboard wire
+model](../ports/README.md) clocks serial edges independently of HSYNC.
+The observed interval does not establish a hardware IRQ delay.
+FS-UAE already has
 VERTB set at $FC00D8 at tick 80, the second dispatch.
 
 The last complete progressive PAL window at marker 256 shows the
@@ -102,4 +118,5 @@ At 752 by 286 Hires samples the RGB565 values match both references,
 including both copies of each row in the 752 by 572 reference output.
 No offset search, image filter or scaling is used to align the content.
 This checks one complete active picture. Earlier pictures, blanking,
-audio and booting from a disk are outside this comparison.
+audio and [booting from a disk](../README.md#workbench-13d) are outside
+this comparison.
