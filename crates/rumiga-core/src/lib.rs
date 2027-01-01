@@ -6,6 +6,7 @@ mod catalog;
 pub use catalog::{A500, KIB, MachineConfig, ValidatedBoard};
 pub use rumiga_floppy::{DISK_WORDS, Drive, Medium, TRACK_WORDS};
 pub use rumiga_signals::{DiskDirection, Lanes, Tick};
+mod buffered;
 mod disk;
 pub use disk::DiskView;
 

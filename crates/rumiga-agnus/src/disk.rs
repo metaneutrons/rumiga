@@ -128,6 +128,13 @@ impl DiskDma {
         self.pending = Some(beat);
         Some(beat)
     }
+    /// After an accepted read, the last slot can close the block with a
+    /// single late word left behind. `WinUAE` 877cde8b disk.cpp DSKDATR.
+    #[must_use]
+    pub const fn read_complete(&self, slot: u8, depth: u8) -> bool {
+        self.remaining == 0 && (depth == 0 || (slot == 2 && depth == 1))
+    }
+
     /// The data phase, one CCK after DMAL grant, occupies the chip slot.
     #[must_use]
     pub const fn occupied(self) -> bool {

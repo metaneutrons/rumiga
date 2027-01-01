@@ -88,6 +88,17 @@ impl Paula {
         self.serial.transmit = None;
         self.serial.waiting = false;
     }
+    /// Shift without sampling the comparator, also used for motor transients.
+    pub const fn shift_bit(&mut self, high: bool) {
+        self.serial.shift = (self.serial.shift << 1) | high as u16;
+        self.serial.bits = (self.serial.bits + 1) & 15;
+    }
+
+    #[must_use]
+    pub const fn fast(&self) -> bool {
+        self.serial.adkcon & 0x100 != 0
+    }
+
     pub const fn start_disk(&mut self) {
         self.clear_disk();
         // DISK_start in both pinned references clears fractional time.
@@ -179,10 +190,9 @@ impl Paula {
             }
             return None;
         }
+        let matched = self.serial.shift == self.serial.sync;
+        self.shift_bit(bit.unwrap_or(false));
         let s = &mut self.serial;
-        let matched = s.shift == s.sync;
-        s.shift = (s.shift << 1) | u16::from(bit.unwrap_or(false));
-        s.bits = (s.bits + 1) & 15;
         if s.bits.is_multiple_of(8) {
             s.byte = 0x8000 | (s.shift & 255);
         }

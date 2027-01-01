@@ -47,3 +47,26 @@ fn rotation_and_step_are_independent_of_selection() {
     assert!(!d.running());
     assert!(disk.into_writable().is_none());
 }
+
+// WinUAE 877cde8b disk.cpp getonebit, including a pair across the index.
+#[test]
+fn buffered_pairs_and_fraction_are_track_local() {
+    let mut image = vec![0; DISK_WORDS];
+    image[0] = 0x8000;
+    let disk = Medium::protected(&image).unwrap();
+    let mut d = Drive::at_cell(TRACK_BITS - 1).unwrap();
+    assert_eq!(d.buffered_read(&disk, false).bit, None);
+    d.select(0x77, true);
+    assert_eq!(d.read_windows(55), 0);
+    assert_eq!(d.read_windows(2), 1);
+    let pulse = d.buffered_read(&disk, false);
+    assert_eq!(pulse.bit, Some(true));
+    assert!(pulse.index);
+    assert_eq!(d.position(), (2, 1));
+    d.restart_window();
+    assert_eq!(d.buffered_read(&disk, false).bit, Some(false));
+    assert_eq!(d.position(), (4, 0));
+    d.select(0x7f, true);
+    assert_eq!(d.buffered_read(&disk, false).bit, None);
+    assert_eq!(d.position(), (5, 0));
+}

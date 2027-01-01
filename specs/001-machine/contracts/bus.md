@@ -108,8 +108,32 @@ and writes the leading slots. Grants at 6, 8 and 10 reserve the following
 data phases at 7, 9 and 11. Only data phases occupy the shared RAM port.
 Retire the pointer once per RAM strobe and wrap within Chip RAM. The
 serial count and RAM pointer can advance separately. Block completion
-schedules DSKBLK two CCK later. Media removal leaves accepted FIFO words
-and granted RAM transfers intact.
+schedules DSKBLK two CCK later. When the count is exhausted, a read
+normally ends as the FIFO drains. In the last DMAL slot it also ends
+with one word left after the transfer. No further grant follows for that
+word (WinUAE 877cde8b disk.cpp `DSKDATR`, probe `syncwrap`). Media removal
+leaves accepted FIFO words and granted RAM transfers intact.
+
+### Buffered DD reads
+
+The [optional buffered reader](machine.md#df0-media) models the digital
+image timing observed in WinUAE 877cde8b. Use the same board ticks,
+Agnus grants, Paula comparator, DMA counters and interrupt delays for
+both readers. The nominal reader above remains the hardware hypothesis.
+
+A line trigger or disk service register strobe closes the open interval.
+Horizontal register coordinates start one CCK before the line trigger.
+Line-to-line intervals still count exactly one line. Selection alone
+does not close the interval. Within a running interval the reader checks
+whole DD periods from the last service edge. At service it consumes any
+remaining whole periods and carries the fraction. A new DMA start drops
+that fraction. FAST advances one raw cell per period. Slow reads combine
+a pair of cells and skip another cell if the second contains a transition.
+This rule applies only to buffered image traversal.
+
+Use the [DF0 probes](../../../tools/conformance/cases/disk/README.md#buffered-wordsync)
+to distinguish these clocks. No execution path accepts a target position
+or an interrupt timestamp from a reference.
 
 ## Ordering within a tick
 

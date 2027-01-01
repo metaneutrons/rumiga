@@ -165,18 +165,17 @@ impl MachineState<'_> {
                 let io = &mut self.fabric.io;
                 let reply = io.cia(true, reg, lanes, data);
                 if matches!(reply, Reply::Applied) && matches!(reg, 1 | 3) {
-                    io.drive.select(
-                        io.drive_lines(),
-                        !self.fabric.removed && self.disk.is_some(),
-                    );
+                    io.select_drive(!self.fabric.removed && self.disk.is_some());
                 }
                 return reply;
             }
             Select::Custom(reg) => {
-                return self
-                    .fabric
-                    .io
-                    .custom(reg, lanes, data, self.medium().is_some());
+                let medium = if self.fabric.removed {
+                    None
+                } else {
+                    self.disk.as_ref()
+                };
+                return self.fabric.io.custom(reg, lanes, data, medium);
             }
             Select::Chip(i) => (chip, i),
             Select::Slow(i) => (slow, i),

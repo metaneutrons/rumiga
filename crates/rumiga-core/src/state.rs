@@ -26,6 +26,15 @@ impl<'a> Prepared<'a> {
         }))
     }
 
+    /// Opt in to the buffered DD reader used by the `WinUAE` PAL bench.
+    /// The seed is a cold input, independent of the disk insertion angle.
+    /// The default reader clocks physical cells from the motor edge.
+    #[must_use]
+    pub const fn with_buffered_dd(mut self, seed: u32) -> Self {
+        self.0.fabric.io.buffered = Some(crate::buffered::Clock::new(seed));
+        self
+    }
+
     /// Optional cold insertion angle, in raw cells after the index.
     /// No running-machine or restore path can reposition the drive.
     ///

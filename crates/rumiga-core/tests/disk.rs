@@ -302,3 +302,56 @@ fn cold_angle_and_unshifted_pulse_survive_restore() {
     let _retired = c.change(id).unwrap().restore(saved);
     finish(&mut c);
 }
+
+// Buffered DD, WinUAE 877cde8b disk.cpp DISK_update and DISK_start.
+// Independently verify the cell at the second DSKLEN. The guest programs
+// in tools/conformance/cases/disk also check the complete bus sequence.
+#[test]
+fn buffered_rotation_and_word_sync_survive_a_partial_window() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut spare = ram.clone();
+    let mut image = vec![0xaaaa; DISK_WORDS];
+    image[1984..1986].fill(0x4489);
+    for (motor, cell, edge) in [
+        (10184, 29735, 124_176),
+        (10264, 29738, 124_120),
+        (10704, 29754, 123_672),
+    ] {
+        let mut b = Prepared::new(A500[0], &rom, &mut ram)
+            .unwrap()
+            .with_buffered_dd(34952)
+            .with_disk(Medium::protected(&image).unwrap());
+        b.set_disk_cell(29680).unwrap();
+        let mut c = MachineController::default();
+        let id = c.start(b).unwrap();
+        put(&mut c, motor - 240, 0xbf_d100, 0x7f00);
+        put(&mut c, motor - 120, 0xbf_d300, 0xff00);
+        put(&mut c, motor, 0xbf_d100, 0x7700);
+        assert_eq!(c.drive().unwrap().position(), (29680, 0));
+        put(&mut c, motor + 256, 0xdf_f096, 0x8210);
+        put(&mut c, motor + 336, 0xdf_f09e, 0x8500);
+        put(&mut c, motor + 416, 0xdf_f07e, 0x4489);
+        put(&mut c, motor + 496, 0xdf_f024, 0x8006);
+        put(&mut c, motor + 576, 0xdf_f024, 0x8006);
+        assert_eq!(c.drive().unwrap().position(), (cell, 0));
+        c.run_for(edge - 9 - (motor + 576)).unwrap();
+        c.suspend().unwrap();
+        let saved = c.capture().unwrap().copy_into(&rom, &mut spare).unwrap();
+        let finish = |c: &mut MachineController<'_>| {
+            c.resume().unwrap();
+            assert_eq!(read(c, edge - 1, 0xdf_f01e), 0x20);
+            assert_eq!(read(c, edge, 0xdf_f01e), 0x1020);
+            c.run_for(131_000 - edge).unwrap();
+            c.suspend().unwrap();
+            let state = c.capture().unwrap();
+            assert_eq!(state.chip_word(0), Some(0x4489));
+            assert_eq!(state.chip_word(8), Some(0xaaaa));
+            assert_eq!(state.chip_word(10), Some(0));
+            assert_eq!(c.pins().unwrap().intreq, 0x1022);
+        };
+        finish(&mut c);
+        let _retired = c.change(id).unwrap().restore(saved);
+        finish(&mut c);
+    }
+}

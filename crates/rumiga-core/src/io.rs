@@ -25,6 +25,7 @@ pub struct Io {
     raster: rumiga_agnus::Raster,
     pub(crate) paula: Paula,
     pub(crate) drive: crate::Drive,
+    pub(crate) buffered: Option<crate::buffered::Clock>,
     pub(crate) dma: rumiga_agnus::DiskDma,
     history: [u8; STOP],
     next: usize,
@@ -135,7 +136,7 @@ impl Io {
         reg: u16,
         lanes: Lanes,
         write: Option<u16>,
-        present: bool,
+        medium: Option<&crate::Medium<'_>>,
     ) -> Reply {
         match (reg, lanes, write) {
             (0x01c, Lanes::Both, None) => Reply::Data(self.paula.enabled()),
@@ -148,7 +149,7 @@ impl Io {
                 self.paula.intreq(command);
                 Reply::Applied
             }
-            (r, Lanes::Both, v) => self.disk_register(r, v, present),
+            (r, Lanes::Both, v) => self.disk_register(r, v, medium),
             _ => Reply::NoSelect,
         }
     }

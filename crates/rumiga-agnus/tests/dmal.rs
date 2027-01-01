@@ -35,3 +35,19 @@ fn line_sample_gates_reload_and_abort() {
     assert_eq!(d.retire(), None);
     assert_eq!(d.address(), 2);
 }
+
+// WinUAE 877cde8b DSKDATR. A word can arrive after the line has sampled
+// DMAL. Only the trailing slot can end a block with one word still queued.
+#[test]
+fn late_fifo_entry_on_the_final_grant() {
+    let mut dma = DiskDma::default();
+    dma.length(0x8001);
+    dma.length(0x8001);
+    assert!(!dma.read_complete(2, 0));
+    dma.counted();
+    for slot in 0..=2 {
+        assert!(dma.read_complete(slot, 0));
+        assert_eq!(dma.read_complete(slot, 1), slot == 2);
+        assert!(!dma.read_complete(slot, 2));
+    }
+}

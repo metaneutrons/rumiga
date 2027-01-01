@@ -80,6 +80,13 @@ The running controller has no angle setter. A snapshot retains spindle
 position and fraction, receiver phase, any pending transition and both
 serial shifts. Restoring it does not repeat cold initialization.
 
+The default reader uses the spindle clock. The ccontrolled builder also accepts
+`Prepared::with_buffered_dd(seed)` to reproduce the PAL image reader's
+[service timing](bus.md#buffered-dd-reads). This choice covers the entire
+run. The seed initializes the transient generator independently of the
+angular position. The service interval, sample countdown and generator
+state travel with the machine through suspension and restore.
+
 `insert` returns the proposed medium on failure. `eject` hands the caller
 the entire surface at the current fence. A scheduled `Input::Eject`
 disconnects the disk at its tick before a coincident cell edge. The state

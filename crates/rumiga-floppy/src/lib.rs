@@ -75,10 +75,14 @@ impl<'a> Medium<'a> {
             dirty: self.dirty,
         })
     }
+    const fn read_bit(&self, cell: usize) -> bool {
+        self.words()[cell / 16] & (0x8000 >> (cell % 16)) != 0
+    }
+
     const fn bit(&mut self, cell: usize, write: Option<bool>) -> bool {
         let i = cell / 16;
         let mask = 0x8000 >> (cell % 16);
-        let old = self.words()[i] & mask != 0;
+        let old = self.read_bit(cell);
         if let (Some(value), Store::Writable(words)) = (write, &mut self.store)
             && value != old
         {
@@ -188,6 +192,63 @@ impl Drive {
         }
         pins
     }
+    const fn advance(&mut self, cells: usize) -> bool {
+        self.position += cells;
+        if self.position < TRACK_BITS {
+            return false;
+        }
+        self.position -= TRACK_BITS;
+        self.selected()
+    }
+
+    /// Motor warm-up always counts board ticks, even on a buffered surface.
+    pub const fn spin_tick(&mut self) {
+        if self.motor && self.spin < READY_TICKS {
+            self.spin += 1;
+        }
+    }
+
+    /// Buffered DD media only. One sample budget per seven CCK. Starting
+    /// a block discards the fractional budget, never any whole cells.
+    pub const fn restart_window(&mut self) {
+        self.phase = 0;
+    }
+
+    /// # Panics
+    /// Only if the DD period exceeds the size of the phase register.
+    pub fn read_windows(&mut self, ticks: u16) -> u16 {
+        let period = u32::from(CELL);
+        let total = u32::from(self.phase) + u32::from(ticks);
+        self.phase = u8::try_from(total % period).expect("remainder < period");
+        u16::try_from(total / period).expect("windows <= ticks")
+    }
+
+    /// Consume one buffered DD sample. In slow mode a transition in the
+    /// second cell postpones the next pair by one cell. See `WinUAE`
+    /// 877cde8b disk.cpp getonebit. No lookahead past the current track.
+    pub const fn buffered_read(&mut self, disk: &Medium<'_>, fast: bool) -> Pulse {
+        if !self.motor {
+            return Pulse {
+                bit: None,
+                index: false,
+            };
+        }
+        if !self.selected() {
+            self.advance(1);
+            return Pulse {
+                bit: None,
+                index: false,
+            };
+        }
+        let base = self.track() * TRACK_BITS;
+        let first = disk.read_bit(base + self.position);
+        let second = !fast && disk.read_bit(base + (self.position + 1) % TRACK_BITS);
+        Pulse {
+            bit: Some(first || second),
+            index: self.advance(if fast { 1 } else { 2 + second as usize }),
+        }
+    }
+
     /// DKWD strobes replace the cell under the head. DKRD pulses are
     /// delivered at cell boundaries. Deselect leaves the spindle running.
     pub fn tick(&mut self, disk: Option<&mut Medium<'_>>, write: Option<bool>) -> Pulse {
@@ -198,9 +259,7 @@ impl Drive {
         let Some(disk) = disk else {
             return pulse;
         };
-        if self.spin < READY_TICKS {
-            self.spin += 1;
-        }
+        self.spin_tick();
         self.phase += 1;
         if self.selected() && (self.phase == CELL || write.is_some()) {
             let bit = disk.bit(self.track() * TRACK_BITS + self.position, write);
@@ -210,11 +269,7 @@ impl Drive {
         }
         if self.phase == CELL {
             self.phase = 0;
-            self.position += 1;
-            if self.position == TRACK_BITS {
-                self.position = 0;
-                pulse.index = self.selected();
-            }
+            pulse.index = self.advance(1);
         }
         pulse
     }

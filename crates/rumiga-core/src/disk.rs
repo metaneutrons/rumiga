@@ -45,11 +45,18 @@ impl Io {
         }
     }
 
-    pub(crate) fn disk_register(&mut self, reg: u16, data: Option<u16>, present: bool) -> Reply {
+    pub(crate) fn disk_register(
+        &mut self,
+        reg: u16,
+        data: Option<u16>,
+        medium: Option<&crate::Medium<'_>>,
+    ) -> Reply {
         if matches!(
             (reg, data),
             (0x01a, None) | (0x024 | 0x07e | 0x09e, Some(_))
         ) {
+            let present = medium.is_some();
+            self.close_read(medium, false);
             self.idle_sync(present);
         }
         match (reg, data) {
@@ -67,6 +74,9 @@ impl Io {
                 Command::Abort => self.paula.clear_disk(),
                 Command::Start => {
                     self.paula.start_disk();
+                    if self.buffered.is_some() {
+                        self.drive.restart_window();
+                    }
                     if self.dma.remaining() == 0 && !self.paula.waiting()
                         || self.dma.direction() == Some(Write) && self.dma.remaining() == 1
                     {
@@ -82,7 +92,19 @@ impl Io {
         Reply::Applied
     }
 
-    fn serial(&mut self, bit: Option<bool>, channel: Option<DiskDirection>) {
+    pub(crate) const fn channel(&self) -> Option<DiskDirection> {
+        if self.dma.enabled() {
+            self.dma.direction()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn transmitting(&self) -> bool {
+        self.channel() == Some(Write) && !self.paula.waiting()
+    }
+
+    pub(crate) fn serial(&mut self, bit: Option<bool>, channel: Option<DiskDirection>) {
         let Some(word) = self.paula.cell(bit, channel) else {
             if channel.is_some()
                 && self.dma.remaining() == 0
@@ -119,7 +141,7 @@ impl Io {
                 Read => {
                     if let Some(word) = self.paula.take_word() {
                         assert!(strobe(chip, addr, Lanes::Both, word));
-                        if self.dma.remaining() == 0 && self.paula.occupied() == 0 {
+                        if self.dma.read_complete(beat.slot, self.paula.occupied()) {
                             self.finish();
                         }
                     }
@@ -137,12 +159,8 @@ impl Io {
 impl MachineState<'_> {
     pub(crate) fn disk_tick(&mut self, now: Tick) {
         let io = &mut self.fabric.io;
-        let channel = if io.dma.enabled() {
-            io.dma.direction()
-        } else {
-            None
-        };
-        let tx = channel == Some(Write) && !io.paula.waiting();
+        let channel = io.channel();
+        let tx = io.transmitting();
         let outgoing = if tx { io.paula.write_pulse(now) } else { None };
         let disk = if self.fabric.removed {
             None
@@ -150,20 +168,28 @@ impl MachineState<'_> {
             self.disk.as_mut()
         };
         let present = disk.is_some();
-        let pulse = io
-            .drive
-            .tick(disk, outgoing.map(|p| matches!(p, WritePulse::Data(true))));
-        if pulse.index {
-            io.index();
+        let line = rumiga_agnus::Raster::line_start(now);
+        if io.buffered.is_some() && !tx {
+            io.buffered_tick(disk.as_deref(), line);
+            if present {
+                io.drive.spin_tick();
+            }
+        } else {
+            let pulse = io
+                .drive
+                .tick(disk, outgoing.map(|p| matches!(p, WritePulse::Data(true))));
+            if pulse.index {
+                io.index();
+            }
+            let sample = io.paula.sample(!tx && pulse.bit == Some(true));
+            if matches!(outgoing, Some(WritePulse::Data(_))) {
+                io.serial(None, channel);
+            } else if !tx && let Some(bit) = sample {
+                let connected = io.drive.selected() && io.drive.running() && present;
+                io.serial((connected || bit).then_some(bit), channel);
+            }
         }
-        let sample = io.paula.sample(!tx && pulse.bit == Some(true));
-        if matches!(outgoing, Some(WritePulse::Data(_))) {
-            io.serial(None, channel);
-        } else if !tx && let Some(bit) = sample {
-            let live = io.drive.selected() && io.drive.running() && present;
-            io.serial((live || bit).then_some(bit), channel);
-        }
-        if rumiga_agnus::Raster::line_start(now) {
+        if line {
             io.idle_sync(present);
         }
         if now.0.is_multiple_of(CCK) && (io.dma.direction().is_some() || io.dma.occupied()) {
