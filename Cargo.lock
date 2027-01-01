@@ -42,6 +42,7 @@ dependencies = [
  "rumiga-agnus",
  "rumiga-cia",
  "rumiga-cpu",
+ "rumiga-floppy",
  "rumiga-gary",
  "rumiga-memory",
  "rumiga-paula",
@@ -53,6 +54,13 @@ name = "rumiga-cpu"
 version = "1.0.0-dev.1"
 dependencies = [
  "m68k",
+ "rumiga-signals",
+]
+
+[[package]]
+name = "rumiga-floppy"
+version = "1.0.0-dev.1"
+dependencies = [
  "rumiga-signals",
 ]
 

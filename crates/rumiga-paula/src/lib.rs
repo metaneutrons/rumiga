@@ -1,6 +1,7 @@
 //! Paula interrupt logic and disk receive FIFO. No board address decode.
 #![no_std]
 #![forbid(unsafe_code)]
+mod disk;
 use rumiga_signals::TICKS_PER_CCK;
 
 pub const PORTS: u16 = 1 << 3;
@@ -34,12 +35,14 @@ pub struct Paula {
     changes: [Change; TICKS_PER_CCK as usize],
     slot: usize,
     fifo: [u16; 3],
-    used: usize,
+    used: u8,
+    serial: disk::Serial,
 }
 
 impl Paula {
     /// Clock the external and software paths before accepting new strobes.
     pub fn tick(&mut self) {
+        self.disk_tick();
         self.slot = (self.slot + 1) % self.changes.len();
         let change = core::mem::take(&mut self.changes[self.slot]);
         self.pin_enable = set_clear(self.pin_enable, change.enable);
@@ -90,7 +93,7 @@ impl Paula {
 
     /// An unaccepted word remains the producer's responsibility.
     pub fn offer_word(&mut self, word: u16) -> bool {
-        let Some(slot) = self.fifo.get_mut(self.used) else {
+        let Some(slot) = self.fifo.get_mut(usize::from(self.used)) else {
             return false;
         };
         *slot = word;

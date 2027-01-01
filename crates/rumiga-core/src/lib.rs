@@ -4,7 +4,10 @@
 
 mod catalog;
 pub use catalog::{A500, KIB, MachineConfig, ValidatedBoard};
-pub use rumiga_signals::{Lanes, Tick};
+pub use rumiga_floppy::{DISK_WORDS, Drive, Medium, TRACK_WORDS};
+pub use rumiga_signals::{DiskDirection, Lanes, Tick};
+mod disk;
+pub use disk::DiskView;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Error {
@@ -17,6 +20,9 @@ pub enum Error {
     InvalidTransition,
     StaleGeneration,
     DirtyMedia,
+    DiskCapacity,
+    DriveOccupied,
+    DriveEmpty,
     Late,
     Full,
     TimeOverflow,

@@ -4,6 +4,13 @@ use rumiga_core::{A500, Error, Input, KIB, Lanes, MachineController, Mode, Prepa
 fn failed_changes_preserve_dirty_state_and_future_input() {
     let rom = vec![0; 256 * KIB];
     let mut ram = vec![0; 512 * KIB];
+    let mut tracks = vec![0; rumiga_core::DISK_WORDS];
+    let mut medium = rumiga_core::Medium::writable(&mut tracks).unwrap();
+    let mut drive = rumiga_core::Drive::default();
+    drive.select(0x77, true);
+    for _ in 0..56 {
+        drive.tick(Some(&mut medium), Some(true));
+    }
     let mut other = vec![1; 1024 * KIB];
     let mut c = MachineController::default();
     assert_eq!(c.mode(), Mode::Stopped);
@@ -12,7 +19,7 @@ fn failed_changes_preserve_dirty_state_and_future_input() {
         .start(
             Prepared::new(A500[0], &rom, &mut ram)
                 .unwrap()
-                .with_dirty_medium(b"retain me"),
+                .with_disk(medium),
         )
         .unwrap();
     c.schedule(id, Tick(5), Input::Overlay(false)).unwrap();
@@ -33,9 +40,9 @@ fn failed_changes_preserve_dirty_state_and_future_input() {
     );
     assert_eq!(c.suspend(), Ok(Tick(5)));
     assert_eq!(c.run_for(1), Err(Error::InvalidTransition));
-    assert_eq!(c.capture().unwrap().dirty_medium(), Some(&b"retain me"[..]));
+    assert_eq!(c.capture().unwrap().dirty_medium().unwrap()[0], 0x8000);
     let retired = c.stop(id).unwrap();
-    assert_eq!(retired.dirty_medium(), Some(&b"retain me"[..]));
+    assert_eq!(retired.dirty_medium().unwrap()[0], 0x8000);
     assert_eq!(c.mode(), Mode::Stopped);
     assert!(c.capture().is_err());
     c.start(next).unwrap();

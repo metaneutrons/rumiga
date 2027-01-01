@@ -65,6 +65,23 @@ off immutable data. The core checks geometry and matching identities. Loaded
 media are mutable session state. Ejecting DF0 changes the medium, while
 removing the drive changes the topology.
 
+### DF0 media
+
+The PAL DD population accepts 160 interleaved surfaces of 6334 big-endian
+MFM words each, 2,026,880 bytes in total. The host prepares track data.
+Protected media share immutable storage. Each writable surface set needs
+one exclusive buffer and another of the same size for a snapshot.
+`copy_with_disk` checks both capacities before copying RAM or media.
+
+`insert` returns the proposed medium on failure. `eject` hands the caller
+the entire surface at the current fence. A scheduled `Input::Eject`
+disconnects the disk at its tick before a coincident cell edge. The state
+retains the detached surface until collection through `eject`. The occupied
+slot rejects reinsertion until collection. An outstanding eject prevents
+an immediate eject from racing a later insertion. Dirty data block board
+replacement in either state. Stopping returns the complete state. The host
+decides when and how to persist a returned surface.
+
 ## Session protocol
 
 `MachineController` serializes mutating commands. Calls apply at a settled

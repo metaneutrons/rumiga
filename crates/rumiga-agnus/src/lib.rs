@@ -75,3 +75,6 @@ impl Pal {
         self.completed
     }
 }
+
+mod disk;
+pub use disk::{Beat, Command, DiskDma};

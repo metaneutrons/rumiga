@@ -12,6 +12,8 @@ Cargo selects the pinned compiler. The tests use synthetic ROM contents.
 cargo test --locked -p rumiga-core --test session --test fences
 cargo test --locked --test reference --test edges
 cargo test --locked --test interrupts --test cia --test paula --test peripherals
+cargo test --locked --test drive --test dmal --test serial --test disk --test df0
+python3 -IB tools/conformance/references/test_cases.py
 cargo test --locked --workspace
 cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
 ```
@@ -33,8 +35,15 @@ The [A500 interrupt probes](tools/conformance/cases/interrupts/README.md)
 run from reset through STOP and the interrupt handler. Two CIA timers drive
 Paula through the board. Four windows match WinUAE. FS-UAE 3.2.35 first
 differs at tick 48 on VERTB. Separate tests drive TOD inputs and Paula's
-receive FIFO. Raster-generated sync, a disk drive, a complete Copper and a
-bootable A1200 are still pending.
+receive FIFO.
+
+The [DF0 probes](tools/conformance/cases/disk/README.md) exercise PAL DD
+rotation, sync, bidirectional DMA, CPU contention and ejection. Six of
+ten programs match WinUAE across both measured streams. Timing differences
+remain on short reads, write completion and sync. The two references agree
+with Rumiga on disk change. The [workload definitions](tools/conformance/cases/README.md)
+freeze five private runs and two independent holdouts. Full raster-driven
+sync, Copper and a bootable system are still pending.
 
 ## Architecture
 

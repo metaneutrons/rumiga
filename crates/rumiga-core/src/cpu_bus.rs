@@ -2,7 +2,7 @@
 //! EC020 socket on an A500 or implement the rest of the A1200 motherboard.
 use crate::{Error, Lanes, MachineState, PinsView, Reply, Tick};
 use rumiga_agnus::{CCK, Owner, Pal};
-pub use rumiga_cpu::{Access, Edge, Kind, Model, Step, Width};
+pub use rumiga_cpu::{Access, Edge, Kind, Model, Registers, Step, Width};
 use rumiga_cpu::{Cpu, Pins};
 use rumiga_gary::{CIA_RELEASE, Select, cia_wait};
 
@@ -33,6 +33,7 @@ pub struct Trace {
     changed: usize,
     used: usize,
     overflow: bool,
+    pub initial: Option<Registers>,
 }
 impl Default for Trace {
     fn default() -> Self {
@@ -42,6 +43,7 @@ impl Default for Trace {
             changed: 0,
             used: 0,
             overflow: false,
+            initial: None,
         }
     }
 }
@@ -50,6 +52,7 @@ impl Trace {
         self.used = 0;
         self.changed = 0;
         self.overflow = false;
+        self.initial = None;
     }
     #[must_use]
     pub fn events(&self) -> &[(Tick, Edge)] {
@@ -103,6 +106,7 @@ impl MachineState<'_> {
         };
         let cpu = Cpu::reset(&mut port, config.model, config.operand);
         let fault = port.fault;
+        port.trace.initial = Some(cpu.registers());
         self.engine = Some(Engine {
             cpu,
             config,
@@ -194,7 +198,9 @@ impl Port<'_, '_> {
         // Re-evaluate the *current* slot after every wait, never predict a line.
         while self.fault.is_none() {
             let phase = Pal::from_reset(self.now());
-            if Pal::owner(phase, self.config.copper) == Owner::Cpu {
+            if Pal::owner(phase, self.config.copper) == Owner::Cpu
+                && !self.machine.fabric.io.dma.occupied()
+            {
                 break;
             }
             self.idle(CCK);

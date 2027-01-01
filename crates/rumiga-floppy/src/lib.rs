@@ -1,0 +1,209 @@
+//! Internal PAL DD drive. The host supplies interleaved surfaces of raw MFM cells.
+//! Geometry and select lines follow `WinUAE` 877cde8b disk.cpp, `DISK_select`,
+//! `DISK_status_ciaa`, `FLOPPY_WRITE_LEN_PAL` and `NORMAL_FLOPPY_SPEED`.
+#![no_std]
+#![forbid(unsafe_code)]
+use rumiga_signals::TICKS_PER_CCK;
+pub const TRACK_WORDS: usize = 6334;
+pub const TRACK_BITS: usize = TRACK_WORDS * 16;
+pub const DISK_WORDS: usize = 160 * TRACK_WORDS;
+pub const CELL: u8 = 7 * TICKS_PER_CCK;
+// Lower limit of WinUAE's randomized DSKREADY_UP_TIME. No host entropy.
+pub const READY_TICKS: u32 = 18 * 312 * 227 * TICKS_PER_CCK as u32;
+
+enum Store<'a> {
+    Protected(&'a [u16]),
+    Writable(&'a mut [u16]),
+}
+#[must_use = "retain modified track data"]
+pub struct Medium<'a> {
+    store: Store<'a>,
+    dirty: bool,
+}
+impl<'a> Medium<'a> {
+    #[must_use]
+    pub fn protected(words: &'a [u16]) -> Option<Self> {
+        (words.len() == DISK_WORDS).then_some(Self {
+            store: Store::Protected(words),
+            dirty: false,
+        })
+    }
+    pub fn writable(words: &'a mut [u16]) -> Option<Self> {
+        (words.len() == DISK_WORDS).then_some(Self {
+            store: Store::Writable(words),
+            dirty: false,
+        })
+    }
+    #[must_use]
+    pub const fn dirty(&self) -> bool {
+        self.dirty
+    }
+    #[must_use]
+    pub const fn read_only(&self) -> bool {
+        matches!(self.store, Store::Protected(_))
+    }
+    #[must_use]
+    pub const fn words(&self) -> &[u16] {
+        match &self.store {
+            Store::Protected(w) => w,
+            Store::Writable(w) => w,
+        }
+    }
+    /// Return the original caller-owned buffer after ejection.
+    #[must_use]
+    pub const fn into_writable(self) -> Option<&'a mut [u16]> {
+        match self.store {
+            Store::Protected(_) => None,
+            Store::Writable(w) => Some(w),
+        }
+    }
+    #[must_use]
+    pub fn duplicate<'b>(&self, storage: Option<&'b mut [u16]>) -> Option<Medium<'b>>
+    where
+        'a: 'b,
+    {
+        let store = match &self.store {
+            Store::Protected(words) => Store::Protected(words),
+            Store::Writable(words) => {
+                let dst = storage?.get_mut(..DISK_WORDS)?;
+                dst.copy_from_slice(words);
+                Store::Writable(dst)
+            }
+        };
+        Some(Medium {
+            store,
+            dirty: self.dirty,
+        })
+    }
+    const fn bit(&mut self, cell: usize, write: Option<bool>) -> bool {
+        let i = cell / 16;
+        let mask = 0x8000 >> (cell % 16);
+        let old = self.words()[i] & mask != 0;
+        if let (Some(value), Store::Writable(words)) = (write, &mut self.store)
+            && value != old
+        {
+            words[i] ^= mask;
+            self.dirty = true;
+        }
+        old
+    }
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Drive {
+    lines: u8,
+    motor: bool,
+    cylinder: u8,
+    phase: u8,
+    position: usize,
+    spin: u32,
+    changed: bool,
+}
+
+impl Default for Drive {
+    fn default() -> Self {
+        Self {
+            lines: 0xff,
+            motor: false,
+            cylinder: 0,
+            phase: 0,
+            position: 0,
+            spin: 0,
+            changed: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Pulse {
+    pub bit: Option<bool>,
+    pub index: bool,
+}
+impl Drive {
+    #[must_use]
+    pub const fn selected(self) -> bool {
+        self.lines & 8 == 0
+    }
+    #[must_use]
+    pub const fn running(self) -> bool {
+        self.motor
+    }
+    #[must_use]
+    pub const fn track(self) -> usize {
+        self.cylinder as usize * 2 + ((!self.lines >> 2) & 1) as usize
+    }
+    #[must_use]
+    pub const fn position(self) -> (usize, u8) {
+        (self.position, self.phase)
+    }
+    pub const fn exchange(&mut self) {
+        self.changed = true;
+        self.spin = 0;
+        self.phase = 0;
+        self.position = 0;
+    }
+    pub const fn select(&mut self, lines: u8, present: bool) {
+        if !self.selected() && lines & 8 == 0 {
+            self.motor = lines & self.lines & 0x80 == 0;
+            if !self.motor {
+                self.spin = 0;
+            }
+        }
+        if self.selected() && self.lines & 1 == 0 && lines & 1 != 0 {
+            if lines & 2 != 0 {
+                self.cylinder = self.cylinder.saturating_sub(1);
+            } else if self.cylinder < 79 {
+                self.cylinder += 1;
+            }
+            if present {
+                self.changed = false;
+            }
+        }
+        self.lines = lines;
+    }
+    #[must_use]
+    pub fn status(self, disk: Option<&Medium<'_>>) -> u8 {
+        if !self.selected() {
+            return 0xff;
+        }
+        let mut pins = 0xff;
+        if self.cylinder == 0 {
+            pins &= !0x10;
+        }
+        if disk.is_none_or(Medium::read_only) {
+            pins &= !8;
+        }
+        if self.changed || disk.is_none() {
+            pins &= !4;
+        }
+        if self.spin == READY_TICKS && disk.is_some() {
+            pins &= !0x20;
+        }
+        pins
+    }
+    /// Sample or replace one bit on a cell edge. Deselect leaves the spindle running.
+    pub fn tick(&mut self, disk: Option<&mut Medium<'_>>, write: Option<bool>) -> Pulse {
+        let mut pulse = Pulse::default();
+        if !self.motor {
+            return pulse;
+        }
+        let Some(disk) = disk else {
+            return pulse;
+        };
+        if self.spin < READY_TICKS {
+            self.spin += 1;
+        }
+        self.phase += 1;
+        if self.phase == CELL {
+            self.phase = 0;
+            if self.selected() {
+                pulse.bit = Some(disk.bit(self.track() * TRACK_BITS + self.position, write));
+            }
+            self.position += 1;
+            if self.position == TRACK_BITS {
+                self.position = 0;
+                pulse.index = self.selected();
+            }
+        }
+        pulse
+    }
+}

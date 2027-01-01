@@ -55,7 +55,7 @@ impl<'a> MachineController<'a> {
         if self
             .session
             .as_ref()
-            .is_some_and(|s| s.machine.dirty.is_some())
+            .is_some_and(|s| s.machine.dirty_medium().is_some())
         {
             return Err(Error::DirtyMedia);
         }
@@ -135,6 +135,49 @@ impl<'a> MachineController<'a> {
             .ok_or(Error::InvalidTransition)
     }
 
+    #[must_use]
+    pub fn drive(&self) -> Option<crate::Drive> {
+        self.session.as_ref().map(|s| s.machine.fabric.io.drive)
+    }
+    /// Transfer a mounted medium at a settled fence.
+    /// # Errors
+    /// Failure returns ownership without replacing a mounted disk.
+    pub const fn insert(
+        &mut self,
+        id: Generation,
+        disk: crate::Medium<'a>,
+    ) -> Result<(), (Error, crate::Medium<'a>)> {
+        if let Err(e) = self.check(id) {
+            return Err((e, disk));
+        }
+        let Some(s) = self.session.as_mut() else {
+            return Err((Error::InvalidTransition, disk));
+        };
+        if s.machine.disk.is_some() {
+            return Err((Error::DriveOccupied, disk));
+        }
+        s.machine.disk = Some(disk);
+        s.machine.fabric.io.drive.exchange();
+        Ok(())
+    }
+    /// Remove DF0 or collect a scheduled ejection. The caller retains the
+    /// full surface, including incomplete writes.
+    /// # Errors
+    /// Reject stale handles, stopped boards and empty drives.
+    pub fn eject(&mut self, id: Generation) -> Result<crate::Medium<'a>, Error> {
+        self.check(id)?;
+        let s = self.session.as_mut().ok_or(Error::InvalidTransition)?;
+        if s.machine.fabric.eject_pending() {
+            return Err(Error::InvalidTransition);
+        }
+        let disk = s.machine.disk.take().ok_or(Error::DriveEmpty)?;
+        if !s.machine.fabric.removed {
+            s.machine.fabric.io.drive.exchange();
+        }
+        s.machine.fabric.removed = false;
+        Ok(disk)
+    }
+
     /// Connect a CPU probe in place of the scripted requester.
     /// # Errors
     /// Requires a live, current, running board with no pending stimulus.
@@ -161,19 +204,19 @@ impl<'a> MachineController<'a> {
     /// Rejects stale generations, stopped boards, late input and a full slot.
     pub fn schedule(&mut self, id: Generation, at: Tick, input: Input) -> Result<(), Error> {
         self.check(id)?;
-        if self
+        let machine = &mut self
             .session
-            .as_ref()
-            .is_some_and(|s| s.machine.engine.is_some())
-        {
-            return Err(Error::InvalidTransition);
-        }
-        self.session
             .as_mut()
             .ok_or(Error::InvalidTransition)?
-            .machine
-            .fabric
-            .schedule(at, input)
+            .machine;
+        if input == Input::Eject {
+            if machine.medium().is_none() {
+                return Err(Error::DriveEmpty);
+            }
+        } else if machine.engine.is_some() {
+            return Err(Error::InvalidTransition);
+        }
+        machine.fabric.schedule(at, input)
     }
 
     /// # Errors
@@ -192,6 +235,7 @@ impl<'a> MachineController<'a> {
 pub struct Activation<'a> {
     pub generation: Generation,
     pub retired_ram: Option<&'a mut [u8]>,
+    pub retired_disk: Option<crate::Medium<'a>>,
 }
 
 pub struct Change<'s, 'a> {
@@ -211,10 +255,11 @@ impl<'a> Change<'_, 'a> {
     }
 
     fn commit(self, machine: MachineState<'a>, paused: bool) -> Activation<'a> {
-        let old = self.controller.session.replace(Session { machine, paused });
+        let mut old = self.controller.session.replace(Session { machine, paused });
         self.controller.generation = self.next;
         Activation {
             generation: self.next,
+            retired_disk: old.as_mut().and_then(|s| s.machine.disk.take()),
             retired_ram: old.map(|s| s.machine.ram),
         }
     }

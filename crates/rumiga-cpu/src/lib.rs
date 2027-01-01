@@ -91,7 +91,25 @@ pub enum Missing {
     Timing,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct Registers {
+    pub pc: u32,
+    pub d0: u32,
+    pub d1: u32,
+    pub sp: u32,
+    pub sr: u16,
+}
 impl Cpu {
+    #[must_use]
+    pub fn registers(&self) -> Registers {
+        Registers {
+            pc: self.core.pc,
+            d0: self.core.d(0),
+            d1: self.core.d(1),
+            sp: self.core.a(7),
+            sr: self.core.get_sr(),
+        }
+    }
     /// Bind the reset vectors, then fill the hardware instruction queue.
     /// A0 is a controlled operand pin fixture, not a power-on register claim.
     pub fn reset(pins: &mut impl Pins, model: Model, operand: u32) -> Self {
@@ -170,16 +188,18 @@ impl Cpu {
         if !self.core.is_stopped() {
             bridge.pins.observe(Edge::Ready(self.core.pc));
         }
+        let end = bridge.pins.now();
+        let registers = self.registers();
         Ok(Step {
             pc,
-            end: bridge.pins.now(),
+            end,
             nominal,
             stopped: self.core.is_stopped(),
-            d0: self.core.d(0),
-            d1: self.core.d(1),
-            sp: self.core.a(7),
-            sr: self.core.get_sr(),
-            next_pc: self.core.pc,
+            d0: registers.d0,
+            d1: registers.d1,
+            sp: registers.sp,
+            sr: registers.sr,
+            next_pc: registers.pc,
         })
     }
 }

@@ -12,6 +12,9 @@ use tod::Tod;
 pub struct Cia {
     port: u8,
     direction: u8,
+    prb: u8,
+    ddrb: u8,
+    grounded: u8,
     timers: [Timer; 2],
     tod: Tod,
     pending: u8,
@@ -22,7 +25,18 @@ impl Cia {
     /// Port A with undriven inputs pulled high on the bare bench.
     #[must_use]
     pub const fn port_a(&self) -> u8 {
-        self.port | !self.direction
+        (self.port & self.direction) | (!self.direction & !self.grounded)
+    }
+    pub const fn input_a(&mut self, lines: u8) {
+        self.grounded = !lines;
+    }
+    #[must_use]
+    pub const fn port_b(&self) -> u8 {
+        self.prb | !self.ddrb
+    }
+    pub const fn flag(&mut self) {
+        self.icr |= 16;
+        self.resolve();
     }
     #[must_use]
     pub const fn irq(&self) -> bool {
@@ -70,7 +84,9 @@ impl Cia {
         let r = usize::from(reg);
         Some(match r {
             0 => self.port_a(),
+            1 => self.port_b(),
             2 => self.direction,
+            3 => self.ddrb,
             4..=7 => self.timers[(r - 4) / 2].count.to_le_bytes()[r % 2],
             8..=10 => self.tod.peek(r - 8),
             13 => self.icr,
@@ -94,7 +110,9 @@ impl Cia {
         let r = usize::from(reg);
         match r {
             0 => self.port = value,
+            1 => self.prb = value,
             2 => self.direction = value,
+            3 => self.ddrb = value,
             4..=7 => self.timers[(r - 4) / 2].write_byte(r % 2 == 1, value),
             8..=10 => self.tod.write(r - 8, value, self.alarm()),
             13 => {

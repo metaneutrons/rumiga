@@ -11,6 +11,7 @@ pub struct PinsView {
     pub intena: u16,
     pub intreq: u16,
     pub ipl: u8,
+    pub disk: crate::DiskView,
     pub disk_word: Option<u16>,
 }
 
@@ -21,7 +22,9 @@ const STOP: usize = 2 * SETUP;
 #[derive(Clone, Copy, Default)]
 pub struct Io {
     cia: [Cia; 2],
-    paula: Paula,
+    pub(crate) paula: Paula,
+    pub(crate) drive: crate::Drive,
+    pub(crate) dma: rumiga_agnus::DiskDma,
     history: [u8; STOP],
     next: usize,
 }
@@ -34,6 +37,7 @@ impl Io {
             intena: self.paula.enabled(),
             intreq: self.paula.requests(),
             ipl: self.paula.level(),
+            disk: self.disk_view(),
             disk_word: self.paula.front(),
         }
     }
@@ -65,15 +69,28 @@ impl Io {
         Self::accepted(self.cia[usize::from(!vertical)].tod_pulse(now))
     }
     pub(crate) fn receive(&mut self, value: u16) -> Reply {
-        Self::accepted(self.paula.offer_word(value))
+        Self::accepted(self.dma.direction().is_none() && self.paula.offer_word(value))
     }
     const fn accepted(ok: bool) -> Reply {
         if ok { Reply::Applied } else { Reply::Busy }
     }
     pub(crate) fn take_word(&mut self) -> Reply {
+        if self.dma.direction().is_some() {
+            return Reply::Busy;
+        }
         self.paula.take_word().map_or(Reply::Busy, Reply::Data)
     }
 
+    pub(crate) const fn index(&mut self) {
+        self.cia[1].flag();
+        self.resolve();
+    }
+    pub(crate) const fn status(&mut self, pins: u8) {
+        self.cia[0].input_a(pins);
+    }
+    pub(crate) const fn drive_lines(&self) -> u8 {
+        self.cia[1].port_b()
+    }
     pub(crate) const fn overlay(&self) -> bool {
         self.cia[0].port_a() & 1 != 0
     }
@@ -103,7 +120,7 @@ impl Io {
         reply
     }
 
-    pub(crate) const fn custom(&mut self, reg: u16, lanes: Lanes, write: Option<u16>) -> Reply {
+    pub(crate) fn custom(&mut self, reg: u16, lanes: Lanes, write: Option<u16>) -> Reply {
         match (reg, lanes, write) {
             (0x01c, Lanes::Both, None) => Reply::Data(self.paula.enabled()),
             (0x01e, Lanes::Both, None) => Reply::Data(self.paula.requests()),
@@ -115,6 +132,7 @@ impl Io {
                 self.paula.intreq(command);
                 Reply::Applied
             }
+            (r, Lanes::Both, v) => self.disk_register(r, v),
             _ => Reply::NoSelect,
         }
     }

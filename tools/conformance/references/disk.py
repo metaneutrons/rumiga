@@ -1,0 +1,305 @@
+"""DF0 cold CPU and RAM probes. No external input except the eject case."""
+
+import argparse
+import difflib
+import itertools
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import interrupts
+import winuae
+
+
+def programs():
+    setup = "4e71 " * 600 + winuae.words("df0") + " "
+    for name, length in (
+        ("read", "8006"),
+        ("write", "c006"),
+        ("one", "8001"),
+        ("zero", "8000"),
+        ("abort", "8006"),
+        ("arm", "8006"),
+    ):
+        prog = setup + f"33fc {length} 00df f024 " * (1 if name == "arm" else 2)
+        if name == "abort":
+            prog += "33fc 4000 00df f024 "
+        yield name, prog + "4e71 " * 650 + "3038 1000 3238 100a 4e71"
+    for pad in (130, 131):
+        yield (
+            f"race{pad}",
+            setup
+            + "33fc 8006 00df f024 " * 2
+            + "4e71 " * pad
+            + "3038 1000 "
+            + "4e71 " * 650
+            + "3038 1000 3238 100a 4e71",
+        )
+    yield (
+        "sync",
+        setup.replace("8100", "8500")
+        + "33fc 4489 00df f07e "
+        + "33fc 8006 00df f024 " * 2
+        + "4e71 " * 24000
+        + "3038 1000 3238 100a 4e71",
+    )
+    yield (
+        "eject",
+        setup
+        + "13fc 0076 00bf d100 13fc 0077 00bf d100 1039 00bf e001 "
+        + "4e71 " * 38000
+        + "1239 00bf e001 4e71",
+    )
+
+
+def observe(name, s):
+    def after(key, kind, expr):
+        nonlocal s
+        if s.count(key) != 1:
+            raise ValueError(f"Unknown probe {key}")
+        s = s.replace(
+            key,
+            key
+            + '\nif(get_cycles()/CYCLE_UNIT < 50000)fprintf(stderr,"DF %llu '
+            + kind
+            + ' %x\\n",(unsigned long long)(get_cycles()*8/CYCLE_UNIT),(unsigned)('
+            + expr
+            + "));\n",
+        )
+
+    if name == "disk":
+        after("void DSKLEN(uae_u16 v, int hpos)\n{", "len", "v")
+        after("static void disk_dmafinished(void)\n{", "end", "dskpt")
+    else:
+        after("void event_doint_delay_do_ext(uae_u32 v)\n{", "irq", "v")
+        after("uaecptr *pt = disk_getpt(true);", "grant", "nr")
+        after(
+            "if (dmal_emu_disk(r, r->dskdat & 3, (r->dskdat & 0x100) != 0, false)) {",
+            "ram",
+            "pt",
+        )
+    return s
+
+
+def observer_fs(src):
+    # FS-UAE exposes the memory operation, without a separate grant hook.
+    for file, key, kind, value in [
+        ("disk", "void DSKLEN (uae_u16 v, int hpos)\n{", "len", "v"),
+        ("custom", "DSKDAT (dat);", "ram", "pt"),
+        ("custom", "chipmem_wput_indirect (pt, dat);", "ram", "pt"),
+    ]:
+        path = src / (file + ".cpp")
+        s = path.read_text()
+        if s.count(key) != 1:
+            raise ValueError(f"Unknown FS-UAE probe {key}")
+        code = (
+            '\nif (get_cycles() && getenv("RUMIGA_DISK_LOG")) {'
+            ' FILE *sink=fopen(getenv("RUMIGA_DISK_LOG"),"a"); if (!sink) abort();'
+            f' fprintf(sink,"DF %llu {kind} %x\\n",(unsigned long long)(get_cycles()*8/CYCLE_UNIT),(unsigned)({value})); fclose(sink); }}\n'
+        )
+        path.write_text(s.replace(key, key + code))
+
+
+def capture(run, tmp, name, prog, binary):
+    record = run.record
+    with tempfile.TemporaryDirectory(dir=tmp) as path:
+        root = Path(path)
+        machine, disk = winuae.media(root, run.A500, prog, b"", record.ADF_SIZE)
+        replay = (
+            record.Replay(None, 2, "", swaps=((1, 0),))
+            if name == "eject"
+            else record.Replay(None, 1, "")
+        )
+        if binary:
+            run.BINARY = binary
+            trace = run.capture(
+                root,
+                root,
+                machine,
+                disk,
+                replay,
+                False,
+                run.Extra(synchronous_denise=True),
+            )
+            log = (root / "winuae.log").read_text(errors="replace")
+        else:
+            sink = root / "disk.log"
+            os.environ["RUMIGA_DISK_LOG"] = str(sink)
+            try:
+                record.record(root, machine, disk, replay)
+            finally:
+                del os.environ["RUMIGA_DISK_LOG"]
+            trace = root / record.reference_name(False)
+            log = sink.read_text() if sink.exists() else ""
+        return trace.read_bytes(), [
+            l[3:]
+            for l in log.splitlines()
+            if l.startswith("DF ")
+            and not l.startswith("DF 0 ")
+            and (" irq " not in l or l.endswith(" irq 2"))
+        ]
+
+
+def dispatches(record, cpu):
+    for row in record.ROW.iter_unpack(cpu):
+        if row[0]:
+            continue
+        yield interrupts.dispatch(row)
+        if row[3] == 0x60FE:
+            return
+    raise ValueError("Missing terminal branch")
+
+
+def compact(rows):
+    # Reconstructible runs of consecutive NOPs with identical registers.
+    prev = None
+    last, address, saved = 0, 0, []
+    count = 0
+    for row in rows:
+        t, _, pc, *regs = row.split()
+        if prev and (
+            int(t) - last != 16 or int(pc, 16) - address != 2 or regs != saved
+        ):
+            yield f"{count} {prev}"
+            count = 0
+        if not count:
+            prev = row
+        last, address, saved = int(t), int(pc, 16), regs
+        count += 1
+    yield f"{count} {prev}"
+
+
+def verdict(case, stream, expected, actual):
+    mismatch = [
+        i for i, (a, b) in enumerate(itertools.zip_longest(expected, actual)) if a != b
+    ]
+    if not mismatch:
+        print(case, stream, "EXACT", len(actual), flush=True)
+        return False
+    i = mismatch[0]
+    print(
+        case,
+        stream,
+        "DIFFERENT",
+        len(mismatch),
+        "first",
+        i,
+        "previous",
+        actual[max(i - 1, 0) : i],
+        "reference",
+        expected[i : i + 1],
+        "candidate",
+        actual[i : i + 1],
+        flush=True,
+    )
+    return True
+
+
+def compare(run, tmp, fs=None):
+    raw = subprocess.check_output(
+        ["cargo", "run", "--locked", "--quiet", "--example", "df0"],
+        text=True,
+        cwd=HERE.parents[2],
+    )
+    candidate = {}
+    for line in raw.splitlines():
+        case, row = line.split(" ", 1)
+        candidate.setdefault(case, []).append(row)
+
+    run.verify_build()
+    base = run.BINARY
+    print("WinUAE baseline", run.record.digest(base))
+    if fs:
+        for directory in (fs / "plain", fs):
+            run.record.OUT = directory
+            print("FS-UAE binary", run.record.digest(run.record.reference_binary()))
+    winuae.instrument(Path(run.OUT), tmp, observe, ("disk", "custom"))
+    print("WinUAE observer", run.record.digest(tmp / "winuae"))
+    different = False
+    for name, prog in programs():
+        cpu, _ = capture(run, tmp, name, prog, base)
+        if name == "eject":
+            marker = next(r for r in run.record.ROW.iter_unpack(cpu) if r[0] == 1)
+            if marker[5] * 4 != 564784:
+                raise ValueError("Unexpected eject field origin")
+        tapped, bus = capture(run, tmp, name, prog, tmp / "winuae")
+        if cpu != tapped:
+            raise ValueError("Observer changed dispatches")
+        rows = list(dispatches(run.record, cpu))
+        measured = [*compact(rows), *bus]
+        frozen = (HERE.parent / "cases/disk" / (name + ".txt")).read_text().splitlines()
+        if measured != frozen:
+            raise ValueError("\n".join(difflib.unified_diff(frozen, measured)))
+        data = candidate.pop(name)
+        dispatch = [row for row in data if " pc " in row]
+        events = [row for row in data if " pc " not in row]
+        different |= verdict(name, "WinUAE CPU", rows, dispatch)
+        if name != "eject":
+            different |= verdict(name, "WinUAE disk", bus, events)
+        elif bus or events:
+            raise ValueError("Unexpected DMA during eject")
+        else:
+            different |= verdict(
+                name, "WinUAE CIA-A", rows[-1].split()[6:8], dispatch[-1].split()[6:8]
+            )
+        if fs:
+            run.record.OUT = fs / "plain"
+            cpu, _ = capture(run, tmp, name, prog, None)
+            run.record.OUT = fs
+            repeat, fsbus = capture(run, tmp, name, prog, None)
+            if name != "eject" and not fsbus:
+                raise ValueError("Missing FS-UAE DSKLEN probe")
+            if cpu != repeat:
+                raise ValueError(f"{name}: unstable FS-UAE dispatches")
+            other = list(dispatches(run.record, cpu))
+            if name == "eject":
+                different |= verdict(
+                    name,
+                    "FS-UAE CIA-A",
+                    other[-1].split()[6:8],
+                    dispatch[-1].split()[6:8],
+                )
+            different |= verdict(name, "FS-UAE CPU", other, dispatch)
+            selected = [l for l in events if l.split()[1] in ("len", "ram")]
+            if name != "eject":
+                different |= verdict(name, "FS-UAE DSKLEN/RAM", fsbus, selected)
+            print(
+                name,
+                "FS-UAE grants UNOBSERVED",
+                "terminal registers",
+                other[-1],
+                "candidate",
+                dispatch[-1],
+            )
+    if candidate:
+        raise ValueError(f"Unknown candidate cases {list(candidate)}")
+    return int(different)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("ref", type=Path)
+    parser.add_argument("--archive", type=Path)
+    args = parser.parse_args()
+    sys.path.insert(0, str(args.ref.resolve() / "scripts/winuae"))
+    import run
+
+    target = HERE.parents[2] / "target"
+    target.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target) as path:
+        tmp = Path(path)
+        if args.archive:
+            import fsuae
+
+            fsuae.compile_reference(
+                sys.modules["build"], args.archive, tmp, observer_fs
+            )
+        return compare(run, tmp, tmp if args.archive else None)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

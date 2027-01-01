@@ -43,8 +43,9 @@ The host binds a single pending stimulus and RAM slices. A change guard
 borrows the controller exclusively. Dropping the guard cancels activation.
 Dirty input blocks replacement. Stopping transfers the complete state to the
 host. ROM identity uses full byte equality. The bench exercises in-memory
-continuations only. Hardware reset, writable drives and state codecs require
-their own later evidence.
+continuations only. Hardware reset and state codecs require
+their own later evidence. The [M3 disk probes](../../tools/conformance/cases/disk/README.md)
+add writeback and restore tests with caller-supplied raw track storage.
 
 ## Public suite
 
@@ -129,6 +130,8 @@ Size trace windows before the run. Remove disposable captures after verification
 
 ## Private matrix
 
+The [frozen manifests](../../tools/conformance/cases/README.md) own media and
+input identities, exact checkpoint fields and the separate reserve cases.
 All runs start cold in PAL with normal disk speed. Record the exact field
 number convention and input edge in the manifest. Use the same convention
 for eject and insertion. Verify first playable input by guest response and

@@ -53,6 +53,29 @@ strobe. The 68000 port instead submits a request and waits for the hardware.
   busy leaves that transfer intact. A disk word stays in Paula until
   accepted. Both pending signals and FIFO order survive a state transfer.
 
+## PAL DD transfers
+
+Drive selection latches the motor. The spindle advances while deselected.
+The FAST path clocks a raw cell every seven CCK, most significant bit
+first. An index wrap drives CIA-B FLAG. The deterministic ready interval
+uses the lower bound of WinUAE's 18-field spin-up model. A selected step
+with media present releases the disk change line. The drive has no file I/O.
+
+For the [measured OCS cases](../../../tools/conformance/cases/disk/README.md),
+the second enabled DSKLEN strobe starts DMA. Disabling DSKLEN aborts
+without completing a block. WORDSYNC gates the serial path. A receive
+word consumes a count at FIFO admission. With one word remaining and an
+empty FIFO, completion precedes admission. A write moves the FIFO head
+into the transmit shifter at the first cell and counts the last cell.
+
+Agnus samples DMAL at horizontal slot zero. Reads use the trailing slots
+and writes the leading slots. Grants at 6, 8 and 10 reserve the following
+data phases at 7, 9 and 11. Only data phases occupy the shared RAM port.
+Retire the pointer once per RAM strobe and wrap within Chip RAM. The
+serial count and RAM pointer can advance separately. Block completion
+schedules DSKBLK two CCK later. Media removal leaves accepted FIFO words
+and granted RAM transfers intact.
+
 ## Ordering within a tick
 
 The board holds the only `now`. Execute the following finite phases. Use a

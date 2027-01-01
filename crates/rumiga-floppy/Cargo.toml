@@ -1,0 +1,18 @@
+[package]
+name = "rumiga-floppy"
+description = "PAL double-density disk drive and raw track storage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rumiga-signals.workspace = true

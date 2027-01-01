@@ -15,6 +15,7 @@ categories = ["emulators"]
 
 [workspace.dependencies]
 rumiga-agnus = { path = "crates/rumiga-agnus" }
+rumiga-floppy = { path = "crates/rumiga-floppy" }
 rumiga-cia = { path = "crates/rumiga-cia" }
 rumiga-paula = { path = "crates/rumiga-paula" }
 rumiga-cpu = { path = "crates/rumiga-cpu" }

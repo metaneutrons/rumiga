@@ -75,3 +75,10 @@ impl Lanes {
         }
     }
 }
+
+/// Direction as seen from the disk medium.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DiskDirection {
+    Read,
+    Write,
+}

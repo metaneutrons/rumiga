@@ -22,3 +22,4 @@ rumiga-agnus.workspace = true
 rumiga-cpu.workspace = true
 rumiga-cia.workspace = true
 rumiga-paula.workspace = true
+rumiga-floppy.workspace = true

@@ -14,6 +14,9 @@ pub enum Input {
     /// Bench injection at the disk word boundary and committed receiver read.
     DiskWord(u16),
     DiskAccept,
+    /// Disconnect DF0 at the specified tick. The surface remains available
+    /// for collection through `MachineController::eject`.
+    Eject,
     Read(u32),
     Write(u32, Lanes, u16),
 }
@@ -41,6 +44,7 @@ pub struct Fabric {
     pub now: Tick,
     pub(crate) io: Io,
     pub overlay: bool,
+    pub(crate) removed: bool,
     pending: Option<(Tick, Input)>,
 }
 
@@ -50,12 +54,16 @@ impl Default for Fabric {
             now: Tick(0),
             io: Io::default(),
             overlay: true,
+            removed: false,
             pending: None,
         }
     }
 }
 
 impl Fabric {
+    pub const fn eject_pending(&self) -> bool {
+        matches!(self.pending, Some((_, Input::Eject)))
+    }
     pub const fn busy(&self) -> bool {
         self.pending.is_some()
     }
@@ -92,6 +100,12 @@ impl MachineState<'_> {
             let now = self.fabric.now;
             result.e_edges += u64::from(now.0.is_multiple_of(E_PERIOD));
             self.fabric.io.tick(now);
+            // The drive disconnects before the next possible cell sample.
+            if self.fabric.pending == Some((now, Input::Eject)) {
+                self.fabric.pending = None;
+                result.observation = Some((now, self.apply(Input::Eject)));
+            }
+            self.disk_tick(now);
             if let Some((at, input)) = self.fabric.pending
                 && at == self.fabric.now
             {
@@ -108,6 +122,11 @@ impl MachineState<'_> {
             Input::VsyncEnd => return self.fabric.io.sync(true, self.fabric.now),
             Input::HsyncEnd => return self.fabric.io.sync(false, self.fabric.now),
             Input::DiskWord(v) => return self.fabric.io.receive(v),
+            Input::Eject => {
+                self.fabric.io.drive.exchange();
+                self.fabric.removed = true;
+                return Reply::Applied;
+            }
             Input::DiskAccept => return self.fabric.io.take_word(),
             Input::Overlay(level) => {
                 self.fabric.overlay = level;
@@ -134,13 +153,25 @@ impl MachineState<'_> {
         let (chip, slow) = self.ram.split_at_mut(self.board.chip_bytes());
         let (bank, offset) = match select {
             Select::CiaA(reg) => {
+                let pins = self.fabric.io.drive.status(self.medium());
+                self.fabric.io.status(pins);
                 let reply = self.fabric.io.cia(false, reg, lanes, data);
                 if matches!(reply, Reply::Applied) && matches!(reg, 0 | 2) {
                     self.fabric.overlay = self.fabric.io.overlay();
                 }
                 return reply;
             }
-            Select::CiaB(reg) => return self.fabric.io.cia(true, reg, lanes, data),
+            Select::CiaB(reg) => {
+                let io = &mut self.fabric.io;
+                let reply = io.cia(true, reg, lanes, data);
+                if matches!(reply, Reply::Applied) && matches!(reg, 1 | 3) {
+                    io.drive.select(
+                        io.drive_lines(),
+                        !self.fabric.removed && self.disk.is_some(),
+                    );
+                }
+                return reply;
+            }
             Select::Custom(reg) => return self.fabric.io.custom(reg, lanes, data),
             Select::Chip(i) => (chip, i),
             Select::Slow(i) => (slow, i),

@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 SHA256 = "f3d3cb8d3df34b0b0125c45a5a3e187ff71050be5dc8455cc4505c0380269117"
 
 
-def compile_reference(builder, archive, root):
+def compile_reference(builder, archive, root, extra=None):
     if hashlib.sha256(archive.read_bytes()).hexdigest() != SHA256:
         raise ValueError("Expected FS-UAE 3.2.35 .tar.xz")
     source = root / "fs-uae-3.2.35"
@@ -73,6 +73,14 @@ def compile_reference(builder, archive, root):
         check=True,
     )
     subprocess.run(make, cwd=source, env=env, check=True)
+    if extra:
+        baseline = root / "plain" / source.name
+        (baseline / "src").mkdir(parents=True)
+        shutil.copy2(source / "fs-uae", baseline / "fs-uae")
+        for probe in builder.PROBES:
+            shutil.copyfile(source / "src" / probe, baseline / "src" / probe)
+        extra(source / "src")
+        subprocess.run(make, cwd=source, env=env, check=True)
 
 
 def capture(record, root, program, tail):

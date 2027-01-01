@@ -1,0 +1,146 @@
+//! DF0 wiring. Mechanical rotation, serial shifts and RAM ownership are
+//! distinct even when a cell edge coincides with a bus transfer.
+use crate::{DiskDirection, MachineState, Reply, Tick, io::Io};
+use DiskDirection::{Read, Write};
+use rumiga_agnus::{Beat, CCK, Command};
+use rumiga_memory::{sample, strobe};
+use rumiga_signals::Lanes;
+
+#[derive(Default, Debug, Eq, PartialEq, Clone, Copy)]
+pub struct DiskView {
+    pub direction: Option<DiskDirection>,
+    pub remaining: u16,
+    pub address: u32,
+    pub pending: Option<Beat>,
+    pub depth: u8,
+    pub block_pending: bool,
+}
+
+impl Io {
+    pub(crate) const fn disk_view(&self) -> DiskView {
+        DiskView {
+            direction: self.dma.direction(),
+            remaining: self.dma.remaining(),
+            address: self.dma.address(),
+            pending: self.dma.pending(),
+            depth: self.paula.occupied(),
+            block_pending: self.paula.block_pending(),
+        }
+    }
+    const fn finish(&mut self) {
+        self.dma.stop();
+        self.paula.block_done();
+    }
+    pub(crate) fn disk_register(&mut self, reg: u16, data: Option<u16>) -> Reply {
+        match (reg, data) {
+            (0x002, None) => return Reply::Data(self.dma.control()),
+            (0x010, None) => return Reply::Data(self.paula.adkconr()),
+            (0x01a, None) => {
+                return Reply::Data(self.paula.byter(
+                    self.dma.enabled() && self.dma.direction().is_some(),
+                    self.dma.direction() == Some(Write),
+                ));
+            }
+            (0x020 | 0x022, Some(v)) => self.dma.pointer(reg == 0x020, v),
+            (0x024, Some(v)) => match self.dma.length(v) {
+                Command::Arm | Command::Reload => {}
+                Command::Abort => self.paula.clear_disk(),
+                Command::Start => {
+                    self.paula.start_disk();
+                    if self.dma.remaining() == 0 && !self.paula.waiting()
+                        || self.dma.direction() == Some(Write) && self.dma.remaining() == 1
+                    {
+                        self.finish();
+                    }
+                }
+            },
+            (0x07e, Some(v)) => self.paula.dsksync(v),
+            (0x096, Some(v)) => self.dma.dmacon(v),
+            (0x09e, Some(v)) => self.paula.adkcon(v),
+            _ => return Reply::NoSelect,
+        }
+        Reply::Applied
+    }
+
+    fn serial(&mut self, bit: bool, channel: Option<DiskDirection>) {
+        let Some(word) = self.paula.cell(bit, channel) else {
+            if channel.is_some()
+                && self.dma.remaining() == 0
+                && self.paula.occupied() == 0
+                && !self.paula.waiting()
+            {
+                self.finish();
+            }
+            return;
+        };
+        if self.dma.remaining() == 0 {
+            return;
+        }
+        if channel == Some(Read) {
+            // A final receive with an empty FIFO completes before insertion.
+            if self.dma.remaining() == 1 && self.paula.occupied() == 0 {
+                self.finish();
+                return;
+            }
+            if !self.paula.offer_word(word) {
+                return;
+            }
+        }
+        self.dma.counted();
+        if channel == Some(Write) && self.dma.remaining() == 0 {
+            self.finish();
+        }
+    }
+
+    fn bus(&mut self, now: Tick, chip: &mut [u8]) {
+        if let Some(beat) = self.dma.retire() {
+            let addr = beat.address as usize;
+            match beat.direction {
+                Read => {
+                    if let Some(word) = self.paula.take_word() {
+                        assert!(strobe(chip, addr, Lanes::Both, word));
+                        if self.dma.remaining() == 0 && self.paula.occupied() == 0 {
+                            self.finish();
+                        }
+                    }
+                }
+                Write => {
+                    let value = sample(chip, addr).expect("A500 DMA address");
+                    assert!(self.paula.offer_word(value));
+                }
+            }
+        }
+        self.dma.grant(now, self.paula.occupied());
+    }
+}
+
+impl MachineState<'_> {
+    pub(crate) fn disk_tick(&mut self, now: Tick) {
+        let io = &mut self.fabric.io;
+        let channel = if io.dma.enabled() {
+            io.dma.direction()
+        } else {
+            None
+        };
+        let outgoing = if channel == Some(Write) {
+            io.paula.output()
+        } else {
+            None
+        };
+        let disk = if self.fabric.removed {
+            None
+        } else {
+            self.disk.as_mut()
+        };
+        let pulse = io.drive.tick(disk, outgoing);
+        if pulse.index {
+            io.index();
+        }
+        if let Some(bit) = pulse.bit {
+            io.serial(bit, channel);
+        }
+        if now.0.is_multiple_of(CCK) && (io.dma.direction().is_some() || io.dma.occupied()) {
+            io.bus(now, &mut self.ram[..self.board.chip_bytes()]);
+        }
+    }
+}

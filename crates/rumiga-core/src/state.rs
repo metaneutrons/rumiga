@@ -1,4 +1,4 @@
-use crate::{Error, MachineConfig, ValidatedBoard, fabric::Fabric};
+use crate::{Error, MachineConfig, Medium, ValidatedBoard, fabric::Fabric};
 
 /// A fresh board, distinct from a saved continuation.
 pub struct Prepared<'a>(pub(crate) MachineState<'a>);
@@ -21,15 +21,14 @@ impl<'a> Prepared<'a> {
             rom,
             ram,
             fabric: Fabric::default(),
-            dirty: None,
+            disk: None,
             engine: None,
         }))
     }
 
-    /// Bind a previously modified image for lifecycle tests. No drive is simulated.
     #[must_use]
-    pub const fn with_dirty_medium(mut self, image: &'a [u8]) -> Self {
-        self.0.dirty = Some(image);
+    pub const fn with_disk(mut self, disk: Medium<'a>) -> Self {
+        self.0.disk = Some(disk);
         self
     }
 }
@@ -42,7 +41,7 @@ pub struct MachineState<'a> {
     pub(crate) ram: &'a mut [u8],
     pub(crate) fabric: Fabric,
     pub(crate) engine: Option<crate::probe::Engine>,
-    pub(crate) dirty: Option<&'a [u8]>,
+    pub(crate) disk: Option<Medium<'a>>,
 }
 
 impl<'a> MachineState<'a> {
@@ -52,8 +51,28 @@ impl<'a> MachineState<'a> {
     }
 
     #[must_use]
-    pub const fn dirty_medium(&self) -> Option<&'a [u8]> {
-        self.dirty
+    pub const fn medium(&self) -> Option<&Medium<'a>> {
+        if self.fabric.removed {
+            None
+        } else {
+            self.disk.as_ref()
+        }
+    }
+    #[must_use]
+    pub const fn ejected(&self) -> Option<&Medium<'a>> {
+        if self.fabric.removed {
+            self.disk.as_ref()
+        } else {
+            None
+        }
+    }
+    #[must_use]
+    pub fn dirty_medium(&self) -> Option<&[u16]> {
+        self.disk.as_ref().filter(|d| d.dirty()).map(Medium::words)
+    }
+    #[must_use]
+    pub fn chip_word(&self, address: usize) -> Option<u16> {
+        rumiga_memory::sample(&self.ram[..self.board.chip_bytes()], address)
     }
 
     /// Duplicate the continuation into independent RAM. Immutable media can be shared.
@@ -64,19 +83,37 @@ impl<'a> MachineState<'a> {
     where
         'a: 'b,
     {
+        self.copy_with_disk(rom, ram, None)
+    }
+    /// Copy the writable surface into independent caller-provided storage.
+    /// # Errors
+    /// All capacity and ROM checks precede either copy.
+    pub fn copy_with_disk<'b>(
+        &self,
+        rom: &'b [u8],
+        ram: &'b mut [u8],
+        storage: Option<&'b mut [u16]>,
+    ) -> Result<MachineState<'b>, Error>
+    where
+        'a: 'b,
+    {
         if self.rom != rom {
             return Err(Error::WrongRom);
         }
         let required = self.board.ram_bytes();
-        ram.get_mut(..required)
-            .ok_or(Error::RamCapacity)?
-            .copy_from_slice(&self.ram[..required]);
+        ram.get_mut(..required).ok_or(Error::RamCapacity)?;
+        let disk = self
+            .disk
+            .as_ref()
+            .map(|d| d.duplicate(storage).ok_or(Error::DiskCapacity))
+            .transpose()?;
+        ram[..required].copy_from_slice(&self.ram[..required]);
         Ok(MachineState {
             board: self.board,
             rom,
             ram,
             fabric: self.fabric,
-            dirty: self.dirty,
+            disk,
             engine: self.engine.clone(),
         })
     }
