@@ -1,11 +1,12 @@
 # A500 timer interrupts from reset
 
-The [candidate](../../tests/interrupts.rs) runs four synthetic PAL A500
+The [candidate](../../tests/interrupts.rs) runs six synthetic PAL A500
 programs through the board's 68000 port. Each starts cold with 512 KiB
 of zeroed Chip RAM, OCS, no expansion and no input script. The guest
 disables the overlay, writes a vector, enables Paula and one CIA timer,
-then executes STOP. Neither IPL nor a reference register is injected.
-The handler reads ICR and INTREQR, clears the request and reads both again.
+then executes STOP or MOVEM. Neither IPL nor a reference register is injected.
+The four STOP handlers read ICR and INTREQR, clear the request and read both
+again. Two MOVEM cases isolate the timing of interrupt acceptance.
 
 ## Reproduce
 
@@ -27,11 +28,11 @@ python3 -IB tools/conformance/references/fsuae.py "$REF" "$ARCHIVE"
 ```
 
 The WinUAE runner compares the full one-field dispatch recording before
-and after adding the bus and interrupt probes. All four recordings stayed
+and after adding the bus and interrupt probes. All six recordings stayed
 byte-identical within each pair. The FS-UAE runner inserts dispatch and
 field observers only, builds with JIT disabled and repeats each recording.
 Repeatability passed. The dispatch comparison against the same frozen
-expectations exits **1** for all four cases. Neither runner updates fixtures.
+expectations exits **1** for all six cases. Neither runner updates fixtures.
 
 ## Inputs and comparison boundaries
 
@@ -53,6 +54,8 @@ This is a deterministic initialization choice, not a physical reset measurement.
 | a4 | `39bb2a2cf235c310d466ec7a34356be5d543931fafdfc8cbe48108792bd73564` |
 | b3 | `cd3d54c7137393977968949ab657ae36e66667914fa50c670ba9a4ac18863d18` |
 | b4 | `251f70c080f1a10b64d4369851b9f2f9ed540a4c7e09ed2bd0f1f52e27cd3d2b` |
+| movem-post | `d817eb74eb20787a041cf5170fa18459fde8c5949f4788feb17342f120436c63` |
+| movem-indirect | `c8ee5abdaee888af8b1d4425dfa08c3259087070892afc2a731fa73045d82d3c` |
 | Empty ADF | `df62f37da18a38aea318c9312b32b445901c0f16934f25259f758a50277bf7f0` |
 
 Local measurements used Apple Clang 21.0.0, Python 3.15.3 and Rust 1.101.0.
@@ -67,21 +70,43 @@ The fixtures continue at tick 9632 through the first dispatch of $FC0520.
 Keep both ordered streams, including repeated STOP polls.
 
 - `tick pc PC SR INTENA INTREQ D0 D1 A7` records CPU dispatches.
-- `tick bus address` records 19 data strobes per run outside ROM. Interleaved
+- `tick bus address` records 19 (STOP) or 23 (MOVEM) non-ROM strobes. Interleaved
   `terminal` records the timer bit, `irq` the CIA request to Paula and `ext`
   the external request latched by Paula. The latter two use the INTREQ mask.
-  These probes have no simultaneous events in this second stream.
+  For coincident observations, list the pin edge before the bus strobe.
+  This display convention makes no claim about sub-tick ordering.
 
 On the first implementation without CIA support the DDRA write to $BFE201
 failed. The first strobe must be at 9704, with the next dispatch at 9744.
 The handler must see ICR $81 or $82 and INTREQR $0008 or $2000, then zero
 for both. The candidate also repeats the comparison after saving and
-restoring at each of 122 instruction or STOP boundaries across these windows.
+restoring at each of 122 instruction or STOP boundaries across the STOP windows.
 
 | Count on either CIA | Terminal | IRQ | INTREQ | Handler $FC04FE, WinUAE and Rumiga | Handler, FS-UAE |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 3 | 10664 | 10704 | 10712 | 10920 | 11000 |
 | 4 | 10704 | 10744 | 10752 | 10976 | 11032 |
+
+## Interrupt during MOVEM
+
+The [MOVEM program](../../roms/irq-movem.hex) uses CIA-A count 3. Change
+only $4CDF to $4CD7 to compare (A7)+ and (A7). At tick 10600 both begin
+reading D0–D3. The IRQ coincides with the $400A read at 10704. Paula sets
+INTREQ at 10712. Compare both recordings across 41 restore boundaries.
+
+| Addressing | Next PC and tick | Handler tick at $FC0510 |
+| --- | --- | ---: |
+| (A7)+ | $FC0504 at 10776 | 10976 |
+| (A7) | $FC0510 at 10952 | 10952 |
+
+Before the bridge held the explicit IPL sample, later bus cycles replaced
+it and both forms went straight to the handler at 10952. The m68k-rs
+[bus contract](https://github.com/metaneutrons/m68k-rs/blob/13d4491703081ffd125fe2232beb52b979e776d8/src/core/memory.rs#L418-L424)
+specifies the hold. WinUAE 98487502 generated `cpuemu_13.cpp`,
+`op_4cd8_13_ff`, samples before the postincrement reads. Its six measured
+windows also match the 877cde8b fixtures. FS-UAE 3.2.35 calls `ipl_fetch`
+near the final refill and reaches $FC0504 at 10800 in both cases.
+The earlier VERTB difference below remains visible.
 
 ## STOP observation
 

@@ -146,11 +146,12 @@ impl<P: Pins> AddressBus for Bridge<'_, P> {
         }
     }
     fn ipl_poll_now(&mut self) {
-        self.poll();
-    }
-    fn ipl_poll_internal(&mut self) {
+        // Later bus cycles must not replace an explicit boundary sample.
         self.poll();
         self.ipl_hold_sample();
+    }
+    fn ipl_poll_internal(&mut self) {
+        self.ipl_poll_now();
     }
     fn ipl_release_sample(&mut self) {
         self.held = false;

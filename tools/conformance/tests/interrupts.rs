@@ -47,9 +47,9 @@ fn collect(trace: &Trace, mut prev: PinsView, events: &mut Vec<String>) {
         }
         prev = p;
     }
-    edges.sort_by_key(|e| e.0);
-    // Independent taps do not establish an order within one tick.
-    assert!(edges.windows(2).all(|pair| pair[0].0 != pair[1].0));
+    // Independent taps can coincide (IRQ and MOVEM data at 10704).
+    // Present pins before bus strobes on a tie, as in the reference log.
+    edges.sort_by_key(|&(t, kind, _)| (t, kind == "bus"));
     for (tick, kind, value) in edges {
         events.push(format!("{} {kind} {value:x}", tick.0));
     }
@@ -140,29 +140,42 @@ fn cold_timer_interrupts() {
         (B, 4, include_str!("../cases/interrupts/b4.txt")),
     ] {
         let image = image(program, count);
-        let expected: Vec<_> = golden.lines().map(str::to_owned).collect();
-        let n = expected.iter().take_while(|l| l.contains(" pc ")).count();
-        for cut in core::iter::once(None).chain((1..n).map(Some)) {
-            let (observed, runs) = run(&image, cut);
-            // The final two polls see the external request before IACK.
-            let (enable, request) = if program == A {
-                ("4008", "8")
-            } else {
-                ("6000", "2000")
-            };
-            let first = if count == 3 { 12 } else { 15 };
-            assert_eq!(
-                runs,
-                format!(
-                    "10520 poll {first} fc04f8 2000 {enable} 0 0 0 4000\n{} poll 2 fc04f8 2000 {enable} {request} 0 0 4000\n",
-                    10520 + 16 * first
-                )
-            );
-            assert_eq!(
-                compare(&expected, &observed),
-                Verdict::Exact,
-                "count {count}, cut {cut:?}"
-            );
-        }
+        let (enable, request) = if program == A {
+            ("4008", "8")
+        } else {
+            ("6000", "2000")
+        };
+        // The final two polls see the external request before IACK.
+        let first = if count == 3 { 12 } else { 15 };
+        let polls = format!(
+            "10520 poll {first} fc04f8 2000 {enable} 0 0 0 4000\n{} poll 2 fc04f8 2000 {enable} {request} 0 0 4000\n",
+            10520 + 16 * first
+        );
+        check_restores(&image, golden, &polls);
+    }
+}
+
+#[test]
+fn movem_postincrement_keeps_the_early_ipl_sample() {
+    let source = include_str!("../roms/irq-movem.hex");
+    for (opcode, golden) in [
+        ("4cdf", include_str!("../cases/interrupts/movem-post.txt")),
+        (
+            "4cd7",
+            include_str!("../cases/interrupts/movem-indirect.txt"),
+        ),
+    ] {
+        let image = image(&source.replace("4cdf", opcode), 3);
+        check_restores(&image, golden, "");
+    }
+}
+
+fn check_restores(image: &[u8], golden: &str, polls: &str) {
+    let expected: Vec<_> = golden.lines().map(str::to_owned).collect();
+    let n = expected.iter().take_while(|l| l.contains(" pc ")).count();
+    for cut in core::iter::once(None).chain((1..n).map(Some)) {
+        let (observed, runs) = run(image, cut);
+        assert_eq!(runs, polls);
+        assert_eq!(compare(&expected, &observed), Verdict::Exact, "cut {cut:?}");
     }
 }

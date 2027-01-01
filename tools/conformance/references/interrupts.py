@@ -1,4 +1,4 @@
-"""Cold 68000 TIMER -> ICR -> INTREQ -> STOP probes, no guest snapshots."""
+"""Cold 68000 TIMER -> ICR -> INTREQ -> STOP and MOVEM probes, no guest snapshots."""
 
 import difflib
 import struct
@@ -80,6 +80,9 @@ def extract(cpu, log):
 
 def programs():
     tail = bytes.fromhex("0018 0019 001a 001b 001c 001d 001e 001f")
+    movem = winuae.words("irq-movem")
+    yield "movem-post", "4e71 " * 600 + movem, tail
+    yield "movem-indirect", "4e71 " * 600 + movem.replace("4cdf", "4cd7"), tail
     for chip in ("a", "b"):
         for count in (3, 4):
             words = winuae.words("irq-" + chip).split()
@@ -95,8 +98,10 @@ def cases(run, tmp, baseline, observer):
         if not plain or plain != cpu:
             raise ValueError("Observer changed dispatches")
         # Zero-based raw dispatch ordinals. The STOP itself is row 608.
-        wake = 623 if case.endswith("3") else 626
-        if stop.transitions(log.splitlines()) != [0, 609, wake]:
+        expected = [0]
+        if not case.startswith("movem"):
+            expected.extend([609, 623 if case.endswith("3") else 626])
+        if stop.transitions(log.splitlines()) != expected:
             raise ValueError(f"{case}: unexpected STOP latch interval")
         yield case, list(extract(cpu, log))
 
