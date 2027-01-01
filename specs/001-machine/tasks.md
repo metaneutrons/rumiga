@@ -6,12 +6,12 @@ reviewed changes. [Verification](verification.md) defines the tests.
 
 ## M1 Board bench
 
-- [ ] T001 [US1] Establish the portable workspace in `Cargo.toml`, `rust-toolchain.toml` and `crates/rumiga-signals/src/lib.rs` with checked tick and lane tests.
-- [ ] T002 [US1] Add stock, expanded and invalid population cases in `crates/rumiga-core/tests/catalog.rs`. Implement validated descriptors in `crates/rumiga-core/src/catalog.rs`.
-- [ ] T003 [US1] Test overlays, aliases, byte lanes and slow RAM in `crates/rumiga-gary/src/lib.rs` and `crates/rumiga-memory/src/lib.rs`.
-- [ ] T004 [US2] Drive a scripted requester from `crates/rumiga-core/tests/bench.rs` through the scalar scheduler in `crates/rumiga-core/src/fabric.rs`. Exercise residues, partitions and overflow.
-- [ ] T005 [US3] Test failure atomicity, dirty media and replay in `crates/rumiga-core/tests/session.rs`. Implement the controller and checked state in `crates/rumiga-core/src/controller.rs` and `crates/rumiga-core/src/state.rs`.
-- [ ] T006 [US3] Check storage bounds and host allocations in `tools/conformance/tests/storage.rs`. Run portable gates and SC-01.
+- [x] T001 [US1] Establish the portable workspace in `Cargo.toml`, `rust-toolchain.toml` and `crates/rumiga-signals/src/lib.rs` with checked tick and lane tests.
+- [x] T002 [US1] Add stock, expanded and invalid population cases in `crates/rumiga-core/tests/catalog.rs`. Implement validated descriptors in `crates/rumiga-core/src/catalog.rs`.
+- [x] T003 [US1] Test overlays, aliases, byte lanes and slow RAM in `crates/rumiga-gary/tests/selects.rs` and `crates/rumiga-memory/tests/lanes.rs`.
+- [x] T004 [US2] Drive a scripted requester from `crates/rumiga-core/tests/bench.rs` through the scalar scheduler in `crates/rumiga-core/src/fabric.rs`. Exercise residues, partitions and overflow.
+- [x] T005 [US3] Test failure atomicity, dirty media and replay in `crates/rumiga-core/tests/session.rs`. Implement the controller and checked state in `crates/rumiga-core/src/controller.rs` and `crates/rumiga-core/src/state.rs`.
+- [x] T006 [US3] Check storage bounds and host allocations in `tools/conformance/tests/storage.rs`. Run portable gates and SC-01.
 
 ## M2 CPU decision
 

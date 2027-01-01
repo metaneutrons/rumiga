@@ -1,0 +1,179 @@
+use crate::{Error, Input, Interval, MachineState, Prepared, Tick};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Stopped,
+    Running,
+    Suspended,
+}
+
+/// Local to a single controller. Never part of machine state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Generation(u64);
+
+struct Session<'a> {
+    machine: MachineState<'a>,
+    paused: bool,
+}
+
+#[derive(Default)]
+pub struct MachineController<'a> {
+    session: Option<Session<'a>>,
+    generation: Generation,
+}
+
+impl<'a> MachineController<'a> {
+    #[must_use]
+    pub const fn mode(&self) -> Mode {
+        match &self.session {
+            None => Mode::Stopped,
+            Some(s) if s.paused => Mode::Suspended,
+            Some(_) => Mode::Running,
+        }
+    }
+
+    #[must_use]
+    pub const fn generation(&self) -> Generation {
+        self.generation
+    }
+
+    const fn check(&self, id: Generation) -> Result<(), Error> {
+        if self.generation.0 == id.0 {
+            Ok(())
+        } else {
+            Err(Error::StaleGeneration)
+        }
+    }
+
+    /// Reserve an exclusive cut. Dropping this guard cancels the change.
+    /// No candidate storage is consumed until all checks have succeeded.
+    ///
+    /// # Errors
+    /// Rejects stale requests, unretained dirty media and exhausted generations.
+    pub fn change(&mut self, id: Generation) -> Result<Change<'_, 'a>, Error> {
+        self.check(id)?;
+        if self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.machine.dirty.is_some())
+        {
+            return Err(Error::DirtyMedia);
+        }
+        let next = id.0.checked_add(1).ok_or(Error::GenerationOverflow)?;
+        Ok(Change {
+            controller: self,
+            next: Generation(next),
+        })
+    }
+
+    /// # Errors
+    /// Requires a stopped controller and an available generation.
+    pub fn start(&mut self, board: Prepared<'a>) -> Result<Generation, Error> {
+        if self.session.is_some() {
+            return Err(Error::InvalidTransition);
+        }
+        Ok(self.change(self.generation)?.activate(board).generation)
+    }
+
+    /// Stop and hand the entire machine to the caller, including dirty bytes.
+    ///
+    /// # Errors
+    /// Requires a current live session.
+    pub fn stop(&mut self, id: Generation) -> Result<MachineState<'a>, Error> {
+        self.check(id)?;
+        self.session
+            .take()
+            .map(|s| s.machine)
+            .ok_or(Error::InvalidTransition)
+    }
+
+    /// # Errors
+    /// Only a running session may be suspended.
+    pub fn suspend(&mut self) -> Result<Tick, Error> {
+        let s = self
+            .session
+            .as_mut()
+            .filter(|s| !s.paused)
+            .ok_or(Error::InvalidTransition)?;
+        s.paused = true;
+        Ok(s.machine.fabric.now)
+    }
+
+    /// # Errors
+    /// Only a suspended session may be resumed.
+    pub fn resume(&mut self) -> Result<(), Error> {
+        let s = self
+            .session
+            .as_mut()
+            .filter(|s| s.paused)
+            .ok_or(Error::InvalidTransition)?;
+        s.paused = false;
+        Ok(())
+    }
+
+    /// # Errors
+    /// State views are only available at suspended cuts.
+    pub fn capture(&self) -> Result<&MachineState<'a>, Error> {
+        self.session
+            .as_ref()
+            .filter(|s| s.paused)
+            .map(|s| &s.machine)
+            .ok_or(Error::InvalidTransition)
+    }
+
+    /// # Errors
+    /// Rejects stale generations, stopped boards, late input and a full slot.
+    pub fn schedule(&mut self, id: Generation, at: Tick, input: Input) -> Result<(), Error> {
+        self.check(id)?;
+        self.session
+            .as_mut()
+            .ok_or(Error::InvalidTransition)?
+            .machine
+            .fabric
+            .schedule(at, input)
+    }
+
+    /// # Errors
+    /// Requires a running session and a representable end tick.
+    pub fn run_for(&mut self, ticks: u64) -> Result<Interval, Error> {
+        self.session
+            .as_mut()
+            .filter(|s| !s.paused)
+            .ok_or(Error::InvalidTransition)?
+            .machine
+            .advance(ticks)
+    }
+}
+
+/// Only a clean machine can be displaced. Return its entire backing buffer for reuse.
+#[must_use = "use the new generation and reclaim retired storage"]
+pub struct Activation<'a> {
+    pub generation: Generation,
+    pub retired_ram: Option<&'a mut [u8]>,
+}
+
+pub struct Change<'s, 'a> {
+    controller: &'s mut MachineController<'a>,
+    next: Generation,
+}
+
+impl<'a> Change<'_, 'a> {
+    /// Start a fresh session or cold-replace the active board.
+    pub fn activate(self, board: Prepared<'a>) -> Activation<'a> {
+        self.commit(board.0, false)
+    }
+
+    /// A restored continuation always starts suspended.
+    pub fn restore(self, saved: MachineState<'a>) -> Activation<'a> {
+        self.commit(saved, true)
+    }
+
+    fn commit(self, machine: MachineState<'a>, paused: bool) -> Activation<'a> {
+        let old = self.controller.session.replace(Session { machine, paused });
+        self.controller.generation = self.next;
+        Activation {
+            generation: self.next,
+            retired_ram: old.map(|s| s.machine.ram),
+        }
+    }
+}

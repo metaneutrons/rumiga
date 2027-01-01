@@ -1,0 +1,24 @@
+// WinUAE 877cde8b, memory.cpp map_overlay and map_banks for kickmem and bogomem.
+//! PAL OCS, non-JIT, 24-bit, 512 KiB chip, 256 KiB ROM, no bogo aliasing.
+use rumiga_gary::{
+    Select::{Chip, Rom, Slow},
+    decode,
+};
+#[test]
+fn overlay_aliases_and_external_pins() {
+    for base in [0, 0x08_0000, 0x10_0000, 0x18_0000] {
+        assert_eq!(decode(base + 2, true, false), Some(Rom(2)));
+        assert_eq!(decode(base + 2, false, false), Some(Chip(2)));
+    }
+    for base in [0xf8_0000, 0xfc_0000, 0x1fc_0000] {
+        assert_eq!(decode(base + 0x34, false, false), Some(Rom(0x34)));
+    }
+    assert_eq!(decode(0x20_0000, false, false), None);
+}
+#[test]
+fn the_expansion_has_its_own_select() {
+    assert_eq!(decode(0xc0_0000, false, false), None);
+    assert_eq!(decode(0xc0_0000, false, true), Some(Slow(0)));
+    assert_eq!(decode(0xc7_fffe, true, true), Some(Slow(0x7fffe)));
+    assert_eq!(decode(0xc8_0000, true, true), None);
+}

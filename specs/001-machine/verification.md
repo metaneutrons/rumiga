@@ -1,6 +1,6 @@
 # How to qualify a machine
 
-All runs described here are planned. Record source inspection separately
+Qualification targets extend beyond the implemented board bench. Record source inspection separately
 from execution. Keep synthetic fixtures, assertions and small authorized
 inputs in the repository. Keep private captures local and regenerable.
 
@@ -20,6 +20,24 @@ neighbor that would reject an overbroad fix.
 | Continuation | Restore at each legal fence of short cases and sampled cuts of long cases | Exact future event and output suffix plus final device state, including dirty media |
 | Integration | Unforced cold execution with recorded external inputs | Matched observables at identical origins, separately for each reference |
 | Portability | Same fixtures across portable and host builds | Identical canonical records, bounded memory and zero steady allocation |
+
+## M1 bench scope
+
+The memory select tests use source inspection of [WinUAE memory.cpp at
+877cde8b](https://github.com/tonioni/WinUAE/blob/877cde8bb3df2c141b5c0847f40da7ca04b30189/memory.cpp#L2881-L2954)
+and [slow RAM mapping](https://github.com/tonioni/WinUAE/blob/877cde8bb3df2c141b5c0847f40da7ca04b30189/memory.cpp#L3248-L3257).
+Use a 24-bit non-JIT OCS board, a mirrored 256 KiB ROM and no slow RAM
+aliasing. No-select and read-only responses are bench diagnostics. They
+make no prediction about floating data lines or CPU-visible exceptions.
+The [clock tests](../../crates/rumiga-signals/tests/clock.rs) check arithmetic
+and partition invariance. The first E edge at tick 40 is a fixture origin.
+
+The host binds a single pending stimulus and RAM slices. A change guard
+borrows the controller exclusively. Dropping the guard cancels activation.
+Dirty input blocks replacement. Stopping transfers the complete state to the
+host. ROM identity uses full byte equality. The bench exercises in-memory
+continuations only. Hardware reset, writable drives and state codecs require
+their own later evidence.
 
 ## Public suite
 

@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/rumiga-*", "tools/conformance"]
+
+[workspace.package]
+version = "1.0.0-dev.1"
+edition = "2024"
+rust-version = "1.97.0"
+license = "GPL-3.0-only"
+repository = "https://github.com/metaneutrons/rumiga"
+publish = false
+readme = "README.md"
+keywords = ["amiga", "emulator", "m68k"]
+categories = ["emulators"]
+
+[workspace.dependencies]
+rumiga-signals = { path = "crates/rumiga-signals" }
+rumiga-gary = { path = "crates/rumiga-gary" }
+rumiga-memory = { path = "crates/rumiga-memory" }
+rumiga-core = { path = "crates/rumiga-core" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }

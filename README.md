@@ -1,13 +1,36 @@
 # Rumiga
 
-A portable, deterministic Amiga motherboard simulator in Rust. This is the
-design tree for Rumiga 1.0.0.
-There is no executable or supported machine yet.
+A portable Amiga motherboard simulator in Rust, in development for 1.0.0.
+There is no bootable emulator yet.
 
-**Start with [the design](specs/001-machine/plan.md).** The first target is a PAL
-A500 with a 68000, OCS, 512 KiB Chip RAM and no expansion. A second population
-with slow RAM will exercise runtime reconfiguration. A small EC020 experiment
-must expose any dependence on 68000 timing assumptions early.
+## Run the A500 bench
+
+With Rustup installed, run the following from the repository root.
+Cargo selects the pinned compiler. The tests use synthetic ROM contents.
+
+```sh
+cargo test --locked -p rumiga-core --test session
+cargo test --locked --workspace
+cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
+```
+
+The [board tests](crates/rumiga-core/tests/bench.rs) drive memory selects
+and the overlay line at explicit ticks. The [session tests](crates/rumiga-core/tests/session.rs)
+switch between 512 KiB Chip RAM alone and the same board with 512 KiB
+slow RAM. Restore repeats a pending read across an E-clock edge.
+The [storage tests](tools/conformance/tests/storage.rs) rotate two caller-owned
+buffers and measure allocations. The hardware crates have no allocator or OS
+dependency. The allocation counter is confined to the host test package.
+
+Timing here is synthetic. The requester supplies strobe times, one pending
+input at a time. No CPU, arbitration, drive or CIA is simulated. The dirty
+medium fixture preserves supplied bytes across rejected changes. Persistence
+and media writes are outside this bench.
+
+## Architecture
+
+Start with [the design](specs/001-machine/plan.md). The first qualification
+target is a PAL A500 with a 68000, OCS, 512 KiB Chip RAM and no expansion.
 
 | Question | Authority |
 | --- | --- |
