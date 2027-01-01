@@ -95,7 +95,8 @@ pub(crate) struct Engine {
     failed: bool,
 }
 
-struct Port<'s, 'a> {
+struct Port<'s, 'a, V> {
+    video: V,
     machine: &'s mut MachineState<'a>,
     config: Probe,
     trace: &'s mut Trace,
@@ -103,11 +104,17 @@ struct Port<'s, 'a> {
 }
 
 impl MachineState<'_> {
-    pub(crate) fn connect(&mut self, config: Probe, trace: &mut Trace) -> Result<Tick, Error> {
+    pub(crate) fn connect(
+        &mut self,
+        config: Probe,
+        trace: &mut Trace,
+        video: impl FnMut(Tick, u16),
+    ) -> Result<Tick, Error> {
         if self.engine.is_some() || self.fabric.busy() {
             return Err(Error::InvalidTransition);
         }
         let mut port = Port {
+            video,
             machine: self,
             config,
             trace,
@@ -126,12 +133,17 @@ impl MachineState<'_> {
         }
         Ok(self.fabric.now)
     }
-    pub(crate) fn cpu_step(&mut self, trace: &mut Trace) -> Result<Step, Error> {
+    pub(crate) fn cpu_step(
+        &mut self,
+        trace: &mut Trace,
+        video: impl FnMut(Tick, u16),
+    ) -> Result<Step, Error> {
         let mut engine = self.engine.take().ok_or(Error::InvalidTransition)?;
         let result = if engine.failed {
             Err(Error::InvalidTransition)
         } else {
             let mut port = Port {
+                video,
                 machine: self,
                 config: engine.config,
                 trace,
@@ -147,7 +159,7 @@ impl MachineState<'_> {
     }
 }
 
-impl Port<'_, '_> {
+impl<V: FnMut(Tick, u16)> Port<'_, '_, V> {
     fn drive_word(&mut self, select: Select, lanes: Lanes, write: Option<u16>) -> u16 {
         match self.machine.strobe_word(select, lanes, write) {
             Reply::Data(value) => value,
@@ -218,13 +230,13 @@ impl Port<'_, '_> {
     }
 }
 
-impl Pins for Port<'_, '_> {
+impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
     fn idle(&mut self, dt: u64) {
         if self.fault.is_none() {
             let mut last = self.machine.fabric.io.pins();
             self.fault = self
                 .machine
-                .advance_observed(dt, |tick, io, interrupts| {
+                .advance_observed(dt, &mut self.video, |tick, io, interrupts| {
                     self.trace.dispatch_interrupts = Some(interrupts);
                     let pins = io.pins();
                     self.trace.change(tick, last, pins);

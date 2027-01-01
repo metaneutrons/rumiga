@@ -1,5 +1,6 @@
-"""Offline checks for media, inputs and the two reserved workloads."""
+"""Offline checks for media, inputs, holdouts and raw video comparison."""
 
+import io
 import os
 import shutil
 import sys
@@ -10,6 +11,31 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cold
+import denise
+
+
+class VideoTests(unittest.TestCase):
+    def test_last_dot_of_second_row_is_observed(self):
+        image = bytes(denise.FIELD * 2)
+        with patch("sys.stdout", new_callable=io.StringIO) as log:
+            self.assertEqual(denise.verdict("case", "ref", image, image), 0)
+            self.assertEqual(
+                denise.verdict("case", "ref", image, image[:-1] + b"\x80"), 1
+            )
+            self.assertIn("x=751 y=571 VPOS=311", log.getvalue())
+        with self.assertRaises(ValueError):
+            denise.verdict("case", "ref", image[:-2], image)
+
+    def test_field_framing(self):
+        field = b"probe\n" + bytes(denise.FIELD)
+        for data in (field[:-1], field + b"!", b"wrong\n" + field):
+            with (
+                patch.object(
+                    denise.bitplanes, "programs", return_value=[("probe", "")]
+                ),
+                self.assertRaises(ValueError),
+            ):
+                list(denise.candidate(data))
 
 
 class CaseTests(unittest.TestCase):

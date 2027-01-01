@@ -16,6 +16,7 @@ cargo test --locked --test drive --test dmal --test serial --test disk --test df
 cargo test --locked --test sequencer --test copper_bus --test copper
 cargo test --locked --test blits --test blitter_bus --test blitter
 cargo test --locked --test playfield --test bitplane_bus --test bitplanes
+cargo test --locked --test shifters --test video --test denise
 python3 -IB tools/conformance/references/test_cases.py
 cargo test --locked --workspace
 cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
@@ -63,7 +64,13 @@ The [bitplane probes](tools/conformance/cases/bitplanes/README.md) cover
 OCS low and high resolution, signed modulos and bus contention with the
 CPU, Copper and Blitter. All 46 programs match WinUAE on the measured
 streams. FS-UAE starts the first fetch one PAL line later in the basic
-case. Denise pixel output and sprites are still pending.
+case.
+
+The [Denise probes](tools/conformance/cases/denise/README.md) compare
+every pixel of the first PAL field, including the borders. All 44 fields
+match WinUAE and 38 match FS-UAE. The board emits a 12-bit RGB value
+every two ticks. The host chooses how to store or display it. Sprite
+DMA, sprite mixing and collisions remain pending.
 
 The [workload definitions](tools/conformance/cases/README.md)
 freeze five private runs and two independent holdouts. Full raster-driven

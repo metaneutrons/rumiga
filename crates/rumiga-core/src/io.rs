@@ -28,6 +28,7 @@ const STOP: usize = 2 * SETUP;
 pub struct Io {
     cia: [Cia; 2],
     pub(crate) raster: rumiga_agnus::Raster,
+    pub(crate) denise: rumiga_denise::Denise,
     pub(crate) bitplanes: rumiga_agnus::Bitplanes,
     pub(crate) blitter: rumiga_agnus::Blitter,
     pub(crate) cpu_wait: u8,
@@ -164,13 +165,16 @@ impl Io {
         write: Option<u16>,
         medium: Option<&crate::Medium<'_>>,
     ) -> Reply {
+        if let (Lanes::Both, Some(value)) = (lanes, write) {
+            // A single strobe reaches both chips even for shared registers.
+            let display = self.denise.write(reg, value);
+            let dma = self.bitplanes.write(reg, value);
+            if display || dma || self.blitter.write(reg, value) {
+                return Reply::Applied;
+            }
+        }
         match (reg, lanes, write) {
             (0x002, Lanes::Both, None) => Reply::Data(self.control.value() | self.blitter.status()),
-            (_, Lanes::Both, Some(value))
-                if self.blitter.write(reg, value) || self.bitplanes.write(reg, value) =>
-            {
-                Reply::Applied
-            }
             (0x096, Lanes::Both, Some(command)) => {
                 self.control.write(command);
                 Reply::Applied

@@ -13,8 +13,8 @@ FS_EVENT = "fetch"
 FS_DETAIL = frozenset()
 
 
-def programs():
-    for line in (HERE.parent / "roms/bitplanes.txt").read_text().splitlines():
+def programs(suite=EXAMPLE):
+    for line in (HERE.parent / f"roms/{suite}.txt").read_text().splitlines():
         name, pad, words = line.split(" ", 2)
         head, tail = words.split(" / ")
         yield name, head + " " + "4e71 " * int(pad) + tail

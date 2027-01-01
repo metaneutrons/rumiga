@@ -107,6 +107,30 @@ pointer modulo 512 KiB and blocks the CPU in that slot. Disabling DMA
 leaves accepted transfers in flight. Preserve the staged register writes,
 window latches, fetch position, outstanding selection and grant on restore.
 
+### PAL OCS playfield output
+
+The [Denise probes](../../../tools/conformance/cases/denise/README.md)
+exercise the chip path through the raw RGB output. Deliver a committed
+Agnus word to the corresponding BPLxDAT input at the RAM strobe. The
+CPU and Copper strobes reach the same latches. DIWSTRT, DIWSTOP and
+BPLCON0 reach both chips. Denise owns the horizontal DIW comparison,
+the shifters and palette. Agnus alone decides which memory words arrive.
+
+A BPL1DAT strobe stages a group of up to six 16-bit words. The previous
+group can still be shifting. Compare each BPLCON1 nibble separately
+against the low horizontal counter bits. Load odd and even shifters
+independently and shift most significant bit first. Hires consumes one
+bit per dot, Lores one per two dots. Palette lookup happens at output.
+Keep pending register strobes, both word groups, the partial shift,
+window and HAM color in machine state.
+
+The controller supplies a synchronous sink for reset, instruction and
+scripted intervals. Each dot has an exclusive end tick and a 12-bit
+$0RGB value before host conversion. Emit the previous dot before applying
+a coincident new write. Continue to clock Denise even without a sink.
+The sink, field buffer, projection and line doubling belong to the host.
+Blanking and sync are outside this active-image comparison.
+
 ### PAL OCS Blitter
 
 Use the [cold Blitter probes](../../../tools/conformance/cases/blitter/README.md)

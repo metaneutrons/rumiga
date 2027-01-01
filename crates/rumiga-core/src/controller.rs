@@ -187,8 +187,21 @@ impl<'a> MachineController<'a> {
         config: crate::probe::Probe,
         trace: &mut crate::probe::Trace,
     ) -> Result<Tick, Error> {
+        self.connect_with_video(id, config, trace, |_, _| {})
+    }
+
+    /// Deliver the video dots produced during reset vector and prefetch cycles.
+    /// # Errors
+    /// Same as [`Self::connect`].
+    pub fn connect_with_video(
+        &mut self,
+        id: Generation,
+        config: crate::probe::Probe,
+        trace: &mut crate::probe::Trace,
+        video: impl FnMut(Tick, u16),
+    ) -> Result<Tick, Error> {
         self.check(id)?;
-        self.running()?.connect(config, trace)
+        self.running()?.connect(config, trace, video)
     }
 
     /// # Errors
@@ -197,7 +210,18 @@ impl<'a> MachineController<'a> {
         &mut self,
         trace: &mut crate::probe::Trace,
     ) -> Result<crate::probe::Step, Error> {
-        self.running()?.cpu_step(trace)
+        self.step_cpu_with_video(trace, |_, _| {})
+    }
+
+    /// Deliver each Hires dot as (end tick, RGB4) while the CPU runs.
+    /// # Errors
+    /// Same as [`Self::step_cpu`].
+    pub fn step_cpu_with_video(
+        &mut self,
+        trace: &mut crate::probe::Trace,
+        video: impl FnMut(Tick, u16),
+    ) -> Result<crate::probe::Step, Error> {
+        self.running()?.cpu_step(trace, video)
     }
 
     /// # Errors
@@ -222,11 +246,22 @@ impl<'a> MachineController<'a> {
     /// # Errors
     /// Requires a running session and a representable end tick.
     pub fn run_for(&mut self, ticks: u64) -> Result<Interval, Error> {
+        self.run_for_with_video(ticks, |_, _| {})
+    }
+
+    /// Deliver each Hires dot as (end tick, RGB4) during a scripted interval.
+    /// # Errors
+    /// Same as [`Self::run_for`].
+    pub fn run_for_with_video(
+        &mut self,
+        ticks: u64,
+        video: impl FnMut(Tick, u16),
+    ) -> Result<Interval, Error> {
         let machine = self.running()?;
         if machine.engine.is_some() {
             return Err(Error::InvalidTransition);
         }
-        machine.advance(ticks)
+        machine.advance_observed(ticks, video, |_, _, _| {})
     }
 }
 

@@ -25,5 +25,6 @@ pub fn rom(pc: u32, words: &str) -> Vec<u8> {
 pub mod bitplanes;
 pub mod blitter;
 pub mod copper;
+pub mod denise;
 pub mod df0;
 pub mod pal;

@@ -80,13 +80,10 @@ impl Fabric {
 }
 
 impl MachineState<'_> {
-    pub(crate) fn advance(&mut self, ticks: u64) -> Result<Interval, Error> {
-        self.advance_observed(ticks, |_, _, _| {})
-    }
-
     pub(crate) fn advance_observed(
         &mut self,
         ticks: u64,
+        mut video: impl FnMut(Tick, u16),
         mut observe: impl FnMut(Tick, &Io, (u16, u16)),
     ) -> Result<Interval, Error> {
         let end = self.fabric.now.after(ticks).ok_or(Error::TimeOverflow)?;
@@ -99,6 +96,12 @@ impl MachineState<'_> {
             self.fabric.now.0 += 1;
             let now = self.fabric.now;
             result.e_edges += u64::from(now.0.is_multiple_of(E_PERIOD));
+            // Emit the completed dot before accepting bus strobes on this edge.
+            if now.0.is_multiple_of(2) {
+                let phase = rumiga_agnus::Pal::from_reset(Tick(now.0 - 2));
+                let dot = u16::try_from(phase.0 / 2).expect("PAL horizontal phase");
+                video(now, self.fabric.io.denise.clock(dot));
+            }
             self.fabric.io.tick(now);
             // The drive disconnects before the next possible cell sample.
             if self.fabric.pending == Some((now, Input::Eject)) {
@@ -149,6 +152,8 @@ impl MachineState<'_> {
         let planes = io.bitplanes.view();
         if let Some(fetch) = planes.fetch {
             io.chip_latch = fetch.data;
+            io.denise
+                .write(0x110 + 2 * u16::from(fetch.plane - 1), fetch.data);
         }
         let reserved = planes.grant.is_some() || io.dma.pending().is_some();
         io.copper.clock(
