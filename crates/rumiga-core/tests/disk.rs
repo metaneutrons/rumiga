@@ -136,7 +136,8 @@ fn write_preserves_unaligned_neighbors_and_restores_mid_word() {
     let partial = saved.dirty_medium().unwrap()[0];
     let finish = |c: &mut MachineController<'_>| {
         c.resume().unwrap();
-        c.run_for(1866 - 454).unwrap();
+        // First available transmit edge is 112. The 32nd is 1848.
+        c.run_for(1863 - 454).unwrap();
         assert_eq!(c.pins().unwrap().intreq, 0);
         c.run_for(1).unwrap();
         assert_eq!(c.pins().unwrap().intreq, 2);
@@ -164,13 +165,16 @@ fn sync_match_and_read_to_clear_byte_do_not_consume_fifo() {
     put(&mut c, 9, 0xdf_f024, 0x8003);
     assert_eq!(read(&mut c, 10, 0xdf_f010), 0x500);
     assert_eq!(read(&mut c, 11, 0xdf_f002), 0x210);
-    assert_eq!(read(&mut c, 899, 0xdf_f01a), 0xd089);
-    assert_eq!(read(&mut c, 900, 0xdf_f01a), 0x5089);
-    assert_eq!(read(&mut c, 906, 0xdf_f01e), 0);
-    assert_eq!(read(&mut c, 907, 0xdf_f01e), 0x1000);
-    assert_eq!(read(&mut c, 1795, 0xdf_f01a), 0xc0bc);
+    // The drive delivers the sixteenth pulse at 899. The receive
+    // window closes at 9 + 16 * 56, six ticks later.
+    assert_eq!(read(&mut c, 899, 0xdf_f01a), 0xc044);
+    assert_eq!(read(&mut c, 905, 0xdf_f01a), 0xd089);
+    assert_eq!(read(&mut c, 906, 0xdf_f01a), 0x5089);
+    assert_eq!(read(&mut c, 912, 0xdf_f01e), 0);
+    assert_eq!(read(&mut c, 913, 0xdf_f01e), 0x1000);
+    assert_eq!(read(&mut c, 1801, 0xdf_f01a), 0xc0bc);
     assert_eq!(c.pins().unwrap().disk_word, Some(0x4abc));
-    put(&mut c, 1796, 0xdf_f024, 0x4000);
+    put(&mut c, 1802, 0xdf_f024, 0x4000);
     c.run_for(3000).unwrap();
     assert_eq!(c.pins().unwrap().disk_word, None);
     assert_eq!(c.pins().unwrap().intreq, 0x1000);
@@ -207,11 +211,12 @@ fn scheduled_eject_disconnects_before_a_cell_and_keeps_writeback() {
     let id = c.generation();
     put(&mut c, 6, 0xdf_f024, 0xc002);
     put(&mut c, 7, 0xdf_f024, 0xc002);
-    c.schedule(id, Tick(171), Input::Eject).unwrap();
+    // The second transmit edge falls at 3 * 56, independent of motor phase.
+    c.schedule(id, Tick(168), Input::Eject).unwrap();
     assert!(matches!(c.eject(id), Err(Error::InvalidTransition)));
     assert_eq!(
-        c.run_for(164).unwrap().observation,
-        Some((Tick(171), Reply::Applied))
+        c.run_for(161).unwrap().observation,
+        Some((Tick(168), Reply::Applied))
     );
     c.run_for(2200).unwrap();
     assert_eq!(
@@ -225,5 +230,75 @@ fn scheduled_eject_disconnects_before_a_cell_and_keeps_writeback() {
     let retired = c.eject(id).unwrap();
     assert!(retired.dirty());
     assert_eq!(retired.words()[0], 0xbfff);
-    assert_eq!(c.pins().unwrap().intreq, 0);
+    // WinUAE disk_doupdate_write completes even with no selected drive.
+    assert_eq!(c.pins().unwrap().intreq, 2);
+}
+
+// HRM 3rd ed., chapter 8 ADKCON.FAST. A 4-us window includes two DD cells.
+// WinUAE 877cde8b DISK_start, FS-UAE 3.2.35 DISK_start clear the fractional
+// receiver clock on the second enable, retaining word alignment.
+#[test]
+fn receiver_rate_and_restart_leave_spindle_untouched() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut image = vec![0; DISK_WORDS];
+    image[0] = 0x6184;
+    for fast in [false, true] {
+        let mut c = bench(&rom, &mut ram, Medium::protected(&image).unwrap());
+        if !fast {
+            put(&mut c, 6, 0xdf_f09e, 0x100);
+        }
+        put(&mut c, 7, 0xdf_f024, 0x8001);
+        put(&mut c, 24, 0xdf_f024, 0x8001);
+        let byte = if fast { 448 } else { 896 };
+        assert_eq!(read(&mut c, 23 + byte, 0xdf_f01a) & 0x8000, 0);
+        assert_eq!(
+            read(&mut c, 24 + byte, 0xdf_f01a) & 0x80ff,
+            if fast { 0x8061 } else { 0x80da }
+        );
+        assert_eq!(c.drive().unwrap().position(), ((byte / 56) as usize, 21));
+        assert_eq!(read(&mut c, 39 + 2 * byte, 0xdf_f01e) & 2, 0);
+        assert_eq!(read(&mut c, 40 + 2 * byte, 0xdf_f01e) & 2, 2);
+    }
+}
+
+// Last raw cell, index wrap, and a pending DKRD transition in the
+// six-tick interval between the spindle edge and the receiver edge.
+#[test]
+fn cold_angle_and_unshifted_pulse_survive_restore() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut spare = ram.clone();
+    let mut image = vec![0; DISK_WORDS];
+    let words = rumiga_core::TRACK_WORDS;
+    image[words - 1] = 1;
+    let mut board = Prepared::new(A500[0], &rom, &mut ram).unwrap();
+    assert_eq!(board.set_disk_cell(0), Err(Error::DriveEmpty));
+    let mut board = board.with_disk(Medium::protected(&image).unwrap());
+    board.set_disk_cell(words * 16 - 1).unwrap();
+    assert_eq!(board.set_disk_cell(words * 16), Err(Error::DiskPosition));
+    let mut c = MachineController::default();
+    let id = c.start(board).unwrap();
+    assert_eq!(c.drive().unwrap().position(), (words * 16 - 1, 0));
+    put(&mut c, 1, 0xbf_d100, 0x7f00);
+    put(&mut c, 2, 0xbf_d300, 0xff00);
+    put(&mut c, 3, 0xbf_d100, 0x7700);
+    put(&mut c, 4, 0xdf_f096, 0x8210);
+    put(&mut c, 5, 0xdf_f09e, 0x8100);
+    put(&mut c, 8, 0xdf_f024, 0x8002);
+    put(&mut c, 9, 0xdf_f024, 0x8002);
+    c.run_for(52).unwrap();
+    assert_eq!(c.drive().unwrap().position(), (0, 2));
+    c.suspend().unwrap();
+    let saved = c.capture().unwrap().copy_into(&rom, &mut spare).unwrap();
+    let finish = |c: &mut MachineController<'_>| {
+        c.resume().unwrap();
+        assert_eq!(read(c, 457, 0xdf_f01a) & 0x80ff, 0x8080);
+        c.run_for(448).unwrap();
+        assert_eq!(c.pins().unwrap().disk_word, Some(0x8000));
+        c.suspend().unwrap();
+    };
+    finish(&mut c);
+    let _retired = c.change(id).unwrap().restore(saved);
+    finish(&mut c);
 }

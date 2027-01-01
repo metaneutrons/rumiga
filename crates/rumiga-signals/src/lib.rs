@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 pub const TICKS_PER_CCK: u8 = 8;
 pub const CCK: u64 = TICKS_PER_CCK as u64;
+/// Nominal raw DD cell at PAL speed. ADKCON selects the receiver divisor.
+pub const DD_CELL: u8 = 7 * TICKS_PER_CCK;
 pub const E_PERIOD: u64 = 5 * CCK;
 
 #[derive(Debug, Default, PartialEq, Eq, PartialOrd, Ord, Clone, Copy)]

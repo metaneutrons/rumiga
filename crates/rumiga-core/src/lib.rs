@@ -21,6 +21,7 @@ pub enum Error {
     StaleGeneration,
     DirtyMedia,
     DiskCapacity,
+    DiskPosition,
     DriveOccupied,
     DriveEmpty,
     Late,

@@ -73,6 +73,13 @@ Protected media share immutable storage. Each writable surface set needs
 one exclusive buffer and another of the same size for a snapshot.
 `copy_with_disk` checks both capacities before copying RAM or media.
 
+Cold media start at the index unless the host sets an initial cell via
+`Prepared::set_disk_cell` after attaching the disk. Valid cells range from
+0 through 101343. An invalid position leaves the previous angle intact.
+The running controller has no angle setter. A snapshot retains spindle
+position and fraction, receiver phase, any pending transition and both
+serial shifts. Restoring it does not repeat cold initialization.
+
 `insert` returns the proposed medium on failure. `eject` hands the caller
 the entire surface at the current fence. A scheduled `Input::Eject`
 disconnects the disk at its tick before a coincident cell edge. The state

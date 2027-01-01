@@ -4,6 +4,7 @@ use crate::{DiskDirection, MachineState, Reply, Tick, io::Io};
 use DiskDirection::{Read, Write};
 use rumiga_agnus::{Beat, CCK, Command};
 use rumiga_memory::{sample, strobe};
+use rumiga_paula::WritePulse;
 use rumiga_signals::Lanes;
 
 #[derive(Default, Debug, Eq, PartialEq, Clone, Copy)]
@@ -122,21 +123,23 @@ impl MachineState<'_> {
         } else {
             None
         };
-        let outgoing = if channel == Some(Write) {
-            io.paula.output()
-        } else {
-            None
-        };
+        let tx = channel == Some(Write) && !io.paula.waiting();
+        let outgoing = if tx { io.paula.write_pulse(now) } else { None };
         let disk = if self.fabric.removed {
             None
         } else {
             self.disk.as_mut()
         };
-        let pulse = io.drive.tick(disk, outgoing);
+        let pulse = io
+            .drive
+            .tick(disk, outgoing.map(|p| matches!(p, WritePulse::Data(true))));
         if pulse.index {
             io.index();
         }
-        if let Some(bit) = pulse.bit {
+        let sample = io.paula.sample(!tx && pulse.bit == Some(true));
+        if matches!(outgoing, Some(WritePulse::Data(_))) {
+            io.serial(false, channel);
+        } else if !tx && let Some(bit) = sample {
             io.serial(bit, channel);
         }
         if now.0.is_multiple_of(CCK) && (io.dma.direction().is_some() || io.dma.occupied()) {

@@ -56,10 +56,20 @@ strobe. The 68000 port instead submits a request and waits for the hardware.
 ## PAL DD transfers
 
 Drive selection latches the motor. The spindle advances while deselected.
-The FAST path clocks a raw cell every seven CCK, most significant bit
-first. An index wrap drives CIA-B FLAG. The deterministic ready interval
+A raw DD cell passes every seven CCK, most significant bit first.
+An index wrap drives CIA-B FLAG. The deterministic ready interval
 uses the lower bound of WinUAE's 18-field spin-up model. A selected step
 with media present releases the disk change line. The drive has no file I/O.
+
+Paula samples DKRD independently of motor selection. Accumulate transitions
+through the closing tick of each receive window. FAST selects seven CCK,
+slow mode fourteen. The divider runs at idle. A DMA start opens a new
+window, dropping any incomplete pulse window while retaining shifted bits.
+Arming, reloading and aborting do not reset the clock. The initial DKWD
+grid is relative to power-on. Slow writes pair a blank raw cell with each
+data cell. Disconnecting the medium prevents recording without stopping
+the serializer. These are nominal digital rules. The hardware manual
+specifies the rates. Divider phase and sub-cell sampling remain hypotheses.
 
 For the [measured OCS cases](../../../tools/conformance/cases/disk/README.md),
 the second enabled DSKLEN strobe starts DMA. Disabling DSKLEN aborts

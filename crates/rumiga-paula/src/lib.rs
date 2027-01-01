@@ -2,6 +2,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 mod disk;
+pub use disk::WritePulse;
 use rumiga_signals::TICKS_PER_CCK;
 
 pub const PORTS: u16 = 1 << 3;

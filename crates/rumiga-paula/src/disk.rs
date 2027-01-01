@@ -1,10 +1,18 @@
-//! Serial disk shifter and readback. The drive supplies cell edges.
+//! Serial disk shifter and readback. DKRD pulses and sample windows are independent.
 //! `WinUAE` 877cde8b disk.cpp `wordsync_detected`, DSKBYTR and doreaddma.
 use super::{Paula, set_clear};
 use rumiga_signals::{DiskDirection, TICKS_PER_CCK};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WritePulse {
+    Gap,
+    Data(bool),
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Serial {
+    phase: u8,
+    transition: bool,
     shift: u16,
     bits: u8,
     byte: u16,
@@ -50,6 +58,10 @@ impl Paula {
     }
     pub const fn start_disk(&mut self) {
         self.clear_disk();
+        // DISK_start in both pinned references clears fractional time.
+        // Neither the word divider nor the rotating surface restarts.
+        self.serial.phase = 0;
+        self.serial.transition = false;
         self.serial.waiting = self.serial.adkcon & 0x400 != 0;
     }
     #[must_use]
@@ -80,6 +92,41 @@ impl Paula {
         }
         let value = self.serial.transmit.or_else(|| self.front())?;
         Some(value & (0x8000 >> self.serial.output) != 0)
+    }
+
+    /// DKWD uses the board oscillator even with no selected disk. In slow
+    /// mode each data bit is preceded by one raw cell without a transition.
+    #[must_use]
+    pub fn write_pulse(&self, at: rumiga_signals::Tick) -> Option<WritePulse> {
+        let period = u64::from(rumiga_signals::DD_CELL);
+        if !at.0.is_multiple_of(period) {
+            return None;
+        }
+        let bit = self.output()?;
+        Some(
+            if self.adkconr() & 0x100 == 0 && !at.0.is_multiple_of(period * 2) {
+                WritePulse::Gap
+            } else {
+                WritePulse::Data(bit)
+            },
+        )
+    }
+
+    /// Integrate DKRD pulses over a full sample window. The divider runs
+    /// through idle periods. FAST taps both halves of the slow period.
+    /// HRM 3rd ed., chapter 8, ADKCON bit 8.
+    pub const fn sample(&mut self, transition: bool) -> Option<bool> {
+        let s = &mut self.serial;
+        s.transition |= transition;
+        s.phase += 1;
+        if s.phase == 2 * rumiga_signals::DD_CELL {
+            s.phase = 0;
+        } else if s.phase != rumiga_signals::DD_CELL || s.adkcon & 0x100 == 0 {
+            return None;
+        }
+        let bit = s.transition;
+        s.transition = false;
+        Some(bit)
     }
 
     /// Returns a completed serial word. Sync realigns the following word.

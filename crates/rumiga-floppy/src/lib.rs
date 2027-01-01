@@ -7,7 +7,7 @@ use rumiga_signals::TICKS_PER_CCK;
 pub const TRACK_WORDS: usize = 6334;
 pub const TRACK_BITS: usize = TRACK_WORDS * 16;
 pub const DISK_WORDS: usize = 160 * TRACK_WORDS;
-pub const CELL: u8 = 7 * TICKS_PER_CCK;
+pub use rumiga_signals::DD_CELL as CELL;
 // Lower limit of WinUAE's randomized DSKREADY_UP_TIME. No host entropy.
 pub const READY_TICKS: u32 = 18 * 312 * 227 * TICKS_PER_CCK as u32;
 
@@ -135,6 +135,14 @@ impl Drive {
     pub const fn position(self) -> (usize, u8) {
         (self.position, self.phase)
     }
+    /// Establish the index-relative position before the motor can move.
+    #[must_use]
+    pub fn at_cell(cell: usize) -> Option<Self> {
+        (cell < TRACK_BITS).then_some(Self {
+            position: cell,
+            ..Self::default()
+        })
+    }
     pub const fn exchange(&mut self) {
         self.changed = true;
         self.spin = 0;
@@ -180,7 +188,8 @@ impl Drive {
         }
         pins
     }
-    /// Sample or replace one bit on a cell edge. Deselect leaves the spindle running.
+    /// DKWD strobes replace the cell under the head. DKRD pulses are
+    /// delivered at cell boundaries. Deselect leaves the spindle running.
     pub fn tick(&mut self, disk: Option<&mut Medium<'_>>, write: Option<bool>) -> Pulse {
         let mut pulse = Pulse::default();
         if !self.motor {
@@ -193,11 +202,14 @@ impl Drive {
             self.spin += 1;
         }
         self.phase += 1;
+        if self.selected() && (self.phase == CELL || write.is_some()) {
+            let bit = disk.bit(self.track() * TRACK_BITS + self.position, write);
+            if self.phase == CELL {
+                pulse.bit = Some(bit);
+            }
+        }
         if self.phase == CELL {
             self.phase = 0;
-            if self.selected() {
-                pulse.bit = Some(disk.bit(self.track() * TRACK_BITS + self.position, write));
-            }
             self.position += 1;
             if self.position == TRACK_BITS {
                 self.position = 0;

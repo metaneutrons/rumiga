@@ -26,6 +26,19 @@ impl<'a> Prepared<'a> {
         }))
     }
 
+    /// Optional cold insertion angle, in raw cells after the index.
+    /// No running-machine or restore path can reposition the drive.
+    ///
+    /// # Errors
+    /// An empty drive or a position beyond the track leaves the board intact.
+    pub fn set_disk_cell(&mut self, cell: usize) -> Result<(), Error> {
+        if self.0.disk.is_none() {
+            return Err(Error::DriveEmpty);
+        }
+        self.0.fabric.io.drive = crate::Drive::at_cell(cell).ok_or(Error::DiskPosition)?;
+        Ok(())
+    }
+
     #[must_use]
     pub const fn with_disk(mut self, disk: Medium<'a>) -> Self {
         self.0.disk = Some(disk);
