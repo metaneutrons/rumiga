@@ -138,7 +138,8 @@ impl Replay {
 }
 
 fn main() -> Result<(), String> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    let polled = args.next_if(|s| s == "--polled-keyboard").is_some();
     let path = args.next().ok_or("missing ROM path")?;
     let limit = args
         .next()
@@ -150,6 +151,9 @@ fn main() -> Result<(), String> {
     let mut board = MachineController::default();
     let mut machine = Prepared::new(A500[0], &rom, &mut ram).map_err(|e| format!("{e:?}"))?;
     let path = args.next().map(std::path::PathBuf::from);
+    if polled {
+        machine = machine.with_polled_keyboard();
+    }
     let mut surface;
     let mut replay = Replay::default();
     if let Some(adf) = args.next() {

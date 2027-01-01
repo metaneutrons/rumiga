@@ -14,7 +14,7 @@ fn pal_ports_and_keyboard() {
     for (name, program) in programs() {
         let (expected, bus) = window(&mut windows, name);
         assert!(bus.is_empty(), "{name} unexpected transfers {bus:?}");
-        let cpu = observe(program, false);
+        let cpu = observe(program, false, false);
         // Appendix G clocks a single bit before the first timeout. Both
         // UAE versions present a whole byte. Keep those live verdicts red.
         match name {
@@ -34,6 +34,20 @@ fn pal_ports_and_keyboard() {
         }
     }
     assert_eq!(windows.next(), None);
+}
+
+// WinUAE 877cde8b, default keyboard_mode=0. Same cold PAL programs,
+// including serialirq, noack and the two scheduled keys.
+#[test]
+fn polled_keyboard_windows() {
+    let mut windows = include_str!("../cases/ports/windows.txt")
+        .lines()
+        .peekable();
+    for (name, program) in programs() {
+        let (expected, _) = window(&mut windows, name);
+        let cpu = observe(program, false, true);
+        assert_eq!(compare(&expected, &cpu), Verdict::Exact, "{name}");
+    }
 }
 
 #[test]

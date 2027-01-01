@@ -100,7 +100,7 @@ fn events(kind: &str, x: i16, y: i16, buttons: u8) -> Vec<(Tick, Input)> {
 /// # Panics
 /// Fixture words and inputs must be valid and reach the terminal branch.
 #[must_use]
-pub fn observe(program: &str, floating: bool) -> Vec<String> {
+pub fn observe(program: &str, floating: bool, polled: bool) -> Vec<String> {
     let mut fields = program.split_whitespace();
     let kind = fields.next().unwrap();
     let x = fields.next().unwrap().parse().unwrap();
@@ -109,9 +109,11 @@ pub fn observe(program: &str, floating: bool) -> Vec<String> {
     let rom = crate::pal::program(fields);
     let mut ram = vec![0; 512 * KIB];
     let mut board = MachineController::default();
-    board
-        .start(Prepared::new(A500[0], &rom, &mut ram).unwrap())
-        .unwrap();
+    let mut machine = Prepared::new(A500[0], &rom, &mut ram).unwrap();
+    if polled {
+        machine = machine.with_polled_keyboard();
+    }
+    board.start(machine).unwrap();
     let setup = floating.then_some((
         Tick(33),
         Input::Port(GamePort::Zero, PortInput::Pullups(false)),

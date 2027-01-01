@@ -92,6 +92,18 @@ shift progress, interrupt delay and partial capacitor charge at the fence.
   CIA-A CRA bit 6 drives the handshake and resets the receive phase on
   direction changes. Keyboard timing is independent of raster strobes.
 
+For reference comparison only, a cold board may select byte polling
+instead of the wire source. Share the buffered disk line service,
+including during external sync hold, without advancing the raster. On
+every sixteenth service, present one encoded byte if acknowledged.
+The first byte is zero. Retain the same startup order and input queue.
+Ending serial output clears the wait. After 64 field wraps without
+acknowledgment, present a fresh zero and wait again. Preserve the divider
+and outstanding acknowledgment on suspend. CIA-A owns SDR, ICR and
+interrupt timing. The polled byte is immediately visible. For enabled
+serial IRQs, count two E edges beginning with the data edge of the
+next eligible E sync, including a sync coincident with the poll.
+
 See the [input cases](../../../tools/conformance/cases/ports/README.md)
 for independent reads, IRQ timing limits and divergent reference behavior.
 

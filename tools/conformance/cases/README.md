@@ -52,7 +52,9 @@ python3 -IB tools/conformance/references/boot.py --workbench --ref "$REF" --arch
 
 The first invocation of `boot.py` discovers media. The second runs the
 entire 4,000-field case. Omit `--archive` for WinUAE only. Append
-`--buffered` to select the optional DD reader. A difference in CPU,
+`--buffered` to select the optional DD reader. The independent
+`--polled-keyboard` switch selects the [byte polling control](sync/README.md#byte-polling-control).
+A difference in CPU,
 first DMA start, any first-block RAM address or write time, or video
 returns nonzero. Allow 64 GiB free under `target/`
 for the conservative recording budget. The FS-UAE video hook must leave
@@ -164,6 +166,26 @@ For a strobe at horizontal CCK `h`, the two intervals receive
 126 bits. Rumiga positions 19, 201, 156, 111 give 125. Motor start and
 two selected STEP edges then contribute the same 3, 5 and 3 transient
 bits in both runs. These are digital reference observations only.
+
+### Isolating keyboard timing
+
+With `--buffered --polled-keyboard`, the earlier keyboard IRQ matches
+WinUAE but the first CPU difference moves to CIA-A TOD. The four ADKCON
+writes now land at ticks 49,981,784, 50,001,432, 50,021,072 and 50,040,728.
+The corresponding positions 39, 225, 183 and 143 give 127 idle bits.
+The same calculation above reproduces all 7,358 writes with phase eight.
+There are still 549 timing differences. The first is now word 52 at
+$6B7A, tick 97,805,920 against 97,805,936. Matching the keyboard alone
+does not recover the reference disk phase.
+
+The combined control records 12,377,760 CPU starts and 152 disk reads.
+Field 1 is exact against both references. Fields 3,500, 3,550 and 3,560
+each differ by 134 RGB565 samples against WinUAE and 80 against FS-UAE.
+At field 4,000 the respective counts are 50 and 84. Differences are
+confined to the free-memory digits, within x 296–317 and y 19–25
+before doubling. The table above describes the default keyboard only.
+
+### Initial bus accesses
 
 The first unsupported CPU operations during bring-up were a write to
 Kickstart at $F80000 and reads at $DC0000 and $D80000 while executing

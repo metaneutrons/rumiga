@@ -235,3 +235,77 @@ fn port_replay_uses_the_next_actual_wrap() {
         Reply::Data(0x0408)
     );
 }
+
+// WinUAE 877cde8b, PAL keyboard_mode=0. Poll every 16 line
+// services. A poll just after E sync misses the current data edge.
+#[test]
+fn polled_keyboard_restores_the_ack_and_aligns_the_serial_irq() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut spare = ram.clone();
+    let mut board = MachineController::default();
+    let machine = Prepared::new(A500[0], &rom, &mut ram)
+        .unwrap()
+        .with_polled_keyboard();
+    let id = board.start(machine).unwrap();
+    let write = |v| Input::Write(0xbf_ee00, Lanes::Lower, v);
+    let icr = Input::Read(0xbf_ed00);
+    let sdr = Input::Read(0xbf_ec00);
+    assert_eq!(drive(&mut board, 1, Input::Key(0x20)), Reply::Applied);
+    assert_eq!(drive(&mut board, 27_247, icr), Reply::Data(0));
+    assert_eq!(drive(&mut board, 27_248, icr), Reply::Data(8));
+    assert_eq!(drive(&mut board, 28_000, write(0x40)), Reply::Applied);
+    board.suspend().unwrap();
+    let saved = board
+        .capture()
+        .unwrap()
+        .copy_into(&rom, &mut spare)
+        .unwrap();
+    let run = |c: &mut MachineController<'_>| {
+        c.resume().unwrap();
+        assert_eq!(drive(c, 30_000, write(0)), Reply::Applied);
+        assert_eq!(drive(c, 56_304, sdr), Reply::Data(4));
+        assert_eq!(drive(c, 56_305, icr), Reply::Data(8));
+        assert_eq!(drive(c, 57_000, write(0x40)), Reply::Applied);
+        assert_eq!(drive(c, 60_000, write(0)), Reply::Applied);
+        assert_eq!(drive(c, 85_360, sdr), Reply::Data(2));
+        assert_eq!(drive(c, 85_361, icr), Reply::Data(8));
+        assert_eq!(drive(c, 86_000, write(0x40)), Reply::Applied);
+        assert_eq!(drive(c, 89_000, write(0)), Reply::Applied);
+        assert_eq!(
+            drive(c, 90_000, Input::Write(0xbf_ed00, Lanes::Lower, 0x88)),
+            Reply::Applied
+        );
+        assert_eq!(drive(c, 114_416, sdr), Reply::Data(0xbf));
+        assert_eq!(drive(c, 114_503, icr), Reply::Data(0));
+        assert_eq!(drive(c, 114_504, icr), Reply::Data(0x88));
+        c.suspend().unwrap();
+    };
+    run(&mut board);
+    let _retired = board.change(id).unwrap().restore(saved);
+    run(&mut board);
+}
+
+// WinUAE 877cde8b custom.cpp fakehsync_handler and cia.cpp
+// CIA_hsync_posthandler. Five regular services precede the hold at HP=0.
+// Eleven more, spaced by a line from that edge, complete the first poll.
+#[test]
+fn keyboard_service_does_not_move_a_held_beam() {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut board = MachineController::default();
+    let machine = Prepared::new(A500[0], &rom, &mut ram)
+        .unwrap()
+        .with_polled_keyboard();
+    board.start(machine).unwrap();
+    assert_eq!(
+        drive(&mut board, 7416, Input::Write(0xdf_f100, Lanes::Both, 2)),
+        Reply::Applied
+    );
+    let icr = Input::Read(0xbf_ed00);
+    let beam = Input::Read(0xdf_f006);
+    assert_eq!(drive(&mut board, 9200, beam), Reply::Data(0x0500));
+    assert_eq!(drive(&mut board, 29_055, icr), Reply::Data(0));
+    assert_eq!(drive(&mut board, 29_056, icr), Reply::Data(8));
+    assert_eq!(drive(&mut board, 29_057, beam), Reply::Data(0x0500));
+}

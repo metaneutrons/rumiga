@@ -26,6 +26,14 @@ impl<'a> Prepared<'a> {
         }))
     }
 
+    /// Compare against a line-polled keyboard (`WinUAE` mode 0).
+    /// The default keyboard clocks independent CNT and SP signals.
+    #[must_use]
+    pub const fn with_polled_keyboard(mut self) -> Self {
+        self.0.fabric.io.keyboard.enable_polling();
+        self
+    }
+
     /// Opt in to the buffered DD reader used by the `WinUAE` PAL bench.
     /// The seed is a cold input, independent of the disk insertion angle.
     /// The default reader clocks physical cells from the motor edge.

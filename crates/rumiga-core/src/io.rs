@@ -30,6 +30,7 @@ pub struct Io {
     cia: [Cia; 2],
     pub(crate) ports: crate::ports::Ports,
     pub(crate) keyboard: crate::keyboard::Keyboard,
+    held_service: Option<u16>,
     pub(crate) raster: rumiga_agnus::Raster,
     pub(crate) denise: rumiga_denise::Denise,
     pub(crate) sprites: rumiga_agnus::Sprites,
@@ -82,7 +83,25 @@ impl Io {
         self.paula.external(self.cia[0].irq(), self.cia[1].irq());
     }
 
-    pub(crate) fn tick(&mut self, at: Tick) {
+    // WinUAE 877cde8b custom.cpp fakehsync_handler keeps disk and
+    // keyboard service running while the beam is stopped. This never
+    // generates a hardware sync edge, field wrap or DMA grant.
+    const fn service_due(&mut self, phase: Tick) -> bool {
+        if !self.raster.held() {
+            self.held_service = None;
+            return rumiga_agnus::Raster::line_start(phase);
+        }
+        let period = rumiga_agnus::PAL_LINE_TICKS;
+        let Some(left) = self.held_service else {
+            self.held_service = Some(period);
+            return false;
+        };
+        let due = left == 1;
+        self.held_service = Some(if due { period } else { left - 1 });
+        due
+    }
+
+    pub(crate) fn tick(&mut self, at: Tick) -> bool {
         self.history[self.next] = self.paula.level();
         self.next = (self.next + 1) % STOP;
         self.paula.tick();
@@ -92,7 +111,14 @@ impl Io {
             self.paula.strobe(signal);
             self.pot_sample(true);
         }
-        if let Some(bit) = self.keyboard.tick(self.cia[0].serial_output()) {
+        let phase = self.raster.phase(at);
+        let service = self.service_due(phase);
+        if self.keyboard.polled() {
+            if service && let Some(data) = self.keyboard.service(self.raster.field_start(phase)) {
+                let skip = rumiga_gary::cia_wait(at) >= rumiga_signals::E_PERIOD;
+                self.cia[0].receive_serial_byte(data, skip);
+            }
+        } else if let Some(bit) = self.keyboard.tick(self.cia[0].serial_output()) {
             self.cia[0].cnt_rise(bit);
         }
         let edge = cia_edge(at);
@@ -105,6 +131,7 @@ impl Io {
             self.sync(edge == rumiga_agnus::SyncEnd::Vertical, at);
         }
         self.resolve();
+        service
     }
 
     pub(crate) const fn level(&self, stopped: bool) -> u8 {
@@ -158,7 +185,11 @@ impl Io {
         let index = usize::from(!b);
         let reply = match write {
             Some(value) => {
+                let was_output = chip.serial_output();
                 if chip.write(reg, value.to_be_bytes()[index]) {
+                    if !b && was_output && !chip.serial_output() {
+                        self.keyboard.handshake_end();
+                    }
                     Reply::Applied
                 } else {
                     Reply::NoSelect

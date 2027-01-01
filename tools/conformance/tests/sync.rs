@@ -10,7 +10,7 @@ fn pal_sync_and_cold_start_ports() {
     for (name, program) in sync_programs() {
         let (expected, bus) = window(&mut windows, name);
         assert!(bus.is_empty(), "{name} unexpected bus rows {bus:?}");
-        let cpu = observe(program, false);
+        let cpu = observe(program, false, false);
         if name == "horiz" {
             // The vAmigaTS todtim transfer model commits at 600 and
             // 2520. WinUAE has already incremented on three early reads.

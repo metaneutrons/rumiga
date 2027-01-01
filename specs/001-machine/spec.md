@@ -46,7 +46,9 @@ Use the [review checklist](checklists/requirements.md) before approving a milest
   contention, boundary, CPU and interrupt probes. From each legal cut match
   an uninterrupted run through the next transfer and interrupt. Demonstrate
   detection of a one-tick error, a duplicate write and a missing sample.
-  A scripted bus alone cannot qualify the CPU adapter.
+  A scripted bus alone cannot qualify the CPU adapter. Separate a
+  reference's byte-polled keyboard from a wire-level run. Compare
+  both on identical code and inputs, including missed acknowledgments.
 - **SC-03 · US1–US4.** Boot the A500 populations and A600 independently.
   Pass the public conformance suite and the agreed A500/A600 private
   acceptance runs in the [matrix](verification.md#private-matrix).

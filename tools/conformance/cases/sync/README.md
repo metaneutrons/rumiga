@@ -24,6 +24,8 @@ missing media. A selected run fails if the ROM is absent or mismatched.
 ```sh
 python3 -IB tools/conformance/references/boot.py
 python3 -IB tools/conformance/references/boot.py --ref "$REF" --fields 86
+python3 -IB tools/conformance/references/boot.py --ref "$REF" --polled-keyboard --fields 87
+python3 -IB tools/conformance/references/boot.py --ref "$REF" --polled-keyboard --video
 python3 -IB tools/conformance/references/boot.py --ref "$REF" --archive "$ARCHIVE" --video
 ```
 
@@ -108,8 +110,32 @@ keyboard mode `cia.cpp CIA_hsync_posthandler` polls every 16 lines,
 and `cia_keyreq` loads SDR directly. Rumiga's [keyboard wire
 model](../ports/README.md) clocks serial edges independently of HSYNC.
 The observed interval does not establish a hardware IRQ delay.
-FS-UAE already has
-VERTB set at $FC00D8 at tick 80, the second dispatch.
+FS-UAE already has VERTB set at $FC00D8 at tick 80, the second dispatch.
+
+### Byte polling control
+
+WinUAE 877cde8b `cia.cpp CIA_hsync_posthandler`, `cia_keyreq` and
+`CIA_sync_interrupt` define the alternate experiment. At cold start the
+first zero arrives at 27,248. Without an acknowledgment the 64th wrap
+repeats it at 36,260,080. In the Workbench run, CIA-A asserts IRQ at
+48,784,824 and 48,813,864 for the next two bytes in both implementations.
+In Rumiga, PORTS follows eight ticks later in each case.
+
+With `--polled-keyboard`, the empty-drive run matches all 1,293,525
+dispatches before marker 87. Both empty DF0 and Workbench match 1,293,697
+dispatches before the first difference in field 87. At $FE8F92 the
+guest compares the low CIA-A TOD byte at $BFE801. At tick 49,343,504
+WinUAE reads one and Rumiga reads zero. At $FE8F96, tick 49,343,544,
+SR is $19 versus $14. The field 256 disk prompt remains pixel-identical
+to WinUAE.
+
+An extra Workbench tap after `CIA_tod_check` in `ReadCIAReg` left the
+[188-field CPU digest](../README.md#first-read) unchanged. The CIA-A
+sync input arrived at 49,343,296. On the read, WinUAE reports HP 158
+and offset 63. Its horizontal comparison has already advanced TOD.
+Rumiga's existing transfer model schedules the increment at 49,343,640.
+Its next read at 49,343,744 observes one. Keep this disagreement
+separate from keyboard delivery and from physical timing claims.
 
 The last complete progressive PAL window at marker 256 shows the
 disk prompt. The host anchors each window to the observed Agnus wrap

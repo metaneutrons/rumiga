@@ -112,13 +112,13 @@ impl MachineState<'_> {
                 let dot = u16::try_from(phase.0 / 2).expect("PAL horizontal phase");
                 video(now, self.fabric.io.denise.clock(dot));
             }
-            self.fabric.io.tick(now);
+            let service = self.fabric.io.tick(now);
             // The drive disconnects before the next possible cell sample.
             if self.fabric.pending == Some((Trigger::At(now), Input::Eject)) {
                 self.fabric.pending = None;
                 result.observation = Some((now, self.apply(Input::Eject)));
             }
-            self.disk_tick(now);
+            self.disk_tick(now, service);
             // The dispatch tap precedes this CCK's custom write. A settled
             // pin view includes that write, even on a shared timestamp.
             let paula = &self.fabric.io.paula;

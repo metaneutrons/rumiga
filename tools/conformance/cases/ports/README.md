@@ -16,6 +16,8 @@ cargo test --locked --test cia --test joy --test pot --test inputs
 python3 -IB tools/conformance/references/test_cases.py
 python3 -IB tools/conformance/references/ports.py "$REF"
 python3 -IB tools/conformance/references/ports.py "$REF" --archive "$ARCHIVE"
+python3 -IB tools/conformance/references/ports.py "$REF" --polled-keyboard
+python3 -IB tools/conformance/references/ports.py "$REF" --polled-keyboard --archive "$ARCHIVE"
 ```
 
 The live commands exit 1 on a primary mismatch, including the keyboard
@@ -24,8 +26,9 @@ the first terminal branch, then independently compare every absolute
 MOVE.B/W result by instruction PC and operand width on the following
 dispatch. They check the [frozen WinUAE windows](windows.txt) using the
 [shared CPU encoding](../copper/README.md#observations). The offline test
-checks 26 full windows. For the other two it checks the common prefix and
-separate protocol assertions. It makes no claim of matching those windows.
+checks 26 full windows for the wire model. For the other two it checks
+the common prefix and separate protocol assertions. A second test
+requires all 28 windows to match for the polled source.
 
 Each line has a name, input kind, X, Y, button mask and original 68000
 words starting at $FC0008. `*N` repeats N NOPs. The harness appends BRA.S
@@ -55,16 +58,18 @@ unchanged. For `keys` the two runs both use the hook and must repeat exactly.
 
 ## Observations
 
-| Reference | Full CPU windows | All reads | All reads with floating P5/P9 |
+| Reference and keyboard | Full CPU windows | All reads | All reads with floating P5/P9 |
 | --- | ---: | ---: | ---: |
-| WinUAE | 26/28 | 26/28 | 8/28 |
-| FS-UAE | 0/28 | 7/28 | 24/28 |
+| WinUAE, wire | 26/28 | 26/28 | 8/28 |
+| WinUAE, polled | 28/28 | 28/28 | 10/28 |
+| FS-UAE, wire | 0/28 | 7/28 | 24/28 |
+| FS-UAE, polled | 0/28 | 9/28 | 26/28 |
 
-Of 150 individual reads at the same guest PCs, 148 agree with WinUAE and
-128 with FS-UAE. Disconnecting the pull-ups yields 130 and 146 respectively.
+With the wire source, 148 of 150 individual reads at the same guest
+PCs agree with WinUAE and 128 with FS-UAE. Disconnecting the pull-ups yields 130 and 146 respectively.
 These counts include matching reads inside programs with other differences.
 
-WinUAE first differs in `serialirq` at tick 27312. PORTS is set in
+With the wire source, WinUAE first differs in `serialirq` at tick 27312. PORTS is set in
 WinUAE and clear in Rumiga. In `noack` the first visible difference is
 at tick 72264 when D1 contains $08 in WinUAE and $00 in Rumiga.
 FS-UAE already differs at the first post-reset dispatch. In `keys`
@@ -72,8 +77,15 @@ it has VERTB at tick 48. In `reset` the first MOVE completes at tick
 96 instead of 104. All 11 reads in `keys` agree with both references,
 including SDR values $00, $04, $02, $BF and $BE.
 
+With `--polled-keyboard`, all 669,911 dispatches and 150 individual
+reads match WinUAE, including the first PORTS assertion in `serialirq`.
+130 reads agree with FS-UAE. CPU differences remain visible. Both modes
+receive the same raw key events. See the [clock contract](../../../../specs/001-machine/contracts/bus.md#pal-a500-game-ports-and-keyboard)
+for polling, timeout and interrupt synchronization. The board tests
+also check restore during a handshake and service during sync hold.
+
 Source inspection of `cia.cpp` shows that `check_keyboard` in both
-references presents the entire startup byte at a keyboard poll. Rumiga
+references presents the entire startup byte at a keyboard poll. The wire model
 uses [Appendix G bit order and handshake](https://amigadev.elowar.com/read/ADCD_2.1/Hardware_Manual_guide/node0173.html),
 [power-up](https://www.amigadev.elowar.com/read/ADCD_2.1/Hardware_Manual_guide/node0177.html)
 and [resynchronization](https://amigadev.elowar.com/read/ADCD_2.1/Hardware_Manual_guide/node0176.html).
@@ -93,5 +105,5 @@ without changing code in the chips. This is a sensitivity test, not
 evidence of a particular physical device. In `buttonout`, FS-UAE reads
 $FD from PRA while WinUAE and Rumiga read $BD. FS-UAE returns the output
 latch on PA6 even when the button is grounded. With floating pins the
-other FS-UAE read differences are `serialirq`, `noack` and `serialout`.
+other wire-mode FS-UAE read differences are `serialirq`, `noack` and `serialout`.
 Digital POT thresholds approximate WinUAE. Analog paddles are untested.

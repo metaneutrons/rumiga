@@ -10,14 +10,12 @@ pub struct Clock {
     elapsed: u16,
     until_sample: u8,
     random: u32,
-    held_service: Option<u16>,
 }
 
 impl Clock {
     pub(crate) const fn new(seed: u32) -> Self {
         Self {
             elapsed: 0,
-            held_service: None,
             until_sample: DD_CELL,
             random: if seed == 0 { 1 } else { seed },
         }
@@ -28,24 +26,6 @@ impl Clock {
         self.random ^= self.random >> 17;
         self.random ^= self.random << 5;
         self.random
-    }
-
-    // WinUAE custom.cpp fakehsync_handler keeps disk service running
-    // while external sync stops Agnus. This does not emit a board sync,
-    // a raster wrap or a DMAL grant. DISK_update uses horizontal position,
-    // so the first real strobe after release closes a whole line too.
-    const fn hold(&mut self) -> bool {
-        let Some(left) = self.held_service else {
-            self.held_service = Some(PAL_LINE_TICKS);
-            return false;
-        };
-        if left > 1 {
-            self.held_service = Some(left - 1);
-            return false;
-        }
-        self.held_service = Some(PAL_LINE_TICKS);
-        self.elapsed = PAL_LINE_TICKS + TICKS_PER_CCK as u16;
-        true
     }
 
     // One CCK separates the disk horizontal origin from the line callback.
@@ -94,22 +74,30 @@ impl Io {
         }
     }
 
-    pub(crate) fn buffered_tick(&mut self, disk: Option<&Medium<'_>>, line: bool) {
+    pub(crate) fn buffered_tick(
+        &mut self,
+        disk: Option<&Medium<'_>>,
+        phase: crate::Tick,
+        service: bool,
+    ) {
         let Some(clock) = &mut self.buffered else {
             return;
         };
         if self.raster.held() {
-            if clock.hold() {
+            if service {
+                clock.elapsed = PAL_LINE_TICKS + u16::from(TICKS_PER_CCK);
                 self.close_read(disk, true);
             }
             return;
         }
-        if clock.held_service.take().is_some() {
+        // The raster origin becomes zero on release. DISK_update
+        // closes a full line at the first resumed strobe.
+        if phase.0 == 0 {
             clock.elapsed = PAL_LINE_TICKS;
         } else {
             clock.elapsed += 1;
         }
-        if line {
+        if service {
             self.close_read(disk, true);
             return;
         }

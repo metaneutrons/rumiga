@@ -255,7 +255,9 @@ def compare_read(expected, actual):
     return True
 
 
-def measure(run, files, fields, archive, root, video, stock, buffered=False):
+def measure(
+    run, files, fields, archive, root, video, stock, buffered=False, polled=False
+):
     record = run.record
     rom = files["a500"]
     machine = dataclasses.replace(run.A500, rom=rom)
@@ -314,6 +316,7 @@ def measure(run, files, fields, archive, root, video, stock, buffered=False):
                 "--example",
                 "boot",
                 "--",
+                *(["--polled-keyboard"] if polled else []),
                 rom,
                 str(limit),
                 *([root / "window.bin"] if video else []),
@@ -374,7 +377,11 @@ def main():
     parser.add_argument(
         "--buffered", action="store_true", help="use buffered DD timing for --workbench"
     )
+    parser.add_argument(
+        "--polled-keyboard", action="store_true", help="use line-polled keyboard bytes"
+    )
     args = parser.parse_args()
+    print("Keyboard", "polled" if args.polled_keyboard else "wire")
     if args.buffered and not args.workbench:
         parser.error("--buffered requires --workbench")
     matrix, _ = cold.definitions()
@@ -415,6 +422,7 @@ def main():
             args.video or args.workbench,
             stock,
             args.buffered,
+            args.polled_keyboard,
         )
 
 

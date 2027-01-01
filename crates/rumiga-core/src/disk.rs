@@ -155,7 +155,7 @@ impl Io {
 }
 
 impl MachineState<'_> {
-    pub(crate) fn disk_tick(&mut self, now: Tick) {
+    pub(crate) fn disk_tick(&mut self, now: Tick, service: bool) {
         let io = &mut self.fabric.io;
         let channel = io.channel();
         let tx = io.transmitting();
@@ -167,9 +167,9 @@ impl MachineState<'_> {
         };
         let present = disk.is_some();
         let phase = io.raster.phase(now);
-        let line = !io.raster.held() && rumiga_agnus::Raster::line_start(phase);
+        let line = !io.raster.held() && service;
         if io.buffered.is_some() && !tx {
-            io.buffered_tick(disk.as_deref(), line);
+            io.buffered_tick(disk.as_deref(), phase, service);
             if present {
                 io.drive.spin_tick();
             }

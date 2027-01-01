@@ -87,19 +87,21 @@ The [input probes](tools/conformance/cases/ports/README.md) cover mouse
 motion, stick contacts, buttons, digital POT lines and serial keyboard
 input. Queue `Input::Port` or `Input::Key` at a future board tick with
 `MachineController::schedule`. WinUAE agrees on 26 of 28 CPU windows.
-Two differ during keyboard synchronization. FS-UAE differs on all CPU
-windows. Its register reads agree in 7 programs with mouse pull-ups and
-24 with port-zero pull-ups disconnected. Both references agree with
-Rumiga on all 11 reads in the acknowledged key press and release test.
+Two differ during keyboard synchronization. The optional polled keyboard
+matches all 28 windows with WinUAE. FS-UAE differs on all CPU windows.
+Both references agree with Rumiga on all 11 reads in the acknowledged
+key press and release test.
 
 The [cold-start and sync probes](tools/conformance/cases/sync/README.md)
 exercise automatic CIA-A and CIA-B time-of-day inputs. With DF0 empty,
 the active picture at field 256 matches both references. The CPU trace
 diverges from WinUAE during keyboard startup and from FS-UAE on the
-first VERTB observation.
+first VERTB observation. With `--polled-keyboard` the first WinUAE
+difference moves to a CIA-A TOD read in field 87.
 
 The [Workbench replay](tools/conformance/cases/README.md#workbench-13d)
-runs 4,000 PAL fields. Five sampled pictures match WinUAE pixel for pixel.
+runs 4,000 PAL fields. With the default keyboard all five sampled pictures
+match WinUAE pixel for pixel.
 Only the free-memory digits differ from FS-UAE at the four desktop
 checkpoints. The CPU traces diverge at the same events as with empty DF0.
 Full workload qualification and the independent holdouts remain open.

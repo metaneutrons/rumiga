@@ -52,13 +52,20 @@ impl Cia {
         self.received = (self.received << 1) | high as u8;
         self.bits += 1;
         if self.bits == 8 {
-            self.sdr = self.received;
-            self.bits = 0;
-            if self.mask & 8 == 0 {
-                self.icr |= 8;
-            } else {
-                self.serial_irq = 2;
-            }
+            self.receive_serial_byte(self.received, false);
+        }
+    }
+
+    /// Complete a serial transfer. A byte supplied after the current E
+    /// sync but before its data edge must skip that edge. See `WinUAE`
+    /// 877cde8b cia.cpp `CIA_sync_interrupt` and `get_cia_sync_cycles`.
+    pub const fn receive_serial_byte(&mut self, data: u8, skip_edge: bool) {
+        self.sdr = data;
+        self.bits = 0;
+        if self.mask & 8 == 0 {
+            self.icr |= 8;
+        } else {
+            self.serial_irq = 2 + skip_edge as u8;
         }
     }
 

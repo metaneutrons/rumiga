@@ -178,10 +178,12 @@ def sync_measure(run, tmp, fs):
             yield name, label, list(disk.dispatches(run.record, trace))
 
 
-def compare(run, tmp, fs, *, sync=False):
+def compare(run, tmp, fs, *, sync=False, polled=False):
     suite = "sync" if sync else "ports"
-    cases = candidate("--sync") if sync else candidate()
-    floating = None if sync else candidate("--floating")
+    mode = ["--polled-keyboard"] if polled else []
+    cases = candidate("--sync") if sync else candidate(*mode)
+    print("Keyboard", "polled" if polled else "wire")
+    floating = None if sync else candidate(*mode, "--floating")
     programs_by_name = {name: program for name, program, _, _ in programs(suite)}
     if list(cases) != list(programs_by_name):
         raise ValueError("Missing or reordered cases")
@@ -214,7 +216,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ref", type=Path)
     parser.add_argument("--archive", type=Path)
-    parser.add_argument("--sync", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sync", action="store_true")
+    mode.add_argument("--polled-keyboard", action="store_true")
     args = parser.parse_args()
     sys.path.insert(0, str(args.ref.resolve() / "scripts/winuae"))
     import run
@@ -230,7 +234,13 @@ def main():
                 root,
                 None if args.sync else observe_fs,
             )
-        return compare(run, root, root if args.archive else None, sync=args.sync)
+        return compare(
+            run,
+            root,
+            root if args.archive else None,
+            sync=args.sync,
+            polled=args.polled_keyboard,
+        )
 
 
 if __name__ == "__main__":
