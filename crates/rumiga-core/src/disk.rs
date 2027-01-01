@@ -32,7 +32,26 @@ impl Io {
         self.dma.stop();
         self.paula.block_done();
     }
-    pub(crate) fn disk_register(&mut self, reg: u16, data: Option<u16>) -> Reply {
+    // Idle comparison is observable at disk register service or the
+    // horizontal service edge. Neither event advances the physical track.
+    fn idle_sync(&mut self, present: bool) {
+        let idle = if self.drive.selected() {
+            self.drive.running() && !present
+        } else {
+            self.select_driven()
+        };
+        if idle && self.dma.direction() != Some(Write) {
+            self.paula.idle_sync();
+        }
+    }
+
+    pub(crate) fn disk_register(&mut self, reg: u16, data: Option<u16>, present: bool) -> Reply {
+        if matches!(
+            (reg, data),
+            (0x01a, None) | (0x024 | 0x07e | 0x09e, Some(_))
+        ) {
+            self.idle_sync(present);
+        }
         match (reg, data) {
             (0x002, None) => return Reply::Data(self.dma.control()),
             (0x010, None) => return Reply::Data(self.paula.adkconr()),
@@ -63,7 +82,7 @@ impl Io {
         Reply::Applied
     }
 
-    fn serial(&mut self, bit: bool, channel: Option<DiskDirection>) {
+    fn serial(&mut self, bit: Option<bool>, channel: Option<DiskDirection>) {
         let Some(word) = self.paula.cell(bit, channel) else {
             if channel.is_some()
                 && self.dma.remaining() == 0
@@ -130,6 +149,7 @@ impl MachineState<'_> {
         } else {
             self.disk.as_mut()
         };
+        let present = disk.is_some();
         let pulse = io
             .drive
             .tick(disk, outgoing.map(|p| matches!(p, WritePulse::Data(true))));
@@ -138,9 +158,13 @@ impl MachineState<'_> {
         }
         let sample = io.paula.sample(!tx && pulse.bit == Some(true));
         if matches!(outgoing, Some(WritePulse::Data(_))) {
-            io.serial(false, channel);
+            io.serial(None, channel);
         } else if !tx && let Some(bit) = sample {
-            io.serial(bit, channel);
+            let live = io.drive.selected() && io.drive.running() && present;
+            io.serial((live || bit).then_some(bit), channel);
+        }
+        if rumiga_agnus::Raster::line_start(now) {
+            io.idle_sync(present);
         }
         if now.0.is_multiple_of(CCK) && (io.dma.direction().is_some() || io.dma.occupied()) {
             io.bus(now, &mut self.ram[..self.board.chip_bytes()]);

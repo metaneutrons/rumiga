@@ -2,8 +2,50 @@
 #![no_std]
 #![forbid(unsafe_code)]
 pub use rumiga_signals::CCK;
-use rumiga_signals::Tick;
+use rumiga_signals::{LineStrobe, Tick};
 const SLOTS: u64 = 227;
+const STROBE: u64 = SLOTS - 1;
+
+/// Fixed short PAL fields. The reset clears VB and VE. The end comparator
+/// still emits STRVBL on line 25, even before the first vertical wrap.
+/// `WinUAE` 877cde8b custom.cpp `get_strobe_reg` and `check_vsyncs`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Raster {
+    line: u16,
+    blank: bool,
+}
+
+impl Raster {
+    /// One call per chip slot in board order. The line trigger precedes
+    /// the strobe by two slots on the same horizontal time base.
+    #[must_use]
+    pub const fn clock(&mut self, at: Tick) -> Option<LineStrobe> {
+        if Self::line_start(at) {
+            self.line += 1;
+            if self.line == 312 {
+                self.line = 0;
+                self.blank = true;
+            }
+        }
+        if Pal::from_reset(at).0 != STROBE * CCK {
+            return None;
+        }
+        Some(match self.line {
+            25 => {
+                self.blank = false;
+                LineStrobe::VerticalBlank
+            }
+            1..=8 if self.blank => LineStrobe::Equalization,
+            _ if self.blank => LineStrobe::VerticalBlank,
+            _ => LineStrobe::Horizontal,
+        })
+    }
+
+    #[must_use]
+    pub const fn line_start(at: Tick) -> bool {
+        Pal::from_reset(at).0 == (STROBE - 2) * CCK
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
@@ -36,7 +78,7 @@ impl Pal {
     pub const fn owner(at: Tick, copper: bool) -> Owner {
         let h = (at.0 / CCK) % SLOTS;
         match h {
-            226 => Owner::Strobe,
+            STROBE => Owner::Strobe,
             1 | 3 | 5 => Owner::Refresh,
             224 if copper => Owner::Dummy,
             225 if copper => Owner::Copper,

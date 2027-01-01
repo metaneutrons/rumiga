@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 mod disk;
 pub use disk::WritePulse;
-use rumiga_signals::TICKS_PER_CCK;
+use rumiga_signals::{LineStrobe, TICKS_PER_CCK};
 
 pub const PORTS: u16 = 1 << 3;
 pub const EXTER: u16 = 1 << 13;
@@ -33,6 +33,7 @@ pub struct Paula {
     pin_enable: u16,
     pin_request: u16,
     external: u16,
+    vertical: bool,
     changes: [Change; TICKS_PER_CCK as usize],
     slot: usize,
     fifo: [u16; 3],
@@ -49,6 +50,16 @@ impl Paula {
         self.pin_enable = set_clear(self.pin_enable, change.enable);
         self.pin_request = set_clear(self.pin_request, change.request) | change.external;
         self.request |= change.external;
+    }
+
+    /// STRHOR arms VERTB. A string of STRVBL and STREQU strobes can
+    /// raise only one request, even if software acknowledges it early.
+    pub const fn strobe(&mut self, signal: LineStrobe) {
+        let vertical = !matches!(signal, LineStrobe::Horizontal);
+        if vertical && !self.vertical {
+            self.changes[self.slot].external |= 1 << 5;
+        }
+        self.vertical = vertical;
     }
 
     pub const fn external(&mut self, ports: bool, exter: bool) {

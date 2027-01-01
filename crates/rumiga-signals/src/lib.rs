@@ -20,6 +20,14 @@ impl Tick {
     }
 }
 
+/// Agnus refresh strobes decoded by the other custom chips.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LineStrobe {
+    Horizontal,
+    VerticalBlank,
+    Equalization,
+}
+
 /// Rising edges of a clock sampled on the board grid. No more than one edge per tick.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct Clock {

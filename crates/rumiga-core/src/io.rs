@@ -22,6 +22,7 @@ const STOP: usize = 2 * SETUP;
 #[derive(Clone, Copy, Default)]
 pub struct Io {
     cia: [Cia; 2],
+    raster: rumiga_agnus::Raster,
     pub(crate) paula: Paula,
     pub(crate) drive: crate::Drive,
     pub(crate) dma: rumiga_agnus::DiskDma,
@@ -49,6 +50,11 @@ impl Io {
         self.history[self.next] = self.paula.level();
         self.next = (self.next + 1) % STOP;
         self.paula.tick();
+        if at.0.is_multiple_of(rumiga_signals::CCK)
+            && let Some(signal) = self.raster.clock(at)
+        {
+            self.paula.strobe(signal);
+        }
         let edge = cia_edge(at);
         for chip in &mut self.cia {
             chip.tick(edge);
@@ -120,7 +126,17 @@ impl Io {
         reply
     }
 
-    pub(crate) fn custom(&mut self, reg: u16, lanes: Lanes, write: Option<u16>) -> Reply {
+    pub(crate) fn select_driven(&self) -> bool {
+        self.cia[1].peek(3).is_some_and(|mask| mask & 8 != 0)
+    }
+
+    pub(crate) fn custom(
+        &mut self,
+        reg: u16,
+        lanes: Lanes,
+        write: Option<u16>,
+        present: bool,
+    ) -> Reply {
         match (reg, lanes, write) {
             (0x01c, Lanes::Both, None) => Reply::Data(self.paula.enabled()),
             (0x01e, Lanes::Both, None) => Reply::Data(self.paula.requests()),
@@ -132,7 +148,7 @@ impl Io {
                 self.paula.intreq(command);
                 Reply::Applied
             }
-            (r, Lanes::Both, v) => self.disk_register(r, v),
+            (r, Lanes::Both, v) => self.disk_register(r, v, present),
             _ => Reply::NoSelect,
         }
     }

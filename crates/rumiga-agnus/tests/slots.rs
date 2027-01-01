@@ -43,3 +43,26 @@ fn reservations_reject_repeated_and_unrepresentable_slots_atomically() {
     assert_eq!(bus.offer(Tick(8), false), Some(Owner::Refresh));
     assert_eq!(bus.offer(Tick(0), false), None);
 }
+
+// OCS PAL, WinUAE 877cde8b get_strobe_reg, LOF=0. Only the wrapped
+// field has equalization strobes, with a final STRVBL on line 25.
+#[test]
+fn reset_and_wrapped_fields_drive_distinct_strobe_sequences() {
+    use rumiga_agnus::Raster;
+    use rumiga_signals::LineStrobe::{Equalization, Horizontal, VerticalBlank};
+    let mut raster = Raster::default();
+    let mut strobes = Vec::new();
+    for at in (8..=564_800 + 26 * 1816).step_by(8) {
+        if let Some(signal) = raster.clock(Tick(at)) {
+            assert_eq!(at, 24 + strobes.len() as u64 * 1816);
+            strobes.push(signal);
+        }
+    }
+    assert_eq!(&strobes[..24], &[Horizontal; 24]);
+    assert_eq!(strobes[24], VerticalBlank);
+    assert_eq!(&strobes[25..311], &[Horizontal; 286]);
+    assert_eq!(strobes[311], VerticalBlank);
+    assert_eq!(&strobes[312..320], &[Equalization; 8]);
+    assert_eq!(&strobes[320..337], &[VerticalBlank; 17]);
+    assert_eq!(strobes[337], Horizontal);
+}

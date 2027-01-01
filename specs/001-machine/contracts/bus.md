@@ -53,6 +53,21 @@ strobe. The 68000 port instead submits a request and waits for the hardware.
   busy leaves that transfer intact. A disk word stays in Paula until
   accepted. Both pending signals and FIFO order survive a state transfer.
 
+### PAL OCS refresh strobes
+
+Use the [cold and wrapped probes](../../../tools/conformance/cases/disk/README.md#interrupt-edges)
+for the current non-interlaced board. At the horizontal trigger, two CCK
+before the strobe slot, Agnus advances the 312-line raster. Cold power-on
+clears the vertical blank and equalization latches. Line 25 still emits
+STRVBL. After wrap, line 0 emits STRVBL, lines 1 through 8 emit STREQU,
+lines 9 through 25 emit STRVBL and the remaining lines emit STRHOR.
+
+Paula observes the transition from STRHOR to either vertical strobe. It
+asserts VERTB one CCK later. Clearing INTREQ during blanking does not arm
+a second interrupt. The next STRHOR arms the detector. Raster state,
+detector state and the interrupt delay all survive suspension. The field
+marker and the separately driven TOD pins do not generate VERTB.
+
 ## PAL DD transfers
 
 Drive selection latches the motor. The spindle advances while deselected.
@@ -70,6 +85,16 @@ grid is relative to power-on. Slow writes pair a blank raw cell with each
 data cell. Disconnecting the medium prevents recording without stopping
 the serializer. These are nominal digital rules. The hardware manual
 specifies the rates. Divider phase and sub-cell sampling remain hypotheses.
+
+DSKBYTR exposes equality as a level. DSKSYN records a new match through
+the one-CCK request path. Writing DSKSYNC reevaluates the shift register
+immediately. Acknowledging INTREQ leaves the comparison intact. Only
+serial input can release the WORDSYNC gate. With no source the first
+completed idle sample can qualify a match. Service it at the line trigger
+or a DSKBYTR read, DSKLEN, DSKSYNC or ADKCON write, whichever comes first.
+This approximates the observed WinUAE idle timing. Keep an undriven CIA-B
+select at reset distinct from explicit deselection. A selected running
+mechanism with no medium also has an idle data input.
 
 For the [measured OCS cases](../../../tools/conformance/cases/disk/README.md),
 the second enabled DSKLEN strobe starts DMA. Disabling DSKLEN aborts

@@ -172,7 +172,12 @@ impl MachineState<'_> {
                 }
                 return reply;
             }
-            Select::Custom(reg) => return self.fabric.io.custom(reg, lanes, data),
+            Select::Custom(reg) => {
+                return self
+                    .fabric
+                    .io
+                    .custom(reg, lanes, data, self.medium().is_some());
+            }
             Select::Chip(i) => (chip, i),
             Select::Slow(i) => (slow, i),
             Select::Rom(i) => {

@@ -9,6 +9,16 @@ pub enum WritePulse {
     Data(bool),
 }
 
+// Equality at reset has not yet been sampled. A disconnected input
+// can qualify a match before the board services the idle comparator.
+#[derive(Clone, Copy, Default)]
+enum Comparison {
+    #[default]
+    Armed,
+    IdleMatch,
+    Reported,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Serial {
     phase: u8,
@@ -17,6 +27,7 @@ pub struct Serial {
     bits: u8,
     byte: u16,
     sync: u16,
+    comparison: Comparison,
     adkcon: u16,
     waiting: bool,
     transmit: Option<u16>,
@@ -37,6 +48,27 @@ impl Paula {
     }
     pub const fn dsksync(&mut self, v: u16) {
         self.serial.sync = v;
+        // A register strobe can create an edge without shifting a cell.
+        // It never releases WORDSYNC or consumes a DMA word.
+        self.compare_sync();
+    }
+
+    /// Sample an undriven read line at a disk service edge.
+    pub const fn idle_sync(&mut self) {
+        if matches!(self.serial.comparison, Comparison::IdleMatch)
+            && self.serial.adkcon & 0x200 == 0
+        {
+            self.compare_sync();
+        }
+    }
+
+    const fn compare_sync(&mut self) {
+        if self.serial.shift != self.serial.sync {
+            self.serial.comparison = Comparison::Armed;
+        } else if !matches!(self.serial.comparison, Comparison::Reported) {
+            self.changes[self.slot].external |= 0x1000;
+            self.serial.comparison = Comparison::Reported;
+        }
     }
     #[must_use]
     pub const fn waiting(&self) -> bool {
@@ -129,8 +161,9 @@ impl Paula {
         Some(bit)
     }
 
-    /// Returns a completed serial word. Sync realigns the following word.
-    pub fn cell(&mut self, bit: bool, dma: Option<DiskDirection>) -> Option<u16> {
+    /// Returns a completed serial word. None on DKRD clocks the divider
+    /// without presenting a live bit to the comparator.
+    pub fn cell(&mut self, bit: Option<bool>, dma: Option<DiskDirection>) -> Option<u16> {
         if dma == Some(DiskDirection::Write) && !self.waiting() {
             self.serial.byte = 0;
             // Once the first bit leaves the shift register, the FIFO
@@ -148,20 +181,26 @@ impl Paula {
         }
         let s = &mut self.serial;
         let matched = s.shift == s.sync;
-        s.shift = (s.shift << 1) | u16::from(bit);
+        s.shift = (s.shift << 1) | u16::from(bit.unwrap_or(false));
         s.bits = (s.bits + 1) & 15;
         if s.bits.is_multiple_of(8) {
             s.byte = 0x8000 | (s.shift & 255);
         }
         let word =
             (s.bits == 0 && !s.waiting && dma == Some(DiskDirection::Read)).then_some(s.shift);
-        if s.shift == s.sync {
-            if !matched && dma != Some(DiskDirection::Write) {
-                self.changes[self.slot].external |= 0x1000;
+        if s.shift != s.sync {
+            s.comparison = Comparison::Armed;
+        } else if bit.is_none() {
+            if matches!(s.comparison, Comparison::Armed) {
+                s.comparison = Comparison::IdleMatch;
             }
+        } else if s.adkcon & 0x200 == 0 {
             if s.adkcon & 0x400 != 0 {
                 s.bits = 0;
                 s.waiting = false;
+            }
+            if !matched && dma != Some(DiskDirection::Write) {
+                self.compare_sync();
             }
         }
         word
