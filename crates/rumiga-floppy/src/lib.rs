@@ -112,7 +112,9 @@ impl Default for Drive {
             phase: 0,
             position: 0,
             spin: 0,
-            changed: true,
+            // A disk already present at reset has no pending exchange.
+            // An empty drive asserts /CHNG independently in status().
+            changed: false,
         }
     }
 }

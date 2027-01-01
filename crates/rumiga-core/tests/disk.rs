@@ -192,14 +192,18 @@ fn disk_change_needs_a_step_with_media_inserted() {
     else {
         panic!()
     };
-    assert_eq!(read(&mut c, 6, 0xbf_e000) & 0x1c, 0);
-    put(&mut c, 7, 0xbf_d100, 0x7600);
-    put(&mut c, 8, 0xbf_d100, 0x7700);
-    assert_eq!(read(&mut c, 9, 0xbf_e000) & 0x1c, 4);
+    // No disk change at cold reset. /WPRO and /TK0 are both asserted.
+    assert_eq!(read(&mut c, 6, 0xbf_e000) & 0x1c, 4);
     let _disk = c.eject(id).unwrap();
+    assert_eq!(read(&mut c, 7, 0xbf_e000) & 0x1c, 0);
+    put(&mut c, 8, 0xbf_d100, 0x7600);
+    put(&mut c, 9, 0xbf_d100, 0x7700);
     assert_eq!(read(&mut c, 10, 0xbf_e000) & 0x1c, 0);
     assert!(c.insert(id, other).is_ok());
     assert_eq!(read(&mut c, 11, 0xbf_e000) & 0x1c, 0);
+    put(&mut c, 12, 0xbf_d100, 0x7600);
+    put(&mut c, 13, 0xbf_d100, 0x7700);
+    assert_eq!(read(&mut c, 14, 0xbf_e000) & 0x1c, 4);
     assert!(c.drive().unwrap().running());
 }
 #[test]

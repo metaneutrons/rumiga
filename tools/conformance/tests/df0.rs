@@ -173,3 +173,34 @@ fn adf_surface_preserves_data_and_clock_boundaries() {
     assert_eq!(raw[159 * TRACK_WORDS], 0x2aaa);
     assert_eq!(raw[0], 0xaaaa);
 }
+
+// WinUAE 877cde8b and FS-UAE 3.2.35, A500, cold DD already present.
+// Both report /CHNG and /WPRO high on selection, including before STEP.
+#[test]
+fn cold_media_is_not_a_live_exchange() {
+    use rumiga_core::{
+        A500, DISK_WORDS, KIB, MachineController, Medium, Prepared,
+        probe::{Model, Probe, Trace},
+    };
+    let image = rumiga_conformance::rom(0xfc_0008, include_str!("../roms/df0-status.hex"));
+    let mut ram = vec![0; 512 * KIB];
+    let mut words = vec![0; DISK_WORDS];
+    let mut machine = Prepared::new(A500[0], &image, &mut ram)
+        .unwrap()
+        .with_disk(Medium::writable(&mut words).unwrap());
+    machine.set_disk_cell(insertion_cell()).unwrap();
+    let mut c = MachineController::default();
+    let id = c.start(machine).unwrap();
+    let mut trace = Trace::default();
+    c.connect(id, Probe::new(Model::M68000, 0), &mut trace)
+        .unwrap();
+    for (steps, tick, pins) in [(7, 864, 0xee), (3, 1224, 0xee), (2, 1464, 0xfe)] {
+        for _ in 1..steps {
+            trace.clear();
+            c.step_cpu(&mut trace).unwrap();
+        }
+        trace.clear();
+        let state = c.step_cpu(&mut trace).unwrap();
+        assert_eq!((state.end.0, state.d0), (tick, pins));
+    }
+}

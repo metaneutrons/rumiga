@@ -155,22 +155,44 @@ def compare_video(output, paths, fields):
     return different
 
 
-def capture_fs(record, root, machine, disk, replay, *, pixels=False):
-    if disk is None:
-        record.record(root, machine, disk, replay, pixels=pixels)
-        return
-    write = record.write_config
+def check_pins(label, pc, d0):
+    # After MOVE.B CIAA_PRA,D0 at $FC0036. Track zero, not ready,
+    # no change pending and writable. Do not infer this from a config file.
+    if pc != 0xFC003C or d0 & 0x3C != 0x2C:
+        raise ValueError(f"{label} unexpected DF0 status at {pc:x}: {d0:x}")
 
-    def protected(*args):
-        path = write(*args)
-        with path.open("a") as out:
-            out.write("\nuae_floppy0wp = true\n")
-        return path
 
-    with patch.object(record, "write_config", protected):
-        record.record(root, machine, disk, replay, pixels=pixels)
-    if "floppy0wp=true" not in (root / "debug.uae").read_text().splitlines():
-        raise ValueError("Expected FS-UAE DF0 write protection")
+def verify_drive(run, root, extra=None):
+    record = run.record
+    with tempfile.TemporaryDirectory(dir=root) as folder:
+        path = Path(folder)
+        machine, disk = winuae.media(
+            path, run.A500, winuae.words("df0-status"), b"", record.ADF_SIZE
+        )
+        replay = record.Replay(None, 1, "")
+        if extra is None:
+            label = "FS-UAE"
+            record.record(path, machine, disk, replay)
+            trace = path / record.reference_name(False)
+        else:
+            label = "WinUAE"
+            trace = run.capture(path, path, machine, disk, replay, False, extra)
+        with trace.open("rb") as stream:
+            stream.seek(7 * record.ROW.size)
+            row = record.ROW.unpack(stream.read(record.ROW.size))
+        check_pins(label, row[2], row[13])
+
+
+def first_read(log):
+    # WinUAE 877cde8b DISK_start, stock case. Preserve the verdict
+    # independently of the earlier CPU and later video comparisons.
+    expected = "disk 1 tick 97757880 field 172 Some(Read) words 7358 address 6b14 track 0"
+    actual = next((s for s in log.splitlines() if s.startswith("disk ")), None)
+    if actual != expected:
+        print("WinUAE first DMA start DIFFERENT", expected, "candidate", actual or "END")
+        return True
+    print("WinUAE first DMA start EXACT", actual)
+    return False
 
 
 def measure(run, files, fields, archive, root, video, stock):
@@ -185,9 +207,8 @@ def measure(run, files, fields, archive, root, video, stock):
         events = cold.CASES / "inputs" / (stock["input"] + ".input")
         replay = record.Replay(events, fields, "")
         options = [disk, events, ",".join(map(str, stock["checkpoints"]))]
-        if "floppy0wp=true" not in run.settings(machine, root):
-            raise ValueError("Expected WinUAE DF0 write protection")
-        extra = run.Extra(synchronous_denise=True)
+        extra = run.Extra(settings=("floppy0wp=false",), synchronous_denise=True)
+        verify_drive(run, root, extra)
         trace = run.capture(root, root, machine, disk, replay, False, extra)
         pixels = run.capture(root, root, machine, disk, replay, True, extra)
     else:
@@ -200,17 +221,19 @@ def measure(run, files, fields, archive, root, video, stock):
             sys.modules["build"], archive, root, denise.video if video else None
         )
         record.OUT = root / "plain" if video else root
-        capture_fs(record, root, machine, disk, replay)
+        if stock:
+            verify_drive(run, root)
+        record.record(root, machine, disk, replay)
         traces["FS-UAE"] = root / record.reference_name(False)
         if video:
             record.OUT = root
             tapped = root / "tapped"
-            capture_fs(record, tapped, machine, disk, replay)
+            record.record(tapped, machine, disk, replay)
             if cold.digest(tapped / record.reference_name(False)) != cold.digest(
                 traces["FS-UAE"]
             ):
                 raise ValueError("Video observer changed FS-UAE dispatches")
-            capture_fs(record, root, machine, disk, replay, pixels=True)
+            record.record(root, machine, disk, replay, pixels=True)
             windows["FS-UAE"] = root / record.reference_name(True)
     limits = {
         name: end_tick(record, path, fields, name) for name, path in traces.items()
@@ -235,11 +258,15 @@ def measure(run, files, fields, archive, root, video, stock):
             ],
             cwd=HERE.parents[2],
             stdout=stream,
+            stderr=subprocess.PIPE,
+            text=True,
             check=False,
         )
+    sys.stderr.write(result.stderr)
+    dma_difference = stock is not None and first_read(result.stderr)
     return check(
         record, root, traces, windows, limits, fields, stock, video, result.returncode
-    )
+    ) or int(dma_difference)
 
 
 def check(record, root, traces, windows, limits, fields, stock, video, status):

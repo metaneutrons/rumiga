@@ -7,7 +7,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -72,23 +71,22 @@ class BootTests(unittest.TestCase):
                 output.write(b"\x01")
             self.assertTrue(boot.compare_video(candidate, paths, 2))
 
-    def test_fs_drive_requires_effective_write_protection(self):
-        with tempfile.TemporaryDirectory() as work:
-            root = Path(work)
-            config = root / "boot.fs-uae"
-            debug = root / "debug.uae"
+    def test_cold_drive_checks_observed_pins(self):
+        for pins in (0xEA, 0xE6, 0xFE, 0xCE):
+            with self.assertRaisesRegex(ValueError, "DF0"):
+                boot.check_pins("test", 0xFC003C, pins)
+        boot.check_pins("test", 0xFC003C, 0xEE)
+        with self.assertRaises(ValueError):
+            boot.check_pins("test", 0xFC003E, 0xEE)
 
-            def capture(*args, **kwargs):
-                recorder.write_config()
-                self.assertIn("uae_floppy0wp = true", config.read_text())
-
-            recorder = SimpleNamespace(record=capture, write_config=lambda: config)
-            for setting in ["floppy0wp=false", "floppy1wp=true"]:
-                debug.write_text(setting)
-                with self.assertRaisesRegex(ValueError, "write protection"):
-                    boot.capture_fs(recorder, root, None, "drive", None)
-            debug.write_text("floppy0wp=true\n")
-            boot.capture_fs(recorder, root, None, "drive", None, pixels=True)
+    def test_first_read_requires_the_complete_event(self):
+        line = "disk 1 tick 97757880 field 172 Some(Read) words 7358 address 6b14 track 0"
+        with patch("sys.stdout", new_callable=io.StringIO):
+            self.assertFalse(boot.first_read("field 1 complete\n" + line))
+            self.assertTrue(boot.first_read(""))
+            self.assertTrue(boot.first_read(line.replace("97757880", "97735600")))
+            self.assertTrue(boot.first_read(line.replace("Read", "Write")))
+            self.assertTrue(boot.first_read(line.replace("7358", "7357")))
 
     def test_workbench_requires_the_disk_and_all_checkpoints(self):
         matrix = cold.definitions()

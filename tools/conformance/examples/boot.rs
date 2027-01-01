@@ -103,13 +103,15 @@ fn main() -> Result<(), String> {
     let mut board = MachineController::default();
     let mut machine = Prepared::new(A500[0], &rom, &mut ram).map_err(|e| format!("{e:?}"))?;
     let path = args.next().map(std::path::PathBuf::from);
-    let surface;
+    let mut surface;
     let mut replay = Replay::default();
     if let Some(adf) = args.next() {
         surface =
             rumiga_conformance::df0::encode_adf(&std::fs::read(adf).map_err(|e| e.to_string())?)
                 .ok_or("expected standard DD ADF")?;
-        machine = machine.with_disk(Medium::protected(&surface).ok_or("bad track length")?);
+        // Match the observed /WPRO level on both UAE copies. Writes
+        // change only this disposable surface, never the source ADF.
+        machine = machine.with_disk(Medium::writable(&mut surface).ok_or("bad track length")?);
         machine
             .set_disk_cell(rumiga_conformance::df0::insertion_cell())
             .map_err(|e| format!("{e:?}"))?;

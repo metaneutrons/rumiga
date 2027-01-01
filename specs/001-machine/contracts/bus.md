@@ -235,8 +235,11 @@ in machine state. Chip RAM can change only on a committed D cycle.
 Drive selection latches the motor. The spindle advances while deselected.
 A raw DD cell passes every seven CCK, most significant bit first.
 An index wrap drives CIA-B FLAG. The deterministic ready interval
-uses the lower bound of WinUAE's 18-field spin-up model. A selected step
-with media present releases the disk change line. The drive has no file I/O.
+uses the lower bound of WinUAE's 18-field spin-up model. Media present
+at cold reset begins with no pending disk change. An empty drive or a
+live exchange asserts /CHNG. Only a selected step with media present
+releases it after a change. /WPRO reflects the medium's write capability
+independently. The drive has no file I/O.
 
 Paula samples DKRD independently of motor selection. Accumulate transitions
 through the closing tick of each receive window. FAST selects seven CCK,

@@ -10,7 +10,7 @@ fn rotation_and_step_are_independent_of_selection() {
     let mut d = Drive::default();
     assert_eq!(d.status(None), 0xff);
     d.select(0x77, true);
-    assert_eq!(d.status(Some(&disk)) & 0x3c, 0x20);
+    assert_eq!(d.status(Some(&disk)) & 0x3c, 0x24);
     for _ in 1..CELL {
         assert!(d.tick(Some(&mut disk), None).bit.is_none());
     }

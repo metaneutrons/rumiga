@@ -52,15 +52,20 @@ python3 -IB tools/conformance/references/boot.py --workbench --ref "$REF" --arch
 
 The first invocation of `boot.py` discovers media. The second runs the
 entire 4,000-field case. Omit `--archive` for WinUAE only. A difference
-in either CPU or video returns nonzero. Allow 64 GiB free under `target/`
+in CPU, first DMA start or video returns nonzero. Allow 64 GiB free under `target/`
 for the conservative recording budget. The FS-UAE video hook must leave
 its complete CPU recording byte-identical.
 
-The host encodes 160 tracks of eleven 512-byte sectors into a protected
-surface, following WinUAE 877cde8b `disk.cpp decode_amigados`.
+The host encodes 160 tracks of eleven 512-byte sectors into a disposable
+writable surface, following WinUAE 877cde8b `disk.cpp decode_amigados`.
 It uses the [DF0 insertion phase](../src/df0.rs) for seed 34952.
-Both UAE runs request `floppy0wp=true`. Check WinUAE's settings and
-FS-UAE's emitted `debug.uae`. The original file is never written. Each action in the [mouse recording](inputs/workbench13.input)
+The original file is never written. Before replay, verify the selected
+drive pins with the [public status probe](../roms/df0-status.hex) on each
+reference. An effective /WPRO high was observed even with
+`floppy0wp=true` in the old settings. The runner now explicitly requests
+writable DF0 in WinUAE and uses FS-UAE's default temporary copy.
+
+Each action in the [mouse recording](inputs/workbench13.input)
 takes effect at the corresponding Agnus wrap. Eight movements begin at
 3,500. Button transitions at 3,550, 3,553, 3,557 and 3,560 double-click DF0.
 Compare every RGB565 sample in the five 752 × 572 checkpoints, including
@@ -70,9 +75,9 @@ CPU interval or shifting the next crop.
 
 ### Observations
 
-Rumiga issues 133 disk reads by field 3,500 and 151 by field 4,000.
+Rumiga issues 133 disk reads by field 3,500 and 152 by field 4,000.
 The desktop responds to the double-click with an open Workbench1.3D
-window containing seven icons. The protected run records 12,238,200
+window containing seven icons. The stock run records 12,371,156
 Rumiga CPU starts before tick 2,273,513,672. These are native counts.
 The recorders can differ in their treatment of STOP polling.
 
@@ -86,20 +91,53 @@ The recorders can differ in their treatment of STOP polling.
 
 All differences are in the free-memory digits (x 296–317, y 19–25
 before line doubling). At field 4,000 WinUAE and Rumiga report 350,720
-bytes free and FS-UAE reports 350,696. Repeating FS-UAE with explicit
-write protection produced byte-identical CPU and video recordings to
-its default run. In a separate Rumiga control, a writable surface
-changed disk timings from the sixth transfer onward and changed the
-displayed memory count. No pixels are masked in the verdict.
+bytes free and FS-UAE reports 350,696. Changing the write protection
+setting on the reference copies left their respective CPU and video
+recordings byte-identical. No pixels are masked in the verdict.
 
 ### Execution limits
 
 Both CPU comparisons diverge at the [empty-drive observations](sync/README.md#private-cold-start).
 WinUAE agrees for 1,283,667 dispatches before the keyboard interrupt
-in field 86. FS-UAE already reports VERTB at tick 80. The first 7,358-word
-read starts at tick 97,735,600 in Rumiga and 97,757,880 in a separate
-WinUAE disk trace. This difference follows the keyboard divergence.
-Its cause has not been isolated. No offset is applied.
+in field 86. FS-UAE already reports VERTB at tick 80. No offset is applied.
+
+### First read
+
+WinUAE 877cde8b `disk.cpp reset_drive` clears the disk-change latch.
+Before the guest drives the select lines, the two boards differ.
+WinUAE initializes selection from the cleared PRB latch in
+`cia.cpp CIA_reset`. Rumiga resolves input lines high until DDRB enables
+outputs. A PRA read at 47,609,384 returns $EE in WinUAE and $FE in
+Rumiga. This separate /TK0 discrepancy remains open.
+
+At tick 82,575,424 the selected drive returns $EC on CIA-A PRA. Both
+/CHNG and /WPRO are high. With a pending change, the guest instead
+pulses STEP ($F4 then $F5 on CIA-B PRB) and runs a timer before retrying.
+The keyboard interrupt precedes this decision, but the select and read
+ticks are identical in both runs.
+
+| Rumiga at reset | CIA-A PRA | First DMA start tick |
+| --- | --- | ---: |
+| Pending change, protected | $E0 | 97,735,600 |
+| Pending change, writable | $E8 (inferred from pins) | 97,735,600 |
+| No change, protected | $E4 | 97,758,040 |
+| No change, writable | $EC | 97,757,880 |
+
+WinUAE and Rumiga write $9CBE at ticks 97,757,832 and 97,757,880.
+The stock check compares the start of this 7,358-word read from track
+zero at $6B14 in field 172. For the reference, log `DSKLEN` and
+`DISK_start` in `disk.cpp`, then the accepted `dmal_emu_disk` transfers
+in `custom.cpp`. The extra hooks left the 188-field CPU trace unchanged
+(SHA-256 `0010520ef716fc4140e1d9578e5e283e43de7c02a23518d9e1b96174fac3745a`).
+
+Completion remains different. The first 15 RAM write times and addresses
+agree. Word 16 at $6B32 arrives at 97,773,232 in Rumiga and 97,773,248
+in WinUAE. Rumiga's spindle model writes 7,357 words and finishes at
+104,349,808. WinUAE writes 7,358 and finishes at 104,350,816. A separate
+[buffered reader](disk/README.md#buffered-wordsync) control gets the
+count and end tick right but differs on 1,455 write times, beginning at
+word 56. This is a timing comparison only. The stock run retains the
+spindle model.
 
 The first unsupported CPU operations during bring-up were a write to
 Kickstart at $F80000 and reads at $DC0000 and $D80000 while executing
