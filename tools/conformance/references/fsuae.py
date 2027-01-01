@@ -36,6 +36,11 @@ def compile_reference(builder, archive, root):
         "rumiga_dispatch();\n                ",
     )
     builder.insert(
+        cpu,
+        "r->opcode = regs.irc;\n#if 0\n\t\t\t\tprevopcode = r->opcode;",
+        "rumiga_dispatch();\n\t\t\t\t",
+    )
+    builder.insert(
         source / "src/fs-uae/main.c",
         "fs_uae_record_frame(g_fs_uae_frame);",
         "extern int rumiga_sample(unsigned int);\n    if (rumiga_sample(g_fs_uae_frame)) fs_emu_quit();\n    ",

@@ -1,0 +1,14 @@
+# Seal separately. No development runs, including reference-only prefixes.
+[media]
+install314 = "ef32c165ef9632661f3f888b3434ea6185f6a64cc8eef71f0124e5a4d3e415b6"
+wb314 = "a0c28cd24f2c6d6d048dccd9518cdf2625888c5da4b940f405ef6e5650823453"
+[case.reserve000]
+board = "a600"
+disk = "install314"
+checkpoints = [1, 32, 256, 1024, 2048]
+milestone = "Cold Install 3.1.4 boot block and subsequent DF0 traffic"
+[case.reserve020]
+board = "a1200"
+disk = "wb314"
+checkpoints = [1, 64, 512, 2048, 4096]
+milestone = "Cold Workbench 3.1.4 boot block and subsequent DF0 traffic"

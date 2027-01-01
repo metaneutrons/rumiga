@@ -1,0 +1,45 @@
+# Completed PAL fields. Apply DF0 changes, then input, after recording field N.
+required = ["dispatch", "bus", "interrupt", "chip-ram", "rgb565-752x572", "paula-native"]
+[media]
+a500 = "ee05862d8102a08436ac4056da7d549db31625c7d47b24dfb7b3c9a5c113ca53"
+a600 = "8c8a0cf04f91b88eaf0c4f1126041987067e2286a8ee590bdbae447a8000c5ee"
+a1200 = "6d43840d4099a74170ea0f0425b6257c3891ebcaa39c4d1840075a9ab22b5707"
+wb13 = "16c8bc19850aa023d89ae4701637a2171a702e53b1c16821a82926ac971c13c7"
+turrican = "2c0e3e52e1302497ed8d8a082cbe28607f5fedb71601c446d58c44da26e97494"
+ssd1 = "e7e9ae05d4084da986794c4b8de7a2443be044a017864ff4f23fed51f8e2aed5"
+ssd2 = "2e4f1fbca9dd194882870e8cea88be4bb5c4d3ad7d38218acf9ad24287b010c2"
+ssd6 = "326de9523dead5065bddfbaee51181582444c9ce6c6cbd6d2c5d4d08eba8da37"
+[inputs]
+workbench13 = "bbd6f6434fa3d73ff26f6d280e2d9a697452fdc524e25028ef7a39334a4e167a"
+turrican2-level = "3425c7dac16ad615faf66f57ddd6855caea31322910c6ee9ead7d9593215d8ad"
+stardust-level = "5df5ffeb1782fda8fa0507465fb9a12677694b4bb3c53f9f6c57bb976c597485"
+[case.stock]
+board = "a500"
+disk = "wb13"
+input = "workbench13"
+checkpoints = [1, 3500, 3550, 3560, 4000]
+milestone = "DF0 double click and window response"
+[case.expanded]
+board = "a500"
+slow_kib = 512
+disk = "wb13"
+checkpoints = [1, 500, 2000, 4000]
+milestone = "Independent boot and slow memory probe at C00000"
+[case.turrican]
+board = "a500"
+disk = "turrican"
+input = "turrican2-level"
+checkpoints = [1, 500, 2650, 4151, 4250]
+milestone = "Level movement and fire, PC 331E/3326/3328/332C/3330"
+[case.gayle]
+board = "a600"
+disk = "wb13"
+checkpoints = [1, 33, 500, 1241]
+milestone = "First Gayle reads and Workbench"
+[case.stardust]
+board = "a1200"
+disk = "ssd1"
+input = "stardust-level"
+swaps = [[1300,0],[1364,6],[2130,0],[2192,1],[5200,0],[5260,2]]
+checkpoints = [1,1300,1364,2130,2192,5200,5260,7951,8100]
+milestone = "Level fire, PC 435F6/435FE/43600/43608/43C32"
