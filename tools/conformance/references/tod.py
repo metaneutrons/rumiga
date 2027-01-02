@@ -39,13 +39,14 @@ CASES = {
 FIELDS = range(200, 461)
 
 
-def bars(data):
-    if len(data) != denise.FIELD:
+def bars(data, *, doubled=False):
+    rows = 2 if doubled else 1
+    if len(data) != rows * denise.FIELD:
         raise ValueError("Expected a complete PAL RGB565 field")
     word = 0
     for start in (50, 98):
         for line in range(start, start + 32, 4):
-            offset = (line - 26) * denise.PITCH + 360 * 2
+            offset = (line - 26) * rows * denise.PITCH + 360 * 2
             pixel = int.from_bytes(data[offset : offset + 2], "little")
             if pixel not in (0x3186, 0xCE79):
                 raise ValueError(f"Unexpected bar colour {pixel:04x} at VPOS {line}")
@@ -93,15 +94,35 @@ def candidate(root, rom, disk):
 
 
 def reference(path):
+    words = []
+    size = 2 * denise.FIELD
     with path.open("rb") as stream:
-        stream.seek((FIELDS[-1] - 1) * (4 + 2 * denise.FIELD))
-        if int.from_bytes(stream.read(4), "little") != FIELDS[-1]:
-            raise ValueError(f"Missing final marker in {path}")
-        data = stream.read(2 * denise.FIELD)
-    if len(data) != 2 * denise.FIELD:
-        raise ValueError(f"Truncated reference field in {path}")
-    stride = denise.PITCH
-    return bars(b"".join(data[i : i + stride] for i in range(0, len(data), 2 * stride)))
+        stream.seek((FIELDS[0] - 1) * (4 + size))
+        for field in FIELDS:
+            if stream.read(4) != field.to_bytes(4, "little"):
+                raise ValueError(f"Expected reference marker {field} in {path}")
+            words.append(bars(stream.read(size), doubled=True))
+    return words
+
+
+def compare(name, label, values, observed, photo):
+    differences = [
+        (field, actual, expected)
+        for field, actual, expected in zip(FIELDS, values, observed, strict=True)
+        if actual != expected
+    ]
+    first = ""
+    if differences:
+        field, actual, expected = differences[0]
+        first = f", first {field} (Rumiga {actual:04X}, {label} {expected:04X})"
+    print(
+        name,
+        label,
+        "DIFFERENT" if differences else "EXACT",
+        f"{len(differences)}/{len(FIELDS)} different{first}",
+        f"photo hits {observed.count(photo)}, final {observed[-1]:04X}",
+    )
+    return bool(differences)
 
 
 def references(run, root, build, rom, disk):
@@ -171,7 +192,7 @@ def main():
                 hit = FIELDS[values.index(photo)] if photo in values else None
                 print(
                     name,
-                    f"photo {photo:04X} first seen {hit}",
+                    f"photo {photo:04X} first seen {hit}, hits {values.count(photo)}",
                     f"range {min(values):04X}..{max(values):04X} final {values[-1]:04X}",
                 )
                 failed |= hit is None or any(v >> 8 != photo >> 8 for v in values)
@@ -179,15 +200,8 @@ def main():
                     print(name, f"Rumiga regression, expected {expected:04X}")
                     failed = True
                 if args.ref:
-                    for label, word in references(run, root, build, rom, disk):
-                        match = word == values[-1]
-                        print(
-                            name,
-                            label,
-                            f"{word:04X}",
-                            "EXACT" if match else "DIFFERENT",
-                        )
-                        failed |= not match
+                    for label, observed in references(run, root, build, rom, disk):
+                        failed |= compare(name, label, values, observed, photo)
     return int(failed)
 
 

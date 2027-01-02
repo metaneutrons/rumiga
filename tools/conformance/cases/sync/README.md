@@ -142,6 +142,44 @@ The [offline CPU test](../../tests/sync.rs) checks the prefix against
 877cde8b and the entire three-read sequence against the board contract.
 The live runner compares every dispatch directly against its reference.
 
+### TOD read windows
+
+Run `cargo test --locked -p rumiga-conformance --lib tod_read_window`.
+The [CPU test](../../src/ports.rs) observes CIA-A strobes and D0 on the
+following dispatch. Each of the four phase controls starts from reset
+for every sample. This separates the time of the read from the effect of
+an earlier read. Neither the keyboard protocol nor a disk is involved.
+
+To repeat on UAE, take the expanded prefix from `ports.programs("sync")`
+before the first `1039` in each `tod*` case. Append zero or one
+`1039 00bf e801`, then N NOPs and a final `1039 00bf e801`. Use N =
+0, 3, 5, 8, 10, 13, 15, 18, 20 for a single read and stop at 13 for a
+pair. Run `ports.capture` twice per ROM with no events and `fields=2`.
+Require identical CPU recordings and read D0 at the terminal branch
+with `disk.dispatches`. All 60 pairs of captures repeated on each build.
+
+The digits are the final byte in successive E slots. Single reads span
++208 through +528 ticks from the Rumiga sync edge. Paired reads start at
++208 and sample again at +328 through +528. FS-UAE columns refer to the
+same programs. Its final dispatch is eight ticks later in every case.
+
+| Build | Programs | Single | After one read |
+| --- | --- | --- | --- |
+| Rumiga | All four | 000011111 | 011111 |
+| WinUAE 877cde8b | Long, alarm 2 | 111111111 | 111111 |
+| WinUAE 877cde8b | Short, alarm 2 | 000011111 | 011111 |
+| WinUAE 877cde8b | Both lengths, alarm 1 | 000000001 | 000001 |
+| WinUAE 98487502 | All four | 000000001 | 000001 |
+| FS-UAE 3.2.35 | All four | 000000000 | 000000 |
+
+In the old short-field alarm-2 case the +368 read returns one in
+isolation and zero after the +208 read. The continuous-clock build
+removes this dependency. Rumiga and that build disagree at +368,
++408, +448 and +488 with either history. The samples bracket the
+transfers at (328, 368] and (488, 528] respectively. Exact deadlines
+come from the board test and the reference hook. Neither set of
+programs measures a physical 8520.
+
 ## Private cold start
 
 Time is in eighths of a CCK. The recorder compares tick, PC, SR,
@@ -231,8 +269,11 @@ Read both bytes MSB first, at x 360 and every fourth line starting at
 VPOS 50 and 98. RGB565 $3186 and $CE79 correspond to zero and one.
 The first command checks the line throughout fields 200–460, requires
 the photographed word to occur and checks the final word separately.
-The second compares the decoded words at field 460 and exits nonzero
-on any difference. FS-UAE must repeat its CPU stream with the video tap.
+The second verifies every reference marker from 200 through 460 and
+compares all 261 decoded words by field. It reports the first mismatch,
+the number of differences and the number of photo hits. A matching last
+word cannot hide an earlier mismatch. Any difference yields a nonzero
+exit status. FS-UAE must repeat its CPU stream with the video tap.
 
 | Probe | Photo | Rumiga range | Rumiga 460 | WinUAE 877cde8b | WinUAE 98487502 | FS-UAE 3.2.35 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -241,10 +282,41 @@ on any difference. FS-UAE must repeat its CPU stream with the video tap.
 | todirqA1 | 0658 | 0658–065A | 0659 | 0658 | 0658 | 0576 |
 | todirqB1 | 0669 | 0669–066B | 0669 | 0669 | 0669 | 0576 |
 
-The photos have no known sample count. Rumiga and both references
-use OCS. The observed agreement with ECS is consistent with the model
-but cannot resolve an individual 8520 transition. No new physical run
-was made. The fixed field check protects repeatability only.
+The emulators in this table use OCS. The ECS photos have no known
+sample count. Each program computes a running average for the low byte.
+Consecutive words therefore share samples. A photo hit is a consistency
+check, not an independent trial or a measurement of one 8520 transition.
+The fixed field check protects repeatability. No new physical run was made.
+
+### Chipset control
+
+To check whether the OCS/ECS distinction accounts for the two missed
+counter words, run the four disks again on WinUAE 98487502 with
+`chipset=ecs`. Keep the A500 profile, CPU, timing, memory and disk
+settings. Recompile `newcpu` with `winuae.instrument` after changing
+the A500 recording guard in the local copy of `rumiga.inc` to require
+both ECS bits instead of OCS. The guard checks the chipset on every
+field. No emulation code changes.
+
+Both WinUAE configurations give the same ranges, photo hit counts and
+field-460 words. In the table below a hit means the displayed word equals
+the photo. A difference compares the OCS emulator with Rumiga in the
+same field. Each column covers 261 fields starting at 200.
+
+| Probe | Rumiga hits | WinUAE hits | FS-UAE hits | WinUAE differences | FS-UAE differences |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| todcntA1 | 221 | 0 | 0 | 261 | 261 |
+| todcntB1 | 14 | 0 | 0 | 261 | 261 |
+| todirqA1 | 2 | 202 | 0 | 247 | 261 |
+| todirqB1 | 250 | 248 | 0 | 4 | 261 |
+
+The first different word occurs at field 200 in each comparison
+except WinUAE todirqB1, which first differs at 201. That pair agrees
+at field 460 despite the four earlier differences.
+
+The two counter observations favor retaining the earlier transfer.
+The CIA-A IRQ word occurs in only two Rumiga fields. Reaching all four
+words somewhere in the window gives weak evidence for the alarm delay.
 
 ### Reset control
 
@@ -287,6 +359,19 @@ dispatch at $FE8F96 is now tick 49,343,784, SR $14 in WinUAE and $19
 in Rumiga. The empty-drive picture at marker 256 still matches. With
 buffered disk DMA the [first Workbench block](../README.md#isolating-keyboard-timing)
 still differs at word 52 with 549 of 7,358 write times different.
+
+A scheduling control used [WinUAE PR 798 at cd7c914d](https://github.com/tonioni/WinUAE/pull/798/commits/cd7c914d7ce0cabd7d3990082db194dbbfca725b).
+Relink only its `cia.cpp` against the 98487502 build with
+`winuae.instrument`. The [60 read windows](#tod-read-windows) give the
+same final bytes and dispatch ticks as 98487502. On Workbench with
+polling, synchronous Denise, writable DF0 and no input through marker 89,
+both builds record 1,316,021 CPU rows. The SHA-256 of both recordings
+with and without schedule and TODLO taps is
+`28dc3fd02f191ebea5fc0c73510f908323e56bd98da3a68b178fcc0e200a7834`.
+Both schedule 63 CCK and read 0, 0, 1 with the latch clear. This rules
+out the scheduler change as a remedy for this cycle-exact A500 case.
+FS-UAE already differs at tick 80 in INTREQ and at tick 9,437,664 in
+dispatch time. Its Workbench stream cannot adjudicate field 87.
 
 In a separate sensitivity run, reducing only `TOD_INC_DELAY` in the
 newer WinUAE build from 12 to 8 E periods produced 05CF and 0570 for

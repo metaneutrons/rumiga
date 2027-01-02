@@ -121,3 +121,52 @@ pub fn observe(program: &str, floating: bool, polled: bool) -> Vec<String> {
     let inputs = setup.into_iter().chain(events(kind, x, y, buttons));
     crate::pal::run(&mut board, &rom, inputs, |_, _| {})
 }
+
+/// See cases/sync "TOD read windows". Measure the CIA strobe directly,
+/// independently of the dispatch that exposes the MOVE.B result in D0.
+#[test]
+fn tod_read_window_is_independent_of_earlier_polling() {
+    use rumiga_core::probe::Edge;
+    const READ: &str = "1039 00bf e801";
+    for (name, edge) in [
+        ("todlong", 8416),
+        ("todlongalarm", 8416),
+        ("todshort", 7456),
+        ("todshortalarm", 7456),
+    ] {
+        let (_, program) = sync_programs().find(|&(key, _)| key == name).unwrap();
+        let words = program.strip_prefix("none 0 0 0 ").unwrap();
+        let (setup, _) = words.split_once(READ).unwrap();
+        // One E is 2.5 NOPs. The optional first MOVE.B takes three E.
+        for (prefix, first) in [("", 208), (READ, 328)] {
+            for (slot, pad) in (0_u64..).zip([0, 3, 5, 8, 10, 13, 15, 18, 20]) {
+                let delta = first + slot * 40;
+                if delta > 528 {
+                    break;
+                }
+                let trial = format!("{setup}{prefix} *{pad} {READ}");
+                let rom = crate::pal::program(trial.split_whitespace());
+                let mut reads = Vec::new();
+                let rows = crate::pal::dma(&rom, |trace, _| {
+                    for &(at, event) in trace.events() {
+                        if let Edge::Strobe(0xbf_e801, data) = event
+                            && at.0 >= edge
+                        {
+                            reads.push((at.0 - edge, data));
+                        }
+                    }
+                });
+                let value = u32::from(delta >= 344);
+                let mut expected = Vec::new();
+                if !prefix.is_empty() {
+                    expected.push((208, 0));
+                }
+                expected.push((delta, value));
+                assert_eq!(reads, expected, "{name} +{delta}");
+                let end: Vec<_> = rows.last().unwrap().split_whitespace().collect();
+                assert_eq!(end[0], (edge + delta + 40).to_string(), "{name} tick");
+                assert_eq!(end[6], value.to_string(), "{name} D0");
+            }
+        }
+    }
+}

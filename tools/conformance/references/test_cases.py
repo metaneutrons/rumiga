@@ -355,6 +355,45 @@ class PortTests(unittest.TestCase):
 
 
 class TodTests(unittest.TestCase):
+    def test_reference_checks_every_marker_and_doubled_row(self):
+        image = bytearray(2 * denise.FIELD)
+        for start in (50, 98):
+            for line in range(start, start + 32, 4):
+                offset = (line - 26) * 2 * denise.PITCH + 720
+                image[offset : offset + 2] = bytes.fromhex("8631")
+        cold.TARGET.mkdir(exist_ok=True)
+        with (
+            tempfile.TemporaryDirectory(dir=cold.TARGET) as tmp,
+            patch.object(tod, "FIELDS", range(2, 4)),
+        ):
+            path = Path(tmp) / "reference.bin"
+            prefix = bytes(4 + len(image))
+            second = (2).to_bytes(4, "little") + image
+            image[offset : offset + 2] = bytes.fromhex("79ce")
+            third = (3).to_bytes(4, "little") + image
+            path.write_bytes(prefix + second + third)
+            self.assertEqual(tod.reference(path), [0, 1])
+            path.write_bytes(prefix + third + third)
+            with self.assertRaisesRegex(ValueError, "marker 2"):
+                tod.reference(path)
+            path.write_bytes(prefix + second + third[:-1])
+            with self.assertRaisesRegex(ValueError, "complete"):
+                tod.reference(path)
+
+    def test_same_final_word_cannot_hide_a_difference(self):
+        with (
+            patch.object(tod, "FIELDS", range(200, 203)),
+            patch("sys.stdout", new_callable=io.StringIO) as log,
+        ):
+            words = [1, 2, 3]
+            self.assertFalse(tod.compare("probe", "ref", words, words, 3))
+            self.assertTrue(tod.compare("probe", "ref", words, [1, 3, 3], 3))
+            self.assertIn(
+                "1/3 different, first 201 (Rumiga 0002, ref 0003)", log.getvalue()
+            )
+            with self.assertRaises(ValueError):
+                tod.compare("probe", "ref", words, [1, 2], 3)
+
     def test_field_header_bar_order_and_invalid_colour(self):
         image = bytearray(denise.FIELD)
         for n, bit in enumerate("0000010111001111"):
