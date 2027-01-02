@@ -10,6 +10,8 @@ const fn pulse(c: &mut Cia, sp: bool) {
     c.serial_input(SerialPins { sp, cnt: true });
 }
 
+/// Ticks at which SDR, IRQ and IPL 2 appear. `at` is the last clock or the
+/// injected byte. A masked run enables the serial cause once SDR has it.
 fn receive(at: u64, polled: bool, mask: bool) -> (u64, u64, u64) {
     let mut cia = Cia::default();
     let mut paula = Paula::default();
@@ -19,7 +21,7 @@ fn receive(at: u64, polled: bool, mask: bool) -> (u64, u64, u64) {
     }
     let mut ready = None;
     let mut irq = None;
-    for t in 0..=at + 120 {
+    for t in 0..=at + 200 {
         paula.tick();
         if polled && t == at {
             cia.receive_serial_byte(4);
@@ -30,12 +32,12 @@ fn receive(at: u64, polled: bool, mask: bool) -> (u64, u64, u64) {
         paula.external(cia.irq(), false);
         if cia.peek(12) == Some(4) && ready.is_none() {
             ready = Some(t);
-        }
-        if !mask && t == at {
-            assert_eq!(cia.peek(13), Some(8));
-            // Late mask enable, coincident with the byte.
-            assert!(cia.write(13, 0x88));
-            paula.external(cia.irq(), false);
+            if !mask {
+                assert_eq!(cia.peek(13), Some(8));
+                // Late mask enable, coincident with the byte.
+                assert!(cia.write(13, 0x88));
+                paula.external(cia.irq(), false);
+            }
         }
         if cia.irq() && irq.is_none() {
             irq = Some(t);
@@ -48,14 +50,20 @@ fn receive(at: u64, polled: bool, mask: bool) -> (u64, u64, u64) {
     panic!("timeout");
 }
 
+// Injection starts at the synchronizer with a completed byte. A wire byte
+// first passes two E data phases and then meets the very same landmarks.
 #[test]
-fn equal_sdr_completions_share_one_irq_phase_at_every_residue() {
+fn wire_and_injected_bytes_share_the_synchronizer_at_every_residue() {
     for i in 0..E_PERIOD {
         let t = 800 + i;
-        let irq = t + cia_wait(Tick(t)) + E_PERIOD;
-        for polled in [false, true] {
-            assert_eq!(receive(t, polled, true), (t, irq, irq + 8), "phase {i}");
-            assert_eq!(receive(t, polled, false), (t, t, t + 8));
+        let irq = |t| t + cia_wait(Tick(t)) + E_PERIOD;
+        assert_eq!(receive(t, true, true), (t, irq(t), irq(t) + 8), "phase {i}");
+        assert_eq!(receive(t, true, false), (t, t, t + 8));
+        // The second data phase at or after the last clock.
+        let stage = t + (24 + E_PERIOD - t % E_PERIOD) % E_PERIOD + E_PERIOD;
+        let wire = irq(stage);
+        for mask in [false, true] {
+            assert_eq!(receive(t, false, mask), (wire, wire, wire + 8), "phase {i}");
         }
     }
 }
@@ -78,6 +86,9 @@ fn count_external(low: u8, control: u8) {
             c.tick(EPhase::Data);
         }
     }
+    c.tick(EPhase::Sync);
+    c.tick(EPhase::Data);
+    c.tick(EPhase::Data);
     assert_eq!(c.peek(12), Some(255));
     assert_eq!(
         c.peek(low),
@@ -144,9 +155,14 @@ fn bit_latch_and_ports_survive_ack() {
     for _ in 0..8 {
         pulse(&mut c, false);
     }
-    c.tick(EPhase::Sync);
-    for _ in 0..2 {
-        c.tick(EPhase::Data);
+    for phase in [
+        EPhase::Data,
+        EPhase::Data,
+        EPhase::Sync,
+        EPhase::Data,
+        EPhase::Data,
+    ] {
+        c.tick(phase);
     }
     p.external(c.irq(), false);
     assert_eq!(c.read(13), Some(0x88));
@@ -206,8 +222,21 @@ fn keyboard_mcu_edges_reach_sdr_then_ports() {
                 (at, kind, value)
             })
             .partition(|e| matches!(e.1, "edge" | "ack"));
-    let end = expected.last().unwrap().0 + E_PERIOD;
+    let end = expected.last().unwrap().0 + 4 * E_PERIOD;
     assert_eq!(expected.len(), 6);
+    // CIA-001. WinUAE loads SDR with the last edge and starts its
+    // synchronizer there. The photographed CIA-B needs the input stage.
+    let expected: Vec<_> = expected
+        .chunks(3)
+        .flat_map(|byte| {
+            let irq = byte[1].0 + 2 * E_PERIOD;
+            [
+                (irq, "sdr", byte[0].2),
+                (irq, "irq", byte[1].2),
+                (irq + 8, "ext", byte[2].2),
+            ]
+        })
+        .collect();
     assert_eq!(receive_mcu(&inputs, end), (expected.clone(), Some(0x88)));
 
     // Reversing only the CRA release and the two coincident transitions

@@ -102,10 +102,17 @@ shift progress, interrupt delay and partial capacitor charge at the fence.
   to SP drives the handshake. In output mode a queued SDR byte starts
   clocking on continuous Timer A underflows. Present bits on falling CNT
   and finish after eight rising edges. Retain one following SDR byte.
-- Both sources complete SDR before E synchronization. Masked completions
-  set ICR bit 3 immediately. Enabled ones qualify at the first E sync at
-  or after completion and reach ICR at the second data edge from that
-  sync. Sample the mask at delivery. An ICR read clears visible causes
+- Tie CIA-B PA0 to its SP and PA1 to its CNT. Resolve port latches and
+  shift register output on both nodes after each CIA-B write, SP first.
+- The eighth rising CNT passes two E data edges before the synchronizer.
+  The byte then qualifies at the next E sync and reaches SDR and ICR
+  together at the second data edge from that sync, masked or enabled.
+  A direction change discards a byte in transit but not its cause.
+  [A500 photographs](../../../tools/conformance/cases/ports/README.md#cia-b-serial-photographs)
+  bound the total for CIA-B. Applying it to the keyboard is an inference.
+- Byte polling injects a completed SDR at the synchronizer. There masked
+  completions set ICR bit 3 immediately, as in the UAE reference.
+- Sample the mask at delivery. An ICR read clears visible causes
   and the IRQ latch. Pending transfers and queued Paula edges survive.
   Observe through `MachineController::cia_serial` and `pins` at settled
   cuts without introducing serial transitions into the CPU trace buffer.

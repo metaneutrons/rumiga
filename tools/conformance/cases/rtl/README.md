@@ -65,6 +65,10 @@ sync delay and Minimig directly at the counter input. A serial event
 means byte completion in Rumiga and a pulse at the RTL ICR's SER input.
 These boundaries explain why identical stimuli need not give identical
 edge times. Do not calibrate a board delay from this comparison alone.
+Minimig has no serial receiver behind SER. Its `ciaa.v` derives that pulse
+from `kms_level`, a complete key code delivered by the host, and ignores
+CNT for SDR. `ciab.v` ties SER low. The RTL therefore contains no
+measurement of the delay from the eighth CNT edge to ICR.
 
 With `--keep`, the printed directory contains the following text streams.
 

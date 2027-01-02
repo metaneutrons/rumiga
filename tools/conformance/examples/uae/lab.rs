@@ -112,7 +112,7 @@ fn options(suite: &str, args: &[String]) -> Result<Vec<Engine>, String> {
             flags.extend(["--video", "--polled-keyboard"]);
         }
         "workbench" => flags.extend(["--buffered", "--polled-keyboard"]),
-        "tod" => {
+        "tod" | "serial" => {
             values.push("--disks");
             flags.push("--candidate-only");
         }
@@ -201,7 +201,7 @@ impl Lab {
                 write(&dir.join("rumiga.inc"), guard)?;
             }
             observer = match suite {
-                "sync" | "denise" | "tod" => baseline.clone(),
+                "sync" | "denise" | "tod" | "serial" => baseline.clone(),
                 "tod-ack" if !control => baseline.clone(),
                 other => observe::win(
                     &paths.winuae_out,
@@ -223,7 +223,7 @@ impl Lab {
         let tap = match suite {
             "sync" | "interrupts" | "tod-ack" => None,
             "boot" if !flag(args, "--video") => None,
-            "boot" | "tod" => Some("denise"),
+            "boot" | "tod" | "serial" => Some("denise"),
             "workbench" => Some("blocks"),
             s => Some(s),
         };

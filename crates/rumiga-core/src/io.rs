@@ -1,6 +1,6 @@
 //! A500 wiring. Input latches remain private to their respective chips.
 use crate::{Lanes, Reply, Tick};
-use rumiga_cia::Cia;
+use rumiga_cia::{Cia, SerialPins};
 use rumiga_paula::Paula;
 use rumiga_signals::EPhase;
 
@@ -24,7 +24,7 @@ pub struct PinsView {
 /// Side-effect-free observation independent of the CPU bus change buffer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SerialView {
-    pub pins: rumiga_cia::SerialPins,
+    pub pins: SerialPins,
     pub sdr: u8,
     pub icr: u8,
 }
@@ -141,6 +141,9 @@ impl Io {
         for chip in &mut self.cia {
             chip.tick(edge);
         }
+        if edge == EPhase::Data {
+            self.peripheral_lines();
+        }
         // Start new transfers after advancing the existing CIA pipelines.
         // A busy receiver ignores the extra edge.
         if let Some(edge) = self.raster.sync_end(at) {
@@ -148,6 +151,19 @@ impl Io {
         }
         self.resolve();
         service
+    }
+
+    // The A500 board ties CIA-B PA0 to SP and PA1 to CNT. Port writes and
+    // the shift register drive both nodes. SP settles before CNT clocks it.
+    const fn peripheral_lines(&mut self) {
+        let chip = &mut self.cia[1];
+        let drive = chip.serial_drive();
+        chip.input_a(0xfc | drive.sp as u8 | ((drive.cnt as u8) << 1));
+        let lines = chip.drive_a();
+        chip.serial_input(SerialPins {
+            sp: lines & 1 != 0,
+            cnt: lines & 2 != 0,
+        });
     }
 
     pub(crate) const fn level(&self, stopped: bool) -> u8 {
@@ -217,6 +233,9 @@ impl Io {
                 Reply::Data(u16::from_be_bytes(bytes))
             }),
         };
+        if b && write.is_some() {
+            self.peripheral_lines();
+        }
         self.resolve();
         reply
     }

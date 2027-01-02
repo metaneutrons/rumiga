@@ -8,6 +8,7 @@ interrupts
 keyboard-mcu
 minimig
 ports
+serial
 sprites
 sync
 tod

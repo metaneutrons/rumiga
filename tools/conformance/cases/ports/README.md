@@ -178,6 +178,49 @@ Applying the batch before CRA instead retained the field 86 difference.
 This experiment is excluded from stock verdicts. The original 6570-036
 firmware and a physical keyboard were not measured.
 
+### CIA-B serial photographs
+
+On the A500 board CIA-B PA0 and PA1 are wired to its own SP and CNT pins.
+Six [vAmigaTS `ser` programs](https://github.com/dirkwhoffmann/vAmigaTS/tree/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/CIA/CIA/ser)
+use this to clock bits into SDR with port writes, all interrupts masked.
+Each has a photograph of an A500 with ECS. Eight upper bars show ICR, eight
+lower ones SDR, MSB first. Set `SER` to that revision's `CIA/CIA/ser`.
+
+```sh
+cargo xtask compare serial --disks "$SER" --candidate-only
+cargo xtask compare serial --disks "$SER"
+```
+
+The first command samples x 360, every eighth line from VPOS 52 and 132,
+in fields 200 to 260. All 61 words must equal the photograph. `ser3` clocks
+one bit per field, so one field in eight completes a byte and may show its
+cause. The photograph does not decide that field. The second command
+also compares each field with WinUAE. `ser5` is excluded because its
+published photograph is byte-identical to that of `ser3`.
+
+| Program | Photo | Before | Rumiga | WinUAE 877cde8b |
+| --- | --- | --- | --- | --- |
+| ser1, ser4: eight clocks, then read ICR and SDR | 00A5 | 0000 | 00A5 | 08A5 |
+| ser2: raise SP and CNT in one write | 084B | 0000 | 084B | 084B |
+| ser3: one clock per field | 00AA | 0000 | 00AA, every eighth field 08AA | 00AA, every eighth field 08AA |
+| ser6: reverse the port right after the fourth clock | 088F | 008F | 088F | 085A |
+| ser7: as ser6 with a pause before the reversal | 085A | 008F | 085A | 085A |
+
+In `ser1` the 68000 reads ICR three E periods after the last clock and SDR
+after six. The cause is still clear and the byte has arrived. In `ser6` a
+byte completes with the fourth clock because every reversal restarts the
+count in mid field. The CRA write three E periods later keeps the old SDR
+but does not stop the interrupt. Both cases rule out a cause or a byte that
+becomes visible with the CNT edge. The model delivers both four E data
+edges after the port write, the earliest edge that fits. vAmiga 329c1e9b
+`CIASerInt0` and `CIASsrToSdr0` also use a fixed pipeline without regard
+to the mask.
+
+The photographs do not separate output delay at PA from latency behind
+CNT. They show no enabled interrupt and no CIA-A. Using the same path for
+the keyboard is therefore an inference. It raises the two [MCU](#a500-keyboard-mcu)
+interrupts 80 ticks after WinUAE. See CIA-013 and CIA-014.
+
 ### CIA serial and interrupt boundaries
 
 The [timer input modes](https://www.amigascene.nl/AmigaDevDocs/Hardware_Manual/Hardware_Manual_guide/node0139.html),
@@ -189,10 +232,10 @@ A loaded with 3, five pulses and only its interrupt enabled, expect ICR
 $81, INTREQ $0008 and IPL 2. The CIA tests cover Timer B gating, one-shot
 reload and two consecutive output bytes clocking another CIA.
 
-The phase sweep compares a completed byte with eight pulses ending on
-the same tick. The old wire path asserted IRQ one E period earlier at
-residues 9 through 24. Both paths now follow the same E landmarks as
-WinUAE 877cde8b `get_cia_sync_cycles` and `CIA_sync_interrupt`. The
+The phase sweep compares an injected byte with eight pulses ending on
+the same tick. The injected byte follows the E landmarks of WinUAE
+877cde8b `get_cia_sync_cycles` and `CIA_sync_interrupt`. The wire byte
+passes two E data edges first and then meets the same landmarks. The
 strobe tests check ICR and mask changes around delivery. The restore
 test samples SDR, ICR, IRQ and PORTS independently. The [cold run](../sync/README.md#byte-polling-control)
 still presents the two bytes at different times. This sweep tests an

@@ -156,15 +156,15 @@ fn restore_mid_byte_with_a_pending_port_change() {
             c.run_for(7652).unwrap().observation,
             Some((Tick(11000), Reply::Applied))
         );
-        // ACK ends at 4600. The next 23 thirds complete SDR at 17653.
-        // Sync at 17688, data at 17704 and 17744, then Paula at 17752.
+        // ACK ends at 4600. The next 23 thirds end at 17653. Input stage
+        // at 17664 and 17704, sync at 17728, data at 17744 and 17784, then
+        // Paula at 17792.
         for (tick, sdr, icr, ports) in [
-            (17652, 0, 0, 0),
-            (17653, 4, 0, 0),
-            (17743, 4, 0, 0),
-            (17744, 4, 0x88, 0),
-            (17751, 4, 0x88, 0),
-            (17752, 4, 0x88, 8),
+            (17653, 0, 0, 0),
+            (17783, 0, 0, 0),
+            (17784, 4, 0x88, 0),
+            (17791, 4, 0x88, 0),
+            (17792, 4, 0x88, 8),
         ] {
             let now = c.run_for(0).unwrap().end.0;
             c.run_for(tick - now).unwrap();
@@ -367,4 +367,71 @@ fn keyboard_waveform_and_external_count_share_the_same_pin() {
         assert!(b.pins.sp && b.pins.cnt);
     }
     assert_eq!(drive(&mut c, 1704, Input::Read(0xbf_e400)), Reply::Data(31));
+}
+
+/// Run CIA-B accesses at the 68000's spacing of three E periods, which
+/// absolute MOVE.B instructions reach on the cold A500. Return ICR and SDR.
+fn cia_b(program: &[(u32, Option<u16>)]) -> u16 {
+    let rom = vec![0; 256 * KIB];
+    let mut ram = vec![0; 512 * KIB];
+    let mut c = MachineController::default();
+    c.start(Prepared::new(A500[0], &rom, &mut ram).unwrap())
+        .unwrap();
+    let mut reads = 0;
+    let mut tick = 24;
+    for &(reg, value) in program {
+        let at = 0xbf_d000 + reg * 256;
+        if let Some(value) = value {
+            let input = Input::Write(at, Lanes::Upper, value << 8);
+            assert_eq!(drive(&mut c, tick, input), Reply::Applied);
+        } else {
+            let Reply::Data(word) = drive(&mut c, tick, Input::Read(at)) else {
+                panic!("no CIA-B data");
+            };
+            reads = (reads << 8) | (word >> 8);
+        }
+        tick += 120;
+    }
+    reads
+}
+
+// vAmigaTS 119af0ad CIA/CIA/ser, A500 ECS photographs. PA0 and PA1 of
+// CIA-B are wired to its own SP and CNT. Interrupts stay masked.
+#[test]
+fn cia_b_port_clocks_its_own_shift_register_like_the_photographs() {
+    let clock = |bits: u8, count: u32| {
+        (0..count).rev().flat_map(move |i| {
+            let sp = u16::from(bits >> i) & 1;
+            [(0, Some(sp)), (0, Some(sp | 2))]
+        })
+    };
+    let start = [(0, Some(0)), (2, Some(0xff)), (12, Some(0x8f)), (13, None)];
+    let read = [(13, None), (12, None)];
+
+    let ser1: Vec<_> = start
+        .into_iter()
+        .chain(clock(0xa5, 8))
+        .chain(read)
+        .collect();
+    assert_eq!(cia_b(&ser1), 0x00a5);
+
+    // One more access lets the cause through.
+    let mut late = ser1;
+    late.insert(late.len() - 2, (3, Some(0)));
+    assert_eq!(cia_b(&late), 0x08a5);
+
+    // ser6 turns the port around in the access after the eighth clock.
+    let ser6: Vec<_> = start
+        .into_iter()
+        .chain(clock(0xa5, 8))
+        .chain([(14, Some(0x40)), (14, Some(0))])
+        .chain(read)
+        .collect();
+    assert_eq!(cia_b(&ser6), 0x088f);
+}
+
+#[test]
+fn cia_b_shift_register_output_is_readable_on_port_a() {
+    let idle = [(14, Some(0x40)), (0, None), (14, Some(0)), (0, None)];
+    assert_eq!(cia_b(&idle), 0xfeff);
 }

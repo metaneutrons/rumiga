@@ -1,0 +1,20 @@
+id = "CIA-013"
+title = "CIA-B port A did not clock its own serial port"
+priority = "P1"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "90913604b992a08a18918ac584075cb05f05237a"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM. Photographs from an A500 with ECS"
+probe = "serial"
+test = "crates/rumiga-core/tests/ports.rs#cia_b_port_clocks_its_own_shift_register_like_the_photographs"
+evidence = "tools/conformance/cases/ports/README.md#cia-b-serial-photographs"
+related = ["CIA-001", "CIA-014"]
+first = "From field 200 ser1 shows ICR/SDR 0000 instead of 00A5. No program matched in any field."
+decision = "Wire PA0 to SP and PA1 to CNT. Deliver SDR and the cause together after the input stage, independent of the mask. A reversal discards the byte only."
+close_when = "Each of the 61 fields agrees with the six distinct photographs. ser3 may show the cause in one field of eight."
+resolution = "The board resolves both nodes and the CIA delays received bytes. ser5 is excluded because its photograph duplicates ser3."
+
+[results]
+photos = "EXACT 358 of 366 fields show the photographed word. The other eight are byte completions in ser3, which one photograph cannot decide."
+win877 = "DIFFERENT ser1, ser4 and ser6 never match the photograph."

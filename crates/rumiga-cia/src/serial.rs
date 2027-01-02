@@ -21,6 +21,7 @@ pub struct Serial {
     shift: u8,
     bits: u8,
     queued: bool,
+    received: Option<u8>,
 }
 
 impl Serial {
@@ -28,6 +29,9 @@ impl Serial {
         self.bits = 0;
         self.shift = 0;
         self.queued = false;
+        // vAmigaTS ser6, A500 ECS photograph. Turning the port around after
+        // the eighth clock keeps the old SDR. Its interrupt still arrives.
+        self.received = None;
         self.drive = SerialPins {
             sp: !output,
             cnt: true,
@@ -51,9 +55,21 @@ impl Serial {
         true
     }
 
-    pub const fn complete(&mut self, data: u8) {
+    const fn complete(&mut self, data: u8) {
+        self.received = Some(data);
+        self.bits = 0;
+    }
+
+    pub const fn load(&mut self, data: u8) {
         self.sdr = data;
         self.bits = 0;
+    }
+
+    /// Transfer a received byte together with its interrupt cause.
+    pub const fn deliver(&mut self) {
+        if let Some(data) = self.received.take() {
+            self.sdr = data;
+        }
     }
 
     pub const fn write(&mut self, data: u8, output: bool) {
