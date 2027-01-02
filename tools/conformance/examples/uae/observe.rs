@@ -127,6 +127,7 @@ fn units(suite: &str) -> Result<&'static [&'static str], String> {
     match suite {
         "interrupts" => Ok(&["cia", "custom", "newcpu"]),
         "windows" => Ok(&["newcpu", "custom"]),
+        "audio" => Ok(&["audio", "custom"]),
         "copper" | "sprites" => Ok(&["custom"]),
         "disk" => Ok(&["disk", "custom"]),
         "blocks" => Ok(&["disk", "custom", "newcpu"]),

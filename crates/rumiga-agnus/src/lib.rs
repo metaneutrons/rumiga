@@ -293,6 +293,9 @@ pub use sprites::{SpriteBus, SpriteFetch, SpriteGrant, Sprites};
 mod bitplanes;
 pub use bitplanes::{BitplaneBus, Bitplanes, Fetch, Grant, Selection};
 
+mod audio;
+pub use audio::{AudioBus, AudioDma, AudioGrant};
+
 mod disk;
 pub use disk::{Beat, Command, DiskDma};
 

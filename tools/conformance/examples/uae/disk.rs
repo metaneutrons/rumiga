@@ -3,7 +3,7 @@ use super::{
     lab::{Capture, Engine, Lab, Probe},
     verdict,
 };
-use rumiga_conformance::{bitplanes, blitter, copper, df0, pal, sprites};
+use rumiga_conformance::{audio, bitplanes, blitter, copper, df0, pal, sprites};
 use std::path::Path;
 pub fn dispatches(value: &Path) -> Result<Vec<String>, String> {
     let mut result = Vec::new();
@@ -391,6 +391,12 @@ pub fn dma(lab: &Lab) -> Result<bool, String> {
                 copper::observe,
                 "move",
             ),
+            "audio" => (
+                audio::programs().collect(),
+                |s| pal::program(s.split_whitespace()),
+                audio::observe,
+                "level",
+            ),
             "blitter" => (
                 blitter::programs().collect(),
                 |s| pal::program(s.split_whitespace()),
@@ -420,6 +426,9 @@ pub fn dma(lab: &Lab) -> Result<bool, String> {
             let capture = lab.paired(engine, &Probe::new(&rom, 2))?;
             let rows = dispatches(&capture.trace)?;
             let mut bus = through_terminal(dma_event_lines(&capture.log), &rows)?;
+            if lab.suite == "audio" {
+                audio::sort(&mut bus);
+            }
             if engine == Engine::Win {
                 frozen.push(name.to_owned());
                 frozen.extend(compact(&rows)?);

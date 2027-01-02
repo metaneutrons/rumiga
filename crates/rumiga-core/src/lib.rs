@@ -31,13 +31,17 @@ pub enum Error {
     GenerationOverflow,
 }
 
+mod audio;
 mod controller;
 mod fabric;
 mod io;
 mod keyboard;
+mod output;
 mod ports;
 pub use io::{PinsView, SerialView};
+pub use output::Output;
 pub use ports::{Buttons, Direction, GamePort, PortInput};
+pub use rumiga_paula::AudioLevel;
 mod state;
 
 pub use controller::{Activation, Change, Generation, MachineController, Mode};

@@ -142,7 +142,7 @@ eight simulation ticks.
 | [Core](crates/rumiga-core) and [signals](crates/rumiga-signals) | Select a supported configuration at runtime, route pins, order events and own the complete machine state. |
 | [CPU adapter](crates/rumiga-cpu), [Gary](crates/rumiga-gary) and [memory](crates/rumiga-memory) | Connect the [m68k interpreter](https://github.com/metaneutrons/m68k-rs) to bus cycles, address decoding, RAM and ROM. |
 | [Agnus](crates/rumiga-agnus) and [Denise](crates/rumiga-denise) | Arbitrate Chip RAM, run the Copper and Blitter, fetch graphics data, shift pixels and evaluate collisions. |
-| [Paula](crates/rumiga-paula), [two 8520 CIAs](crates/rumiga-cia) and [DF0](crates/rumiga-floppy) | Model interrupt requests, timers, serial pins, disk transfer and drive mechanics. Audio emulation is incomplete. |
+| [Paula](crates/rumiga-paula), [two 8520 CIAs](crates/rumiga-cia) and [DF0](crates/rumiga-floppy) | Model interrupt requests, timers, serial pins, disk transfer, audio channels and drive mechanics. |
 | [Host and test harness](tools/conformance) | Own files, persistent formats, input recordings, presentation and wall-clock pacing. |
 
 Hardware crates use safe Rust and support `no_std`. Changing the hardware

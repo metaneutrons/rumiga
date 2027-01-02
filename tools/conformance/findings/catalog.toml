@@ -33,6 +33,14 @@ command = "cargo xtask compare denise --archive \"$ARCHIVE\""
 guide = "tools/conformance/cases/sprites/README.md"
 command = "cargo xtask compare sprites --archive \"$ARCHIVE\""
 
+[probes.audio]
+guide = "tools/conformance/cases/audio/README.md"
+command = "cargo xtask compare audio"
+
+[probes.audio-photos]
+guide = "tools/conformance/cases/audio/README.md#interrupt-photographs"
+command = "cargo xtask compare audio-photos --disks \"$AUD\""
+
 [probes.ports]
 guide = "tools/conformance/cases/ports/README.md"
 command = "cargo xtask compare ports --archive \"$ARCHIVE\""

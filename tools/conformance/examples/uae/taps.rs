@@ -3,6 +3,8 @@ use super::observe::Tap;
 
 pub fn win(suite: &str, unit: &str) -> &'static [Tap] {
     match (suite, unit) {
+        ("audio", "audio") => WIN_AUDIO_AUDIO,
+        ("audio", "custom") => WIN_AUDIO_CUSTOM,
         ("copper", "custom") => WIN_COPPER_CUSTOM,
         ("bitplanes", "custom") => WIN_BITPLANES_CUSTOM,
         ("bitplanes", "blitter") => WIN_BITPLANES_BLITTER,
@@ -22,6 +24,52 @@ pub fn win(suite: &str, unit: &str) -> &'static [Tap] {
         _ => &[],
     }
 }
+// Each call site of the audio tap already follows a completed transition.
+const WIN_AUDIO_AUDIO: &[Tap] = &[
+    Tap::Before(
+        "#include \"rumiga-audio.inc\"",
+        "#define rumiga_audio rumiga_audio_file\n",
+    ),
+    Tap::After(
+        "#include \"rumiga-audio.inc\"",
+        r#"
+#undef rumiga_audio
+static void rumiga_audio(uint32_t remaining)
+{
+    rumiga_audio_file(remaining);
+    static unsigned last[4];
+    for (int nr = 0; nr < 4; nr++) {
+        const auto &c = audio_channel[nr];
+        unsigned sample = (uint8_t)(c.data.current_sample & c.data.adk_mask);
+        unsigned level = sample | c.data.audvol << 8;
+        if (level == last[nr]) continue;
+        last[nr] = level;
+        fprintf(stderr,"DMA %llu level %d %x %d\n",(unsigned long long)((get_cycles()-remaining)*8/CYCLE_UNIT),nr,sample,c.data.audvol);
+    }
+}
+"#,
+    ),
+];
+const WIN_AUDIO_CUSTOM: &[Tap] = &[
+    Tap::After(
+        "rga->auddat = (paula_dmal_2nd_bit ? 0x100 : 0) | nr;",
+        r#"
+fprintf(stderr,"DMA %llu grant %d %x\n",(unsigned long long)(get_cycles()*8/CYCLE_UNIT),nr,*pt&0x7fffe);
+"#,
+    ),
+    Tap::After(
+        "static void dmal_emu_audio(struct rgabuf *rga, int nr)\n{",
+        r#"
+fprintf(stderr,"DMA %llu fetch %d %x\n",(unsigned long long)(get_cycles()*8/CYCLE_UNIT),nr,rga->pv&0x7fffe);
+"#,
+    ),
+    Tap::After(
+        "void event_doint_delay_do_ext(uae_u32 v)\n{",
+        r#"
+if (v & 0x780 & ~intreq) fprintf(stderr,"DMA %llu irq %x\n",(unsigned long long)(get_cycles()*8/CYCLE_UNIT),(unsigned)(v & 0x780 & ~intreq));
+"#,
+    ),
+];
 const WIN_COPPER_CUSTOM: &[Tap] = &[
     Tap::After(
         "&cop_state.ip, cop_state.cycle_alloc);",

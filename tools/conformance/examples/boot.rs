@@ -254,7 +254,7 @@ fn run(
     while at.0 < video_end {
         trace.clear();
         let step = board
-            .step_cpu_with_video(&mut trace, |tick, rgb| {
+            .step_cpu_with_output(&mut trace, |tick: rumiga_core::Tick, rgb| {
                 if tick.0 < video_end && path.is_some() {
                     video.dot(tick, rgb);
                 }

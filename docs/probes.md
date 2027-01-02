@@ -15,6 +15,7 @@ cargo test --locked --test blits --test blitter_bus --test blitter
 cargo test --locked --test playfield --test bitplane_bus --test bitplanes
 cargo test --locked --test shifters --test video --test denise
 cargo test --locked --test sprite_slots --test sprite_mixer --test sprites
+cargo test --locked -p rumiga-paula -p rumiga-conformance --test audio
 cargo test --locked --test joy --test pot --test ports --test inputs
 cargo test --locked --example uae
 cargo test --locked --workspace
@@ -82,6 +83,13 @@ All 50 programs match WinUAE on CPU dispatches, sprite bus stages,
 CLXDAT reads and pixels. FS-UAE agrees on 48 fields and on both
 collision reads in 20 programs. Its first sprite fetch in the basic
 case occurs one PAL line later.
+
+The [audio probes](../tools/conformance/cases/audio/README.md) cover the
+four Paula channels with CPU and DMA output, modulation and bus
+contention. All 19 programs match WinUAE on audio DMA, DMA output and CPU
+dispatch times. Interrupts are one colour clock earlier, as photographs
+of an A500 require. The board emits the sample and volume of a channel at
+each change. The host mixes, filters and resamples them.
 
 The [input probes](../tools/conformance/cases/ports/README.md) cover mouse
 motion, stick contacts, buttons, digital POT lines and serial keyboard

@@ -88,7 +88,6 @@ fn idle_serial_and_audio_registers() {
         p.audio_period(n, period);
         p.audio_volume(n, volume);
     }
-    assert_eq!(p.audio_periods(), [1, 256, 0, 65535]);
-    assert_eq!(p.audio_volumes(), [0, 63, 64, 0]);
+    assert_eq!(p.audio_levels().map(|level| level.volume), [0, 63, 64, 0]);
     assert_eq!(p.requests(), 0);
 }

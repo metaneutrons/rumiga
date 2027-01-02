@@ -112,3 +112,11 @@ pub enum DiskDirection {
     Read,
     Write,
 }
+
+/// Paula's two DMAL bits for an audio channel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioRequest {
+    Next,
+    /// Fetch at the current pointer, then reload it from `AUDxLC`.
+    Reload,
+}

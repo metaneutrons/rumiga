@@ -91,7 +91,7 @@ pub fn field(program: &str) -> Vec<u16> {
     while at.0 < LAST {
         trace.clear();
         let step = board
-            .step_cpu_with_video(&mut trace, |tick, rgb| capture.dot(tick, rgb))
+            .step_cpu_with_output(&mut trace, |tick, rgb| capture.dot(tick, rgb))
             .unwrap();
         at = step.end;
         assert!(!trace.overflowed());

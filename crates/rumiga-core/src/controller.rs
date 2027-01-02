@@ -1,4 +1,4 @@
-use crate::{Error, Input, Interval, MachineState, Prepared, Tick};
+use crate::{Error, Input, Interval, MachineState, Output, Prepared, Tick};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -195,21 +195,21 @@ impl<'a> MachineController<'a> {
         config: crate::probe::Probe,
         trace: &mut crate::probe::Trace,
     ) -> Result<Tick, Error> {
-        self.connect_with_video(id, config, trace, |_, _| {})
+        self.connect_with_output(id, config, trace, |_, _| {})
     }
 
-    /// Deliver the video dots produced during reset vector and prefetch cycles.
+    /// Deliver the outputs produced during reset vector and prefetch cycles.
     /// # Errors
     /// Same as [`Self::connect`].
-    pub fn connect_with_video(
+    pub fn connect_with_output(
         &mut self,
         id: Generation,
         config: crate::probe::Probe,
         trace: &mut crate::probe::Trace,
-        video: impl FnMut(Tick, u16),
+        mut output: impl Output,
     ) -> Result<Tick, Error> {
         self.check(id)?;
-        self.running()?.connect(config, trace, video)
+        self.running()?.connect(config, trace, &mut output)
     }
 
     /// # Errors
@@ -218,18 +218,18 @@ impl<'a> MachineController<'a> {
         &mut self,
         trace: &mut crate::probe::Trace,
     ) -> Result<crate::probe::Step, Error> {
-        self.step_cpu_with_video(trace, |_, _| {})
+        self.step_cpu_with_output(trace, |_, _| {})
     }
 
-    /// Deliver each Hires dot as (end tick, RGB4) while the CPU runs.
+    /// Deliver each output while the CPU runs. See [`Output`].
     /// # Errors
     /// Same as [`Self::step_cpu`].
-    pub fn step_cpu_with_video(
+    pub fn step_cpu_with_output(
         &mut self,
         trace: &mut crate::probe::Trace,
-        video: impl FnMut(Tick, u16),
+        mut output: impl Output,
     ) -> Result<crate::probe::Step, Error> {
-        self.running()?.cpu_step(trace, video)
+        self.running()?.cpu_step(trace, &mut output)
     }
 
     /// # Errors
@@ -275,22 +275,22 @@ impl<'a> MachineController<'a> {
     /// # Errors
     /// Requires a running session and a representable end tick.
     pub fn run_for(&mut self, ticks: u64) -> Result<Interval, Error> {
-        self.run_for_with_video(ticks, |_, _| {})
+        self.run_for_with_output(ticks, |_, _| {})
     }
 
-    /// Deliver each Hires dot as (end tick, RGB4) during a scripted interval.
+    /// Deliver each output during a scripted interval. See [`Output`].
     /// # Errors
     /// Same as [`Self::run_for`].
-    pub fn run_for_with_video(
+    pub fn run_for_with_output(
         &mut self,
         ticks: u64,
-        video: impl FnMut(Tick, u16),
+        mut output: impl Output,
     ) -> Result<Interval, Error> {
         let machine = self.running()?;
         if machine.engine.is_some() {
             return Err(Error::InvalidTransition);
         }
-        machine.advance_observed(ticks, None, video, |_, _, _| {})
+        machine.advance_observed(ticks, None, &mut output, |_, _, _| {})
     }
 }
 

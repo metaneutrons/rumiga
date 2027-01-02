@@ -16,6 +16,7 @@ pub fn compare(lab: &Lab) -> Result<bool, String> {
         "keyboard-mcu" => keyboard(lab),
         "tod" => tod(lab),
         "serial" => serial(lab),
+        "audio-photos" => audio(lab),
         _ => Err("Unknown workload".into()),
     }
 }
@@ -97,7 +98,7 @@ impl Scenario {
                 command.arg("--buffered");
             }
         }
-        let output = if matches!(lab.suite.as_str(), "tod" | "serial") {
+        let output = if matches!(lab.suite.as_str(), "tod" | "serial" | "audio-photos") {
             Stdio::null()
         } else {
             Stdio::from(File::create(root.join("dispatch.txt")).map_err(|e| e.to_string())?)
@@ -467,6 +468,36 @@ struct Photo<'a> {
 }
 const PHOTO_START: u32 = 200;
 
+/// Run one published disk from reset and keep the selected fields.
+fn photographed(
+    lab: &Lab,
+    name: &str,
+    hash: &str,
+    fields: std::ops::RangeInclusive<u32>,
+    limit: u64,
+) -> Result<(tempfile::TempDir, Scenario), String> {
+    let disks = Path::new(
+        lab.value("--disks")
+            .ok_or("Provide --disks PATH to the vAmigaTS folder")?,
+    );
+    let disk = disks.join(name).join(format!("{name}.adf"));
+    if digest(&disk)? != hash {
+        return Err(format!("{name}: unexpected SHA-256"));
+    }
+    let tmp = tempfile::tempdir_in(lab.work.path()).map_err(|e| e.to_string())?;
+    let scenario = Scenario {
+        machine: Machine {
+            rom: cold::media("a500")?,
+            ..Machine::a500()
+        },
+        disk: Some(disk),
+        replay: Replay::new(*fields.end()),
+        checkpoints: fields.collect(),
+    };
+    scenario.candidate(tmp.path(), limit, true, lab)?;
+    Ok((tmp, scenario))
+}
+
 impl<'a> Photo<'a> {
     fn run(
         lab: &'a Lab,
@@ -475,25 +506,7 @@ impl<'a> Photo<'a> {
         end: u32,
         layout: video::Bars,
     ) -> Result<Self, String> {
-        let disks = Path::new(
-            lab.value("--disks")
-                .ok_or("Provide --disks PATH to the vAmigaTS folder")?,
-        );
-        let disk = disks.join(name).join(format!("{name}.adf"));
-        if digest(&disk)? != hash {
-            return Err(format!("{name}: unexpected SHA-256"));
-        }
-        let tmp = tempfile::tempdir_in(lab.work.path()).map_err(|e| e.to_string())?;
-        let scenario = Scenario {
-            machine: Machine {
-                rom: cold::media("a500")?,
-                ..Machine::a500()
-            },
-            disk: Some(disk),
-            replay: Replay::new(end),
-            checkpoints: (PHOTO_START..=end).collect(),
-        };
-        scenario.candidate(tmp.path(), 262_500_000, true, lab)?;
+        let (tmp, scenario) = photographed(lab, name, hash, PHOTO_START..=end, 262_500_000)?;
         let mut values = Vec::new();
         for &field in &scenario.checkpoints {
             let path = tmp.path().join(format!("window.{field}.bin"));
@@ -579,6 +592,72 @@ fn serial(lab: &Lab) -> Result<bool, String> {
         let start = PHOTO_START.into();
         different |= video::static_bars(name, &case.values, photo, completed, start);
         different |= case.compare(name, photo)?;
+    }
+    Ok(different)
+}
+
+// Kickstart starts the program near field 345. The picture is then static.
+const AUDIO_FIELDS: std::ops::RangeInclusive<u32> = 352..=354;
+
+/// Interrupt handlers paint bars while a Copper list drives channel 0. The
+/// fixture lists the bars that agree with the A500 photographs.
+fn audio(lab: &Lab) -> Result<bool, String> {
+    cold::space(lab.work.path(), 576)?;
+    let fixture = super::read(
+        &lab.paths
+            .root
+            .join("tools/conformance/cases/audio/photos.txt"),
+    )?;
+    let lines: Vec<String> = fixture.lines().map(str::to_owned).collect();
+    let cases: Vec<(&str, &str, &[String])> = lines
+        .chunk_by(|_, next| next.as_bytes().get(2) == Some(&b' '))
+        .map(|case| {
+            let (name, hash) = case[0].split_once(' ').ok_or("Invalid photo case")?;
+            Ok((name, hash, &case[1..]))
+        })
+        .collect::<Result<_, String>>()?;
+    let mut different = cases.is_empty();
+    // Each candidate is single-threaded. Leave cores for the host.
+    for group in cases.chunks(8) {
+        let runs: Vec<_> = std::thread::scope(|scope| {
+            let mut threads = Vec::new();
+            for &(name, hash, _) in group {
+                let run = move || photographed(lab, name, hash, AUDIO_FIELDS, 203_000_000);
+                threads.push(scope.spawn(run));
+            }
+            threads
+                .into_iter()
+                .map(|run| {
+                    run.join()
+                        .map_err(|_| "Candidate thread failed".to_owned())?
+                })
+                .collect()
+        });
+        for (&(name, _, photo), run) in group.iter().zip(runs) {
+            let (tmp, scenario) = run?;
+            let root = tmp.path();
+            let mut bars = Vec::new();
+            for field in AUDIO_FIELDS {
+                let window = fs::read(root.join(format!("window.{field}.bin")))
+                    .map_err(|e| e.to_string())?;
+                bars = video::bar_runs(window.get(8..).unwrap_or_default())?;
+                different |= video::compare_runs(name, &format!("photo {field}"), photo, &bars);
+            }
+            for &engine in &lab.engines {
+                let pixels = if engine == Engine::Win {
+                    let extra = Extra {
+                        synchronous_denise: true,
+                        ..Extra::default()
+                    };
+                    scenario.win(lab, root, false, true, &extra)?
+                } else {
+                    scenario.fs(lab, root, true, true, &Extra::default())?
+                };
+                let field = video::reference_field(&pixels, *AUDIO_FIELDS.end())?;
+                let reference = video::bar_runs(&field)?;
+                different |= video::compare_runs(name, engine.label(), &reference, &bars);
+            }
+        }
     }
     Ok(different)
 }

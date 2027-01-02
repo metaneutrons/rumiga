@@ -271,6 +271,28 @@ not extend these signals. Preserve the prior source words, fill carry,
 line error and texture, pending output, reservation and interrupt delay
 in machine state. Chip RAM can change only on a committed D cycle.
 
+### PAL OCS audio
+
+Paula owns the four channel sequencers and its own copy of DMAEN and
+AUDxEN. At the line strobe it hands Agnus one request per channel, `Next`
+or `Reload`. Agnus owns the pointers. It grants raw positions 12, 14, 16
+and 18 to channels 0 to 3 and transfers each word one CCK later, which
+then strobes AUDxDAT. An idle slot stays free for the Copper, Blitter and
+CPU. `Reload` copies the location as it stood one CCK before, so a
+location write in the preceding CCK is too late. A strobe of AUDxDAT by
+CPU, Copper or DMA takes the same path.
+
+Clock the channels once per CCK, independent of the raster. AUDxDAT and
+AUDxIR pass one input register. A transition raises its request in INTREQ
+one CCK later. The [audio cases](../../../tools/conformance/cases/audio/README.md)
+give the evidence. Preserve both registers, the running byte and a pending
+request across suspension.
+
+`Output::audio` reports the signed sample and the volume of a channel at
+each change, with its tick. The initial level is zero. A modulator outputs
+zero. Pulse width modulation, filters, mixing and resampling belong to the
+host. An output may not block or call back into the board.
+
 ## PAL DD transfers
 
 Drive selection latches the motor. The spindle advances while deselected.

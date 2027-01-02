@@ -1,8 +1,10 @@
-//! Paula interrupt logic and disk receive FIFO. No board address decode.
+//! Paula interrupt logic, audio channels and disk receive FIFO. No board address decode.
 #![no_std]
 #![forbid(unsafe_code)]
+mod audio;
 mod disk;
 mod pot;
+pub use audio::{AudioLevel, CHANNELS as AUDIO_CHANNELS};
 pub use disk::WritePulse;
 use rumiga_signals::{LineStrobe, TICKS_PER_CCK};
 
@@ -43,36 +45,10 @@ pub struct Paula {
     serial: disk::Serial,
     pots: pot::Pots,
     serper: u16,
-    period: [u16; 4],
-    volume: [u8; 4],
+    audio: audio::Audio,
 }
 
 impl Paula {
-    /// `AUDxPER` is writable even with DMA disabled. No sample transfer
-    /// starts on a period write. See `WinUAE` 877cde8b audio.cpp `AUDxPER`.
-    /// # Panics
-    /// Channel must be in 0..4.
-    pub const fn audio_period(&mut self, channel: usize, value: u16) {
-        self.period[channel] = value;
-    }
-
-    #[must_use]
-    pub const fn audio_periods(&self) -> [u16; 4] {
-        self.period
-    }
-
-    /// `AUDxVOL` is seven bits with bit six forcing full volume.
-    /// See `WinUAE` 877cde8b audio.cpp `update_volume`.
-    /// # Panics
-    /// Channel must be in 0..4.
-    pub fn audio_volume(&mut self, channel: usize, value: u16) {
-        self.volume[channel] = (value.to_le_bytes()[0] & 127).min(64);
-    }
-    #[must_use]
-    pub const fn audio_volumes(&self) -> [u8; 4] {
-        self.volume
-    }
-
     /// Latch the UART period and nine-bit selector. No external serial
     /// endpoint or transmit shifter is populated in this profile.
     pub const fn serper(&mut self, value: u16) {

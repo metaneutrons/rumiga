@@ -23,7 +23,7 @@ Feature directory `specs/001-machine/`. Epic pending. No forge is bound.
 
 - Outcome — classic board qualification
 - [Requirements](spec.md) FR-001–008, SC-03
-- [Design](plan.md#m3-classic-boards) · [Tasks](tasks.md#m3-classic-boards) T012–T017
+- [Design](plan.md#m3-classic-boards) · [Tasks](tasks.md#m3-classic-boards) T012–T017, T022
 - Milestone issue pending
 
 <a id="m4"></a>
