@@ -167,6 +167,60 @@ checks that exception with an injected sample. It is separate from the
 CIA measurements. FS-UAE enters STOP 24 ticks later in all twelve cases
 and dispatches the handler at 11000. Internal waits are unobserved.
 
+## TOD acknowledgement
+
+The [level-2 probe](../../roms/irq-tod.hex) needs no private media.
+Start with 345 NOPs and the same ROM autovectors as the timer probes.
+The guest installs a level-2 vector, then triggers an alarm by writing
+TODLO while Paula interrupts are disabled. It acknowledges both devices,
+clears PORTS again, resets D1 and arms a natural alarm on VSYNC end.
+The 68000 executes STOP. Each handler entry increments D0, acknowledges
+the devices and returns with RTE. D1 records the last ICR byte.
+
+Reverse the two instructions in the second and fourth blocks independently.
+The earlier acknowledgement ends before the natural alarm. Only the
+order in the handler should determine whether Paula sees a held line.
+The [board test](../../tests/interrupts.rs) checks IRQ and PORTS, the
+[handler and terminal dispatches](tod-ack.txt), and a suspend/restore
+between acknowledgements. The control changes only the initial free-slot
+search index in a private copy of WinUAE. Reference recordings must
+repeat byte for byte. Any differing entry or return gives exit status 1,
+including when the separate control agrees.
+
+```sh
+cargo test --locked --test interrupts tod_acknowledgement
+python3 -IB tools/conformance/references/tod_ack.py "$REF" --control
+python3 -IB tools/conformance/references/tod_ack.py "$REF" --archive "$ARCHIVE"
+```
+
+| First device during setup | First device in handler | Rumiga entries | WinUAE entries | Modified WinUAE entries | FS-UAE entries |
+| --- | --- | ---: | ---: | ---: | ---: |
+| CIA | CIA | 1 | 1 | 1 | 1 |
+| CIA | Paula | 2 | 1 | 2 | 2 |
+| Paula | CIA | 1 | 1 | 1 | 1 |
+| Paula | Paula | 2 | 2 | 2 | 2 |
+
+Both WinUAE 877cde8b and 98487502 enter at tick 8,240 like Rumiga.
+The CIA-A IRQ rises at 8,024 and PORTS at 8,032 in Rumiga. Clearing
+PORTS before reading ICR leaves the line asserted at 8,312. Rumiga
+samples PORTS again at 8,320 and re-enters at 8,680. With the earlier
+CIA-first order, stock WinUAE instead reaches the terminal branch at
+8,520 with PORTS still set in INTREQ. In FS-UAE 3.2.35 the first entry
+is at 9,384 with INTREQ $0028. The entry counts agree with the board,
+but none of the four dispatch windows match.
+
+### Same-tick ordering in WinUAE
+
+In [custom.cpp](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/custom.cpp#L3359-L3494)
+a guest INTREQ clear and an asserted CIA can schedule two callbacks
+one CCK later. One clears the delayed interrupt request used for IPL.
+The other sets both the readable and delayed requests. In
+[events.cpp](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/events.cpp#L359-L514)
+the lowest occupied index wins a deadline tie. The next allocation
+starts at the last slot used. Changing only the initial index from
+zero to one with both slots free switches the outcome of the second
+case. The stock result depends on earlier queue use.
+
 ## Reference disagreement and limits
 
 The last shared dispatch is $FC0008 at tick 32. At $FC000A, tick 48,

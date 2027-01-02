@@ -318,6 +318,33 @@ The two counter observations favor retaining the earlier transfer.
 The CIA-A IRQ word occurs in only two Rumiga fields. Reaching all four
 words somewhere in the window gives weak evidence for the alarm delay.
 
+### Isolating the alarm from acknowledgement
+
+In `todirqA1`, the level-2 handler clears PORTS before reading CIA-A
+ICR. This is the [held-line case](../interrupts/README.md#tod-acknowledgement).
+On WinUAE 98487502 log `ICRIRQ`, the two delayed INTREQ callbacks
+and the event slot in `MISC_handler`. Through marker 220 both the
+unmodified CPU recording and the one with order probes have SHA-256
+`18ceba70e360afcca010b235504ee427180b148facd58110dcdf1734e163727b`.
+
+All 32 natural CIA-A IRQ assertions in the guest test window match
+Rumiga. The first is at tick 106,753,144. PORTS follows at 106,753,152
+and both handlers read VHPOSR $0610 at 106,753,384. After the clear,
+at 106,754,120 WinUAE applies external set in slot 0, then software
+clear in slot 1. Its readable INTREQ is $000C and the delayed value
+is $0004. The ICR read follows at 106,754,184. The first different
+dispatch in the handler sequence follows RTE. WinUAE resumes at
+$0703E2 at 106,754,368. Rumiga re-enters $07022E at 106,754,544.
+
+Relink only `events.cpp` with the [allocator control](../../references/tod_ack.py).
+This reverses the two callbacks. All 531,652 recorded starts from
+106,725,544 to marker 220 (124,931,432 exclusive) match Rumiga on
+the CPU columns listed above. This is a local comparison after boot.
+Repeating the 460-field video captures with that control removes all
+247 CIA-A and four CIA-B differences in fields 200–460 without changing
+CIA timing. The control does not supersede the stock results or
+establish the physical alarm delay.
+
 ### Reset control
 
 To isolate `horiz` and `vertical`, log `acc_mode()`, the counter and

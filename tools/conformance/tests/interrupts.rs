@@ -15,11 +15,15 @@ const B: &str = include_str!("../roms/irq-b.hex");
 fn image(program: &str, count: u8) -> Vec<u8> {
     let mut image = rom(0xfc_0008, &format!("{}{program} 60fe", "4e71 ".repeat(600)));
     image[8 + 1200 + 2 * 21 + 1] = count;
+    autovectors(&mut image);
+    image
+}
+
+fn autovectors(image: &mut [u8]) {
     let end = image.len();
     for level in 0..8u8 {
         image[end - 15 + usize::from(level) * 2] = 24 + level;
     }
-    image
 }
 
 // Keep the bus stream separate from CPU dispatches, including repeated STOP polls.
@@ -75,8 +79,17 @@ fn run(image: &[u8], cut: Option<usize>, end_pc: u32) -> (Vec<String>, String) {
     let mut runs = Vec::new();
     let mut events = Vec::new();
     let mut scratch = Some(spare.as_mut_slice());
-    for n in 1..=670u32 {
-        if cut == Some(pcs.len()) && n >= 601 {
+    let prelude = u32::try_from(
+        image[8..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .take_while(|word| **word == [0x4e, 0x71])
+            .count(),
+    )
+    .unwrap();
+    for n in 1..=prelude + 128 {
+        if cut == Some(pcs.len()) && n > prelude {
             board.suspend().unwrap();
             let saved = board
                 .capture()
@@ -100,7 +113,7 @@ fn run(image: &[u8], cut: Option<usize>, end_pc: u32) -> (Vec<String>, String) {
             polls.flush(&mut runs).unwrap();
             pc = step.next_pc;
         }
-        if n <= 600 {
+        if n <= prelude {
             assert_eq!(
                 (step.pc, step.end, step.sr),
                 (
@@ -114,7 +127,7 @@ fn run(image: &[u8], cut: Option<usize>, end_pc: u32) -> (Vec<String>, String) {
             assert_eq!(trace.changes(), []);
         }
         collect(&trace, before, &mut events);
-        if n < 600 {
+        if n < prelude {
             continue;
         }
         let pins = board.pins().unwrap();
@@ -238,5 +251,49 @@ fn check_restores(image: &[u8], golden: &str, polls: &str) {
         let (observed, runs) = run(image, cut, 0xfc_0520);
         assert_eq!(runs, polls);
         assert_eq!(compare(&expected, &observed), Verdict::Exact, "cut {cut:?}");
+    }
+}
+
+// WinUAE 98487502 events.cpp breaks simultaneous events by queue index.
+// See cases/interrupts "TOD acknowledgement". Vary the earlier transaction
+// independently of the actual level-2 handler.
+#[test]
+fn tod_acknowledgement_depends_on_the_held_line_only() {
+    let source = include_str!("../roms/irq-tod.hex");
+    let windows = include_str!("../cases/interrupts/tod-ack.txt");
+    let (released, asserted) = windows.trim().split_once("\n\n").unwrap();
+    for earlier_clear_first in [false, true] {
+        for held in [false, true] {
+            let mut words = "4e71 ".repeat(345);
+            for (i, block) in source.split("\n\n").enumerate() {
+                if (i == 1 && earlier_clear_first) || (i == 3 && held) {
+                    words.push_str(&block.lines().rev().collect::<Vec<_>>().join(" "));
+                } else {
+                    words.push_str(block);
+                }
+                words.push(' ');
+            }
+            let mut image = rom(0xfc_0008, &words);
+            autovectors(&mut image);
+            let (events, polls) = run(&image, None, 0xfc_0338);
+            for row in ["8024 irq 8", "8032 ext 8"] {
+                assert!(events.iter().any(|e| e == row), "{row} {events:?}");
+            }
+            assert_eq!(events.iter().any(|e| e == "8320 ext 8"), held);
+            let expected = if held { asserted } else { released };
+            let entries: Vec<_> = events
+                .iter()
+                .filter(|e| e.contains(" pc fc033a ") || e.contains(" pc fc0338 "))
+                .map(String::as_str)
+                .collect();
+            assert_eq!(entries, expected.lines().collect::<Vec<_>>());
+            // Suspend between the two acknowledgements.
+            let ack = events
+                .iter()
+                .position(|e| e.contains(" pc fc033c "))
+                .unwrap();
+            let restored = run(&image, Some(ack + 2), 0xfc_0338);
+            assert_eq!(restored, (events, polls));
+        }
     }
 }

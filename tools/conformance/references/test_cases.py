@@ -3,10 +3,12 @@
 import io
 import os
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -19,6 +21,7 @@ import ports
 import sprites
 import stop
 import tod
+import tod_ack
 
 
 class KeyboardTests(unittest.TestCase):
@@ -352,6 +355,31 @@ class PortTests(unittest.TestCase):
         ]
         program = "0279 0001 00df f004 3239 00df f006"
         self.assertEqual(ports.reads(program, rows), ["fc0010 13a"])
+
+
+class TodAckTests(unittest.TestCase):
+    def test_return_must_follow_all_entries_in_the_first_field(self):
+        record = SimpleNamespace(ROW=struct.Struct("<29I"))
+
+        def row(pc):
+            return record.ROW.pack(0, 0, pc, *([0] * 26))
+
+        handler = row(0xFC033A)
+        end = row(0xFC0338)
+        trace = handler + handler + end + end
+        pcs = [line.split()[2] for line in tod_ack.entries(record, trace)]
+        self.assertEqual(pcs, ["fc033a", "fc033a", "fc0338"])
+        marker = record.ROW.pack(1, *([0] * 28))
+        with self.assertRaisesRegex(ValueError, "terminal"):
+            tod_ack.entries(record, handler + marker + end)
+
+    def test_allocator_control_rejects_an_ambiguous_patch(self):
+        source = "event2max = 2; event2next = 0;"
+        self.assertEqual(
+            tod_ack.rotate("events", source), "event2max = 2; event2next = 1;"
+        )
+        with self.assertRaisesRegex(ValueError, "allocator"):
+            tod_ack.rotate("events", source * 2)
 
 
 class TodTests(unittest.TestCase):
