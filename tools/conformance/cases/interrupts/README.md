@@ -9,12 +9,15 @@ The four original STOP handlers read ICR and INTREQR, clear the request
 and read both again. Twelve variants bracket STOP entry. Two MOVEM
 cases isolate the timing of interrupt acceptance.
 
+Four further [INTREQR programs](../../tests/intreq.rs) check masked timer
+requests and two drive probes isolate the latency of a FLAG interrupt.
+
 ## Reproduce
 
 Run the public tests from the workspace root. No private media are used.
 
 ```sh
-cargo test --locked --test interrupts --test cia --test paula --test peripherals
+cargo test --locked --test interrupts --test intreq --test cia --test paula --test peripherals
 ```
 
 For new measurements, follow the [builder instructions](../../references/README.md)
@@ -29,15 +32,16 @@ python3 -IB tools/conformance/references/fsuae.py "$REF" "$ARCHIVE"
 ```
 
 The WinUAE runner compares the full one-field dispatch recording before
-and after adding the bus and interrupt probes. All eighteen recordings
-stayed byte-identical within each pair on 877cde8b and on the
-[98487502 build](../sync/README.md#winuae-controls). The FS-UAE runner
-inserts dispatch and field observers only, builds with JIT disabled and
-repeats each recording. Repeatability passed. The comparison exits **1**
+and after adding the bus and interrupt probes. All 22 recordings
+stayed byte-identical within each pair on 877cde8b. The original eighteen
+also passed on the [98487502 build](../sync/README.md#winuae-controls).
+The FS-UAE runner covers those original eighteen cases. It inserts
+dispatch and field observers only, builds with JIT disabled and repeats
+each recording. Repeatability passed. The comparison exits **1**
 on FS-UAE. All six original dispatch streams and all twelve new entry
 windows differ. Neither runner updates fixtures.
 
-## Inputs and comparison boundaries
+## STOP and MOVEM inputs and comparison boundaries
 
 Use the M2 PAL A500 settings and an empty write-protected disk in the
 references. The candidate has no drive. The original [A](../../roms/irq-a.hex)
@@ -89,6 +93,81 @@ restoring at each of 122 instruction or STOP boundaries across the STOP windows.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 3 | 10664 | 10704 | 10712 | 10920 | 11000 |
 | 4 | 10704 | 10744 | 10752 | 10976 | 11032 |
+
+## External request readback
+
+The [68000 test](../../tests/intreq.rs) checks two separate observations.
+The first is the value software reads after acknowledging a timer. The
+second is the time between a CIA IRQ and readable INTREQR. The
+[Hardware Reference Manual, Appendix A](https://www.theflatnet.de/pub/cbm/amiga/AmigaDevDocs/hard_a.html)
+defines the register and acknowledgement semantics but gives no half-CCK
+latency for this path.
+
+### A500 ECS observations
+
+The [vAmigaTS intreqcia sources and A500 ECS photos](https://github.com/dirkwhoffmann/vAmigaTS/tree/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/Paula/Interrupts/intreq)
+encode the sampled word as 16 bands from bit 15 to bit 0. Inspect the
+bright bands for bits 13 and 3 only. Bit 5 is VERTB and is outside this
+comparison. The fourth photo is named `intreq4_A500_ECS.JPG`. The table
+uses the actual instruction order in each source. These are published
+observations, with no new physical measurement.
+
+| Case | Acknowledgement | Hardware masked by $2008 | Rumiga and WinUAE final read tick | Masked result |
+| --- | --- | ---: | ---: | ---: |
+| intreqcia1 | Clear INTREQ | $2008 | 11152 | $2008 |
+| intreqcia2 | Read both ICRs | $2008 | 11304 | $2008 |
+| intreqcia3 | Clear INTREQ then read ICRs | $2008 | 11384 | $2008 |
+| intreqcia4 | Read ICRs then clear INTREQ | $0000 | 11384 | $0000 |
+
+The [original probe words](../../roms/irq-intreq.hex) reduce the cases to
+two one-shot timer A starts on the high-byte writes and the four
+[acknowledgement orders](intreq.txt). The PAL OCS probe leaves Paula
+interrupts disabled, reads INTREQR into D0 before and after the selected
+sequence and omits the display program. The photographs establish the
+final masked bits only. The polling image in intreqcia0 has no independent
+timestamp for the CIA pin.
+
+Use the 600-NOP cold prelude in both engines. Without it the WinUAE
+observer reports early accesses outside cycle-accurate CIA mode. Reject
+those recordings. In the accepted runs CIA-A and CIA-B assert at 10424
+and 10784. PORTS and EXTER first appear at 10432 and 10792. The first
+read at 11008 returns $2008. The live runner checks that adding the
+observers leaves the entire CPU recording unchanged, then checks the
+edges, both read strobes and D0 after each read.
+
+### Half-CCK discrimination
+
+The [Minimig FLAG probe](../rtl/README.md#reference-observations) exposes
+a request four ticks after IRQ. Rumiga exposes it after eight. Both drive
+IPL after eight. The RTL bench routes FLAG to PORTS to isolate the logic.
+On the A500 board a disk index drives CIA-B FLAG and hence EXTER.
+Replaying the same RTL stimulus with route 1, INTENA $E000 and the
+INTREQ clear mask $2000 gives IRQ at 84, readable EXTER at 88 and IPL 6
+at 92. These are enabled RTL edges, with no phase sweep between them.
+
+- Let the 68000 select DF0 at 544 with five, six or seven cells left
+  before index. The respective IRQ ticks are 824, 880 and 936. Six
+  MOVE.W reads per configuration start at 624 and repeat every 64
+  ticks. All 18 strobes miss the interval from IRQ+4 through IRQ+7.
+  At IRQ+0 the CPU reads zero and at IRQ+8 it reads $2000.
+- For a discriminating control, use scripted motor selection at ticks
+  8 through 16 with five cells left. Connect the 68000 at tick 32.
+  Its fourth data strobe stays at 296 as IRQ moves from 288 through
+  296. This deliberately bypasses normal E-phase gating during setup.
+  Check the data strobe and D0 independently of the final IPL.
+- In an isolated counterexample, advance only the readable PORTS and
+  EXTER bits by half a CCK. Leave the encoder, software writes and other
+  requests unchanged. The first wrong timer edge is 10428 instead of
+  10432. All four final timer results and the 18 regular drive reads
+  survive. IRQ at 289 through 292 changes D0 from $0000 to $2000 in
+  the scripted control. This constant delay model does not measure
+  sub-clock behavior in the RTL.
+
+The current eight-tick external delay follows the WinUAE observations.
+The hardware images cannot distinguish the two delays. To resolve this
+on silicon, vary an asynchronous external request relative to a known
+INTREQR read strobe and capture the request pin, bus data and IPL on
+the same timebase.
 
 ## Interrupt during MOVEM
 

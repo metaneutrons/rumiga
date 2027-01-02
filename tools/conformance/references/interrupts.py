@@ -149,6 +149,52 @@ def capture_pair(run, tmp, baseline, observer, args):
     return cpu, log
 
 
+def check_readback(run, tmp, baseline, observer):
+    setup, read, paula, cias = winuae.words("irq-intreq").split("\n\n")
+    steps = {"paula": paula, "cias": cias}
+    table = HERE.parent / "cases/interrupts/intreq.txt"
+    for line in table.read_text().splitlines():
+        order, tick, value = line.split()
+        ack = " ".join(steps[device] for device in order.split("-"))
+        program = "4e71 " * 600 + f"{setup} {read} {ack} {read}"
+        cpu, log = capture_pair(run, tmp, baseline, observer, (run.A500, program))
+        events = [line.split() for line in log.splitlines() if line.startswith("M3 ")]
+        check_intreq(cpu, events, int(tick), int(value, 16))
+        print(f"INTREQR {order}: exact, full CPU trace unchanged")
+
+
+def check_intreq(cpu, events, tick, value):
+    changes = []
+    strobes = []
+    for _, at, kind, data in events:
+        if kind == "bus" and data == "0":
+            raise ValueError("CIA access without cycle-accurate mode")
+        if kind == "bus" and data == "dff01e":
+            strobes.append(int(at))
+        if kind in ("irq", "ext") and not strobes:
+            changes.append((int(at), kind, int(data, 16)))
+    if changes != [
+        (10424, "irq", 8),
+        (10432, "ext", 8),
+        (10784, "irq", 0x2000),
+        (10792, "ext", 0x2000),
+    ]:
+        raise ValueError(f"unexpected CIA and Paula edges: {changes}")
+    # D0 at the dispatch immediately after MOVE.W contains the actual read.
+    reads = []
+    pending = False
+    for row in struct.iter_unpack("<29I", cpu):
+        if pending:
+            reads.append(row[13])
+        pending = row[3] == 0x3039
+        if row[3] == 0x60FE:
+            break
+    else:
+        raise ValueError("INTREQR program did not reach the terminal branch")
+    if strobes != [11008, tick] or reads != [0x2008, value]:
+        raise ValueError(f"unexpected INTREQR strobes {strobes}, data {reads}")
+
+
 def cases(run, tmp, baseline, observer):
     for case, words, tail in programs():
         args = run.A500, words, tail
@@ -178,6 +224,7 @@ def main(checkout):
         )
         baseline = run.BINARY
         check_entries(run, tmp, baseline, tmp / "winuae")
+        check_readback(run, tmp, baseline, tmp / "winuae")
         for case, observed in cases(run, tmp, baseline, tmp / "winuae"):
             expected = (
                 (HERE.parent / "cases" / "interrupts" / f"{case}.txt")

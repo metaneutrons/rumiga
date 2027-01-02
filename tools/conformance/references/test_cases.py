@@ -16,6 +16,7 @@ import blocks
 import boot
 import cold
 import denise
+import interrupts
 import keyboard_mcu
 import ports
 import rtl
@@ -23,6 +24,35 @@ import sprites
 import stop
 import tod
 import tod_ack
+
+
+class IntreqTests(unittest.TestCase):
+    def test_external_edge_is_checked_independently_of_readback(self):
+        def dispatch(opcode, d0):
+            row = [0] * 29
+            row[3], row[13] = opcode, d0
+            return struct.pack("<29I", *row)
+
+        cpu = dispatch(0x3039, 0) + dispatch(0x1239, 0x2008)
+        cpu += dispatch(0x3039, 0x2008) + dispatch(0x60FE, 0)
+        log = """M3 10424 irq 8
+M3 10432 ext 8
+M3 10784 irq 2000
+M3 10792 ext 2000
+M3 11008 bus dff01e
+M3 11384 bus dff01e"""
+
+        def check(text, value=0):
+            events = [line.split() for line in text.splitlines()]
+            interrupts.check_intreq(cpu, events, 11384, value)
+
+        check(log)
+        with self.assertRaisesRegex(ValueError, "edges"):
+            check(log.replace("10432", "10428"))
+        with self.assertRaisesRegex(ValueError, "cycle-accurate"):
+            check("M3 104 bus 0\n" + log)
+        with self.assertRaisesRegex(ValueError, "strobes"):
+            check(log, 0x2008)
 
 
 class RtlTests(unittest.TestCase):
