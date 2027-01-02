@@ -82,7 +82,7 @@ An exploratory or external observation needs reproduction on the current board.
 | --- | --- | --- | --- | --- | --- |
 | [TOCCATA-001](tools/conformance/findings/TOCCATA-001.toml) | P2 | blocked | [48 kHz Toccata gaps coincide with USB hub polling in the DE25 adapter](tools/conformance/findings/README.md#external-reports) | hardware-unknown |  |
 
-## Verified (39)
+## Verified (40)
 
 | ID | Priority | Scope | Finding | Classification | Upstream |
 | --- | --- | --- | --- | --- | --- |
@@ -96,6 +96,7 @@ An exploratory or external observation needs reproduction on the current board.
 | [DF0-012](tools/conformance/findings/DF0-012.toml) | P1 | Current board | [Coincident PRB selection was sampled after line service](tools/conformance/cases/disk/README.md#drive-selection-on-a-service-edge) | implementation-defect |  |
 | [GAYLE-001](tools/conformance/findings/GAYLE-001.toml) | P1 | Exploratory observations | [Rejected CIA-bank writes completed early on A600](https://github.com/tonioni/WinUAE/issues/780) | reference-defect | [WinUAE#780](https://github.com/tonioni/WinUAE/issues/780) |
 | [SPRITE-004](tools/conformance/findings/SPRITE-004.toml) | P1 | Current board | [Extra sprite DMA before VERTB delayed a Blitter completion](tools/conformance/cases/README.md#sprite-contention-before-marker-503) | implementation-defect |  |
+| [TRACE-005](tools/conformance/findings/TRACE-005.toml) | P1 | Current board | [Checkout conversion changed the TOD acknowledgement fixture](tools/conformance/cases/interrupts/README.md#tod-acknowledgement) | measurement-defect |  |
 | [BUS-002](tools/conformance/findings/BUS-002.toml) | P2 | Current board | [Cold boot rejected ROM writes and vacant clock reads](tools/conformance/cases/sync/README.md#public-observations) | implementation-defect |  |
 | [BUS-003](tools/conformance/findings/BUS-003.toml) | P2 | Current board | [Writes to read-only raster ports did not complete](tools/conformance/cases/sync/README.md#public-observations) | implementation-defect |  |
 | [CIA-006](tools/conformance/findings/CIA-006.toml) | P2 | Current board | [Masked alarm prediction affected the old WinUAE TOD readback](https://github.com/tonioni/WinUAE/issues/781) | reference-defect | [WinUAE#781](https://github.com/tonioni/WinUAE/issues/781) |

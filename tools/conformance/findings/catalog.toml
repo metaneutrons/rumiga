@@ -148,3 +148,7 @@ command = "Run the named Rust regression in the isolated m68k export described i
 [probes.cutoff]
 guide = "tools/conformance/cases/README.md#workbench-13d"
 command = "cargo test --locked --example boot"
+
+[probes.fixture]
+guide = "tools/conformance/cases/interrupts/README.md#tod-acknowledgement"
+command = "In a fresh git -c core.autocrlf=true clone run cargo test --locked --test interrupts tod_acknowledgement_depends_on_the_held_line_only"
