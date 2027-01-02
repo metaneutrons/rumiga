@@ -1,0 +1,4 @@
+# The conformance corpus includes byte-checked input and blank-line delimiters.
+* text=auto eol=lf
+*.png binary
+*.webp binary

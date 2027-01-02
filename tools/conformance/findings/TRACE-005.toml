@@ -1,0 +1,20 @@
+id = "TRACE-005"
+title = "Checkout conversion changed the TOD acknowledgement fixture"
+priority = "P1"
+kind = "measurement-defect"
+status = "verified"
+scope = "current"
+baseline = "6369df139b33afd48d79c2a9dad81dbb4da3e377"
+profile = "Git checkout with core.autocrlf=true, PAL A500 interrupt harness"
+probe = "fixture"
+evidence = "tools/conformance/cases/interrupts/README.md#tod-acknowledgement"
+test = "tools/conformance/tests/interrupts.rs#tod_acknowledgement_depends_on_the_held_line_only"
+related = ["CIA-005"]
+first = "The blank line after the 8520 tick sample became CRLF CRLF. Parsing failed before the first CPU comparison."
+decision = "Preserve text fixtures byte for byte across platforms. Leave event times and equality checks intact."
+close_when = "A fresh checkout with conversion enabled retains LF and passes both acknowledgement windows."
+resolution = "The text checkout policy enforces LF. A fresh core.autocrlf=true checkout passes the unchanged test."
+
+[results]
+control = "ERROR The unpinned checkout fails before dispatch with CRLF."
+board = "EXACT Both windows match with LF checkout and identical stored fixture bytes."
