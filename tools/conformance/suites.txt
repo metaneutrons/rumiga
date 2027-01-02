@@ -1,3 +1,5 @@
+audio
+audio-photos
 bitplanes
 blitter
 boot

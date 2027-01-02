@@ -31,13 +31,13 @@ fn interpreter_emits_a_continuous_stream_without_allocating() {
         seen[2] |= rgb == 0x00f;
     };
     let mut at = board
-        .connect_with_video(id, Probe::new(Model::M68000, 0), &mut trace, &mut sink)
+        .connect_with_output(id, Probe::new(Model::M68000, 0), &mut trace, &mut sink)
         .unwrap();
     let count = rumiga_conformance::allocations(|| {
         while at.0 < 80_000 {
             trace.clear();
             at = board
-                .step_cpu_with_video(&mut trace, &mut sink)
+                .step_cpu_with_output(&mut trace, &mut sink)
                 .unwrap()
                 .end;
             assert!(!trace.overflowed());

@@ -1,0 +1,20 @@
+id = "AUDIO-005"
+title = "Audio interrupts reach INTREQ one color clock before WinUAE"
+priority = "P1"
+kind = "reference-disagreement"
+status = "verified"
+scope = "current"
+baseline = "dbb4a27ac31c31d39160e4c1dae18c84324367e1"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM. Photographs from an A500 with ECS"
+probe = "audio-photos"
+test = "crates/rumiga-paula/tests/audio.rs#a_late_acknowledgement_ends_direct_output_silently"
+evidence = "tools/conformance/cases/audio/README.md#interrupt-photographs"
+related = ["AUDIO-003", "AUDIO-006"]
+first = "In audtim1 WinUAE paints a second handler on line $88 at period $12. The photograph has none. In the loop program the first interrupt is at tick 1968 instead of 1976."
+decision = "Delay AUDxDAT and AUDxIR by one color clock and the request by another. Stop direct output without a new request while AUDxIR is pending."
+close_when = "Every resolvable line of the sixteen photographs agrees and each single change to the delays contradicts at least one."
+resolution = "One input register and one output register reproduce the bars. The comparison with WinUAE stays strict and reports the shift."
+
+[results]
+photos = "EXACT 16 disks on lines $58 to $B7 at camera resolution, apart from the left end of line $96 in dmatim4."
+win877 = "DIFFERENT 10 of 16 disks. In the public programs every DMA interrupt is 8 ticks later. Grants, fetches and DMA levels are equal."

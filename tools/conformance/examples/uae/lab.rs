@@ -112,7 +112,7 @@ fn options(suite: &str, args: &[String]) -> Result<Vec<Engine>, String> {
             flags.extend(["--video", "--polled-keyboard"]);
         }
         "workbench" => flags.extend(["--buffered", "--polled-keyboard"]),
-        "tod" | "serial" => {
+        "tod" | "serial" | "audio-photos" => {
             values.push("--disks");
             flags.push("--candidate-only");
         }
@@ -124,7 +124,7 @@ fn options(suite: &str, args: &[String]) -> Result<Vec<Engine>, String> {
             flags = vec!["--synthetic-workbench"];
             values = vec!["--workbench-rom"];
         }
-        "sync" | "copper" | "blitter" | "bitplanes" | "sprites" | "denise" => (),
+        "sync" | "audio" | "copper" | "blitter" | "bitplanes" | "sprites" | "denise" => (),
         _ => return Err(format!("Unknown comparison {suite}")),
     }
     validate(args, &flags, &values)?;
@@ -201,7 +201,7 @@ impl Lab {
                 write(&dir.join("rumiga.inc"), guard)?;
             }
             observer = match suite {
-                "sync" | "denise" | "tod" | "serial" => baseline.clone(),
+                "sync" | "denise" | "tod" | "serial" | "audio-photos" => baseline.clone(),
                 "tod-ack" if !control => baseline.clone(),
                 other => observe::win(
                     &paths.winuae_out,
@@ -223,7 +223,7 @@ impl Lab {
         let tap = match suite {
             "sync" | "interrupts" | "tod-ack" => None,
             "boot" if !flag(args, "--video") => None,
-            "boot" | "tod" | "serial" => Some("denise"),
+            "boot" | "tod" | "serial" | "audio-photos" => Some("denise"),
             "workbench" => Some("blocks"),
             s => Some(s),
         };
@@ -406,7 +406,7 @@ pub fn execute(args: &[String]) -> Result<bool, String> {
             match suite.as_str() {
                 "interrupts" | "windows" | "tod-ack" => cpu::compare(&lab),
                 "disk" => disk::df0(&lab),
-                "copper" | "bitplanes" | "blitter" => disk::dma(&lab),
+                "audio" | "copper" | "bitplanes" | "blitter" => disk::dma(&lab),
                 "sprites" => Ok(disk::dma(&lab)? | video::fields(&lab)?),
                 "denise" => video::fields(&lab),
                 "ports" | "sync" => inputs::compare(&lab),

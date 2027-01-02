@@ -1,0 +1,20 @@
+id = "AUDIO-006"
+title = "Start of direct audio output after AUDxDAT is unmeasured"
+priority = "P2"
+kind = "hardware-unknown"
+status = "open"
+scope = "current"
+baseline = "dbb4a27ac31c31d39160e4c1dae18c84324367e1"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "audio"
+test = "tools/conformance/tests/audio.rs#pal_cold_audio"
+evidence = "tools/conformance/cases/audio/README.md#winuae-observations"
+related = ["AUDIO-005"]
+first = "In the direct program channel 0 changes at tick 256 in Rumiga and at 248 in WinUAE."
+decision = "Use the input register that the interrupt photographs require for the output as well. This is an inference."
+next = "On an A500 capture the Paula audio pin and the AUDxDAT strobe with a logic analyzer, by CPU write and by DMA."
+close_when = "A capture bounds the output change to one color clock after the strobe in both modes."
+
+[results]
+win877 = "DIFFERENT Direct output starts 8 ticks earlier. Output under DMA is equal."
+photos = "UNOBSERVED The photographs show interrupt handlers only."

@@ -19,6 +19,8 @@ pub struct PinsView {
     pub bitplanes: rumiga_agnus::BitplaneBus,
     pub blit_status: u16,
     pub disk_word: Option<u16>,
+    pub audio: rumiga_agnus::AudioBus,
+    pub levels: [crate::AudioLevel; rumiga_paula::AUDIO_CHANNELS],
 }
 
 /// Side-effect-free observation independent of the CPU bus change buffer.
@@ -51,6 +53,9 @@ pub struct Io {
     pub(crate) drive: crate::Drive,
     pub(crate) buffered: Option<crate::buffered::Clock>,
     pub(crate) dma: rumiga_agnus::DiskDma,
+    pub(crate) audio: rumiga_agnus::AudioDma,
+    // Last levels delivered to the host output.
+    pub(crate) heard: [crate::AudioLevel; rumiga_paula::AUDIO_CHANNELS],
     // Last transfer on the shared 16-bit bus. ROM prefetches are local.
     pub(crate) chip_latch: u16,
     history: [u8; STOP],
@@ -73,12 +78,13 @@ impl Io {
                 Pal::from_reset(self.raster.phase(now)),
                 self.copper.bus().is_some(),
                 self.dma.occupied()
+                    || self.audio.view().fetch.is_some()
                     || self.sprites.view().fetch.is_some()
                     || self.bitplanes.view().fetch.is_some(),
             ) && self.blitter.bus().is_none()
     }
 
-    pub(crate) const fn pins(&self) -> PinsView {
+    pub(crate) fn pins(&self) -> PinsView {
         PinsView {
             terminal: [self.cia[0].terminal(), self.cia[1].terminal()],
             irq: [self.cia[0].irq(), self.cia[1].irq()],
@@ -93,6 +99,8 @@ impl Io {
             blitter: self.blitter.bus(),
             blit_status: self.blitter.status(),
             disk_word: self.paula.front(),
+            audio: self.audio.view(),
+            levels: self.paula.audio_levels(),
         }
     }
     const fn resolve(&mut self) {
@@ -121,6 +129,9 @@ impl Io {
         self.history[self.next] = self.paula.level();
         self.next = (self.next + 1) % STOP;
         self.paula.tick();
+        if at.0.is_multiple_of(rumiga_signals::CCK) {
+            self.paula.audio_clock();
+        }
         if at.0.is_multiple_of(rumiga_signals::CCK)
             && let Some(signal) = self.raster.clock(at)
         {
@@ -284,7 +295,8 @@ impl Io {
             let display = self.denise.write(reg, value);
             let dma = self.bitplanes.write(reg, value);
             let sprite = self.sprites.write(&self.raster, reg, value);
-            if beam || display || dma || sprite || self.blitter.write(reg, value) {
+            let audio = self.audio.write(reg, value);
+            if beam || display || dma || sprite || audio || self.blitter.write(reg, value) {
                 return Reply::Applied;
             }
         }
@@ -295,16 +307,7 @@ impl Io {
                 self.pot_sample(false);
                 Reply::Data(self.paula.potgor())
             }
-            (0x0a6 | 0x0b6 | 0x0c6 | 0x0d6, Lanes::Both, Some(value)) => {
-                self.paula
-                    .audio_period(usize::from((reg - 0x0a6) / 16), value);
-                Reply::Applied
-            }
-            (0x0a8 | 0x0b8 | 0x0c8 | 0x0d8, Lanes::Both, Some(value)) => {
-                self.paula
-                    .audio_volume(usize::from((reg - 0x0a8) / 16), value);
-                Reply::Applied
-            }
+            (0x0a4..=0x0da, Lanes::Both, Some(value)) => self.audio_register(reg, value),
             (0x018, Lanes::Both, None) => Reply::Data(Paula::idle_serdatr()),
             (0x032, Lanes::Both, Some(value)) => {
                 self.paula.serper(value);
@@ -318,6 +321,7 @@ impl Io {
             (0x002, Lanes::Both, None) => Reply::Data(self.control.value() | self.blitter.status()),
             (0x096, Lanes::Both, Some(command)) => {
                 self.control.write(command);
+                self.paula.dmacon(command);
                 Reply::Applied
             }
             (0x02e | 0x080..=0x08a, Lanes::Both, Some(value)) => {

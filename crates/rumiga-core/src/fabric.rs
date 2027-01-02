@@ -1,5 +1,5 @@
 use crate::io::Io;
-use crate::{Error, Lanes, MachineState, Tick};
+use crate::{Error, Lanes, MachineState, Output, Tick};
 use rumiga_gary::{Select, decode};
 use rumiga_memory::{sample, strobe};
 use rumiga_signals::E_PERIOD;
@@ -98,7 +98,7 @@ impl MachineState<'_> {
         &mut self,
         ticks: u64,
         strobe: Option<Select>,
-        mut video: impl FnMut(Tick, u16),
+        output: &mut impl Output,
         mut observe: impl FnMut(Tick, &Io, (u16, u16)),
     ) -> Result<Interval, Error> {
         let end = self.fabric.now.after(ticks).ok_or(Error::TimeOverflow)?;
@@ -108,6 +108,7 @@ impl MachineState<'_> {
             observation: None,
         };
         while self.fabric.now < end {
+            self.fabric.io.emit_audio(self.fabric.now, output);
             self.fabric.now.0 += 1;
             let now = self.fabric.now;
             result.e_edges += u64::from(now.0.is_multiple_of(E_PERIOD));
@@ -116,7 +117,7 @@ impl MachineState<'_> {
                 let phase =
                     rumiga_agnus::Pal::from_reset(self.fabric.io.raster.phase(Tick(now.0 - 2)));
                 let dot = u16::try_from(phase.0 / 2).expect("PAL horizontal phase");
-                video(now, self.fabric.io.denise.clock(dot));
+                output.video(now, self.fabric.io.denise.clock(dot));
             }
             let service = self.fabric.io.tick(now);
             // The drive disconnects before the next possible cell sample.
@@ -128,6 +129,7 @@ impl MachineState<'_> {
                 && (now == end && strobe.is_some_and(drive_port)
                     || self.scheduled_drive_write(now));
             self.disk_tick(now, service, drive_write);
+            self.audio_tick(now);
             // The dispatch tap precedes this CCK's custom write. A settled
             // pin view includes that write, even on a shared timestamp.
             let paula = &self.fabric.io.paula;
@@ -200,8 +202,10 @@ impl MachineState<'_> {
             io.denise
                 .write(0x110 + 2 * u16::from(fetch.plane - 1), fetch.data);
         }
-        let reserved =
-            sprites.grant.is_some() || planes.grant.is_some() || io.dma.pending().is_some();
+        let reserved = sprites.grant.is_some()
+            || planes.grant.is_some()
+            || io.dma.pending().is_some()
+            || io.audio.view().grant.is_some();
         io.copper.clock(
             now,
             &io.raster,

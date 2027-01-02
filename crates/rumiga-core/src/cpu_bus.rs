@@ -1,7 +1,7 @@
 //! Controlled CPU port for synthetic programs. This does not advertise an
 //! EC020 socket on an A500 or implement the rest of the A1200 motherboard.
 extern crate alloc;
-use crate::{Error, Lanes, MachineState, PinsView, Reply, Tick};
+use crate::{Error, Lanes, MachineState, Output, PinsView, Reply, Tick};
 use alloc::{boxed::Box, vec};
 use rumiga_agnus::CCK;
 pub use rumiga_cpu::{Access, Edge, Kind, Model, Registers, Step, Width};
@@ -104,7 +104,7 @@ pub(crate) struct Engine {
 }
 
 struct Port<'s, 'a, V> {
-    video: V,
+    output: &'s mut V,
     machine: &'s mut MachineState<'a>,
     config: Probe,
     trace: &'s mut Trace,
@@ -117,13 +117,13 @@ impl MachineState<'_> {
         &mut self,
         config: Probe,
         trace: &mut Trace,
-        video: impl FnMut(Tick, u16),
+        output: &mut impl Output,
     ) -> Result<Tick, Error> {
         if self.engine.is_some() || self.fabric.busy() {
             return Err(Error::InvalidTransition);
         }
         let mut port = Port {
-            video,
+            output,
             machine: self,
             config,
             trace,
@@ -147,14 +147,14 @@ impl MachineState<'_> {
     pub(crate) fn cpu_step(
         &mut self,
         trace: &mut Trace,
-        video: impl FnMut(Tick, u16),
+        output: &mut impl Output,
     ) -> Result<Step, Error> {
         let mut engine = self.engine.take().ok_or(Error::InvalidTransition)?;
         let result = if engine.failed {
             Err(Error::InvalidTransition)
         } else {
             let mut port = Port {
-                video,
+                output,
                 machine: self,
                 config: engine.config,
                 trace,
@@ -172,7 +172,7 @@ impl MachineState<'_> {
     }
 }
 
-impl<V: FnMut(Tick, u16)> Port<'_, '_, V> {
+impl<V: Output> Port<'_, '_, V> {
     fn drive_word(&mut self, select: Select, lanes: Lanes, write: Option<u16>) -> u16 {
         match self.machine.strobe_word(select, lanes, write) {
             Reply::Data(value) => value,
@@ -241,7 +241,7 @@ impl<V: FnMut(Tick, u16)> Port<'_, '_, V> {
             let mut last = self.machine.fabric.io.pins();
             self.fault = self
                 .machine
-                .advance_observed(dt, strobe, &mut self.video, |tick, io, interrupts| {
+                .advance_observed(dt, strobe, self.output, |tick, io, interrupts| {
                     self.trace.dispatch_interrupts = Some(interrupts);
                     if tick.0.is_multiple_of(CCK) && io.raster.field_start(io.raster.phase(tick)) {
                         self.trace.field_start = Some(tick);
@@ -273,7 +273,7 @@ impl<V: FnMut(Tick, u16)> Port<'_, '_, V> {
     }
 }
 
-impl<V: FnMut(Tick, u16)> Pins for Port<'_, '_, V> {
+impl<V: Output> Pins for Port<'_, '_, V> {
     fn idle(&mut self, dt: u64) {
         self.advance(dt, None);
     }

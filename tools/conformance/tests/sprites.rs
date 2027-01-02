@@ -60,7 +60,7 @@ fn restored_sprite_shift_and_collision_latch_need_no_allocations() {
             loop {
                 trace.clear();
                 let step = board
-                    .step_cpu_with_video(&mut trace, |tick, rgb| {
+                    .step_cpu_with_output(&mut trace, |tick: rumiga_core::Tick, rgb| {
                         if n < row.len() {
                             assert_eq!(tick.0, start.0 + 2 * (n as u64 + 1));
                             row[n] = rgb;

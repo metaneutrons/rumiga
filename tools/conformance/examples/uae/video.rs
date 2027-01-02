@@ -1,6 +1,7 @@
 //! Parsing and comparison of raw PAL video observations.
 use super::lab::{Engine, Lab, Probe};
 use rumiga_conformance::{bitplanes, denise, sprites};
+use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -272,6 +273,76 @@ pub fn reference_file(
     Ok(words)
 }
 
+/// Non-black runs of a raw RGB565 field in Hires dots, one row per line.
+/// Only the lines that the photographs resolve are listed.
+pub fn bar_runs(data: &[u8]) -> Result<Vec<String>, String> {
+    if data.len() != FIELD {
+        return Err("Expected a complete PAL RGB565 field".into());
+    }
+    let (rows, _) = data.as_chunks::<PITCH>();
+    let mut listed = Vec::new();
+    for line in 0x58..0xb8 {
+        let (dots, _) = rows[line - 26].as_chunks::<2>();
+        let lit = |x: usize| dots.get(x).is_some_and(|dot| *dot != [0, 0]);
+        let mut text = format!("{line:02x}");
+        let mut start = 0;
+        for x in 0..=WIDTH {
+            let before = x > 0 && lit(x - 1);
+            if lit(x) && !before {
+                start = x;
+            } else if before && !lit(x) {
+                let _ = write!(text, " {start}-{x}");
+            }
+        }
+        if text.len() > 2 {
+            listed.push(text);
+        }
+    }
+    Ok(listed)
+}
+
+/// Undo the line doubling of one recorded reference field.
+pub fn reference_field(path: &Path, field: u32) -> Result<Vec<u8>, String> {
+    let fail = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut file = File::open(path).map_err(fail)?;
+    let record = (4 + DOUBLE_FIELD) as u64;
+    file.seek(SeekFrom::Start(u64::from(field - 1) * record))
+        .map_err(fail)?;
+    let mut marker = [0; 4];
+    file.read_exact(&mut marker).map_err(fail)?;
+    if u32::from_le_bytes(marker) != field {
+        return Err(format!("Expected reference marker {field}"));
+    }
+    let mut bytes = vec![0; DOUBLE_FIELD];
+    file.read_exact(&mut bytes).map_err(fail)?;
+    let (rows, _) = bytes.as_chunks::<PITCH>();
+    Ok(rows.iter().step_by(2).flatten().copied().collect())
+}
+
+/// Strict comparison of complete lines, with the first difference.
+pub fn compare_runs(name: &str, label: &str, expected: &[String], actual: &[String]) -> bool {
+    if expected == actual && !actual.is_empty() {
+        println!("{name} {label} EXACT {}", actual.len());
+        return false;
+    }
+    let only = |a: &[String], b: &[String]| a.iter().filter(|row| !b.contains(row)).count();
+    let first = (0..expected.len().max(actual.len()))
+        .find(|&i| expected.get(i) != actual.get(i))
+        .map_or_else(String::new, |i| {
+            format!(
+                ", first {:?} Rumiga {:?}",
+                expected.get(i).map_or("none", String::as_str),
+                actual.get(i).map_or("none", String::as_str)
+            )
+        });
+    println!(
+        "{name} {label} DIFFERENT {} of {} lines{first}",
+        only(expected, actual).max(only(actual, expected)),
+        expected.len()
+    );
+    true
+}
+
 pub fn compare_tod(
     name: &str,
     label: &str,
@@ -409,6 +480,40 @@ mod tests {
                 .unwrap_err()
                 .contains("bar colour")
         );
+    }
+
+    #[test]
+    fn bar_runs_list_lines_and_reject_a_shifted_bar() {
+        let mut field = vec![0; FIELD];
+        let mut paint = |line: usize, dots: std::ops::Range<usize>| {
+            for x in dots {
+                field[(line - 26) * PITCH + 2 * x] = 0xff;
+            }
+        };
+        paint(0x57, 0..10);
+        paint(0x60, 48..128);
+        paint(0x60, 744..752);
+        paint(0xb7, 0..4);
+        let rows = bar_runs(&field).unwrap();
+        assert_eq!(rows, ["60 48-128 744-752", "b7 0-4"]);
+        assert!(bar_runs(&field[1..]).is_err());
+        assert!(!compare_runs("test", "photo", &rows, &rows));
+        assert!(compare_runs("test", "photo", &rows, &rows[..1]));
+        assert!(compare_runs("test", "photo", &[], &[]));
+        field[(0x60 - 26) * PITCH + 2 * 47] = 1;
+        assert!(compare_runs(
+            "test",
+            "photo",
+            &rows,
+            &bar_runs(&field).unwrap()
+        ));
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut bytes = 1_u32.to_le_bytes().to_vec();
+        bytes.extend(rgb565_field(&field));
+        std::fs::write(file.path(), &bytes).unwrap();
+        assert_eq!(reference_field(file.path(), 1).unwrap(), field);
+        assert!(reference_field(file.path(), 2).is_err());
     }
 
     #[test]

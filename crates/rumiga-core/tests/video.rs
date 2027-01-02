@@ -22,20 +22,20 @@ fn scripted_video_restores_between_dot_edges() {
         c.schedule(id, Tick(t), Input::Write(0xdf_f000 + reg, Lanes::Both, v))
             .unwrap();
         let reply = c
-            .run_for_with_video(t - now, |_, rgb| assert_eq!(rgb, 0))
+            .run_for_with_output(t - now, |_, rgb| assert_eq!(rgb, 0))
             .unwrap();
         assert_eq!(reply.observation, Some((Tick(t), Reply::Applied)));
         now = t;
     }
     let mut taps = Vec::new();
-    c.run_for_with_video(17, |t, rgb| taps.push((t, rgb)))
+    c.run_for_with_output(17, |t, rgb| taps.push((t, rgb)))
         .unwrap();
     assert_eq!(taps.len(), 8);
     assert_eq!(&taps[6..], &[(Tick(2366), 0xabc), (Tick(2368), 0xabc)]);
     assert_eq!(c.suspend().unwrap(), Tick(2369));
     let state = c.capture().unwrap().copy_into(&rom, &mut spare).unwrap();
     assert_eq!(
-        c.run_for_with_video(1, |_, _| panic!()),
+        c.run_for_with_output(1, |_, _| panic!()),
         Err(rumiga_core::Error::InvalidTransition)
     );
     for restore in [None, Some(state)] {
@@ -44,7 +44,7 @@ fn scripted_video_restores_between_dot_edges() {
         }
         c.resume().unwrap();
         let mut next = 2370;
-        c.run_for_with_video(65, |tick, rgb| {
+        c.run_for_with_output(65, |tick, rgb| {
             assert_eq!(tick, Tick(next));
             assert_eq!(
                 rgb,
