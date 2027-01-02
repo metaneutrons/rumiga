@@ -1,4 +1,7 @@
 //! CPU-free CIA and Paula pins. Each enabled Minimig clock spans four board ticks.
+mod comparison;
+pub use comparison::{Report, command_fixture, compare_capture};
+
 use rumiga_cia::Cia;
 use rumiga_paula::{EXTER, PORTS, Paula};
 use rumiga_signals::{CCK, E_PERIOD, EPhase, Tick};
@@ -31,6 +34,19 @@ pub struct Edge {
     pub checkpoint: bool,
     pub stimulus: String,
     pub pins: String,
+}
+
+impl std::fmt::Display for Edge {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            out,
+            "{} {} {} {}",
+            self.name,
+            u8::from(self.checkpoint),
+            self.stimulus,
+            self.pins
+        )
+    }
 }
 
 struct Bench<'a> {

@@ -15,7 +15,11 @@ The [Minimig device probes](../../tools/conformance/cases/rtl/README.md)
 compare CIA TOD, ICR, IRQ and Paula interrupt routing independently of
 the CPU. Keep the fixed command checkpoints separate from the strict
 comparison at each enabled clock. Agreement on the former establishes
-neither edge timing nor physical hardware behavior.
+neither edge timing nor physical hardware behavior. The Rust host harness
+owns validation and comparison for both live and recorded Minimig output.
+Require identical first differences, totals, checkpoint bytes and exit
+codes when replacing a reference adapter. Reject malformed or incomplete
+captures before returning a comparison verdict.
 
 ## Evidence model
 

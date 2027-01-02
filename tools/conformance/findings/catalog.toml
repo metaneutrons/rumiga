@@ -95,7 +95,7 @@ command = "python3 -IB tools/conformance/references/tod_ack.py \"$REF\" --contro
 
 [probes.rtl]
 guide = "tools/conformance/cases/rtl/README.md"
-command = "python3 -IB tools/conformance/references/rtl.py --fetch --keep"
+command = "cargo run --locked --example minimig -- --fetch --keep"
 
 [probes.bus]
 guide = "tools/conformance/references/README.md"
