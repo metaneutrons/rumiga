@@ -1,0 +1,20 @@
+id = "AGNUS-002"
+title = "Cold VERTB was tied to the field boundary"
+priority = "P1"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "disk"
+test = "crates/rumiga-core/tests/requests.rs#cold_blank_end_then_line_zero_once_per_field"
+evidence = "tools/conformance/cases/disk/README.md#interrupt-edges"
+related = ["AGNUS-001"]
+first = "The first STRVBL transition occurs at 43608 on line 25, before the next field."
+decision = "Latch the request one CCK after the strobe."
+close_when = "Check reset, the next field and restore one tick before assertion."
+resolution = "The board separates the cold and recurring strobes."
+
+[results]
+win877 = "EXACT VERTB at 43616 and 564808."
+fs = "DIFFERENT Line zero even for the first field."

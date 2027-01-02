@@ -1,0 +1,21 @@
+id = "CIA-001"
+title = "Serial completion and enabled ICR delivery cross different clock boundaries"
+priority = "P1"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "rtl"
+test = "crates/rumiga-core/tests/cia_lines.rs#serial_mask_and_read_on_either_side_of_delivery"
+evidence = "tools/conformance/cases/ports/README.md#cia-serial-and-interrupt-boundaries"
+related = ["KBD-001", "CIA-008"]
+first = "At tick 84 RTL has ICR $88 and IRQ. Rumiga asserts at 144. IPL 2 follows at 92 versus 152."
+decision = "The RTL input is an ICR pulse. The board input is a completed byte before E synchronization."
+next = "Probe the last CNT transition, SDR, ICR and IRQ in one trace at each E residue."
+close_when = "Identify the equivalent input boundary and explain the 18 differing edges without an arbitrary delay."
+
+[results]
+minimig = "DIFFERENT Serial 18/90 edges."
+win877 = "EXACT The two synthetic MCU deliveries reach the expected PORTS edges."
+hardware = "UNOBSERVED Physical sub-E timing and ICR bit 7 versus pin remain unresolved."

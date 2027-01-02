@@ -7,6 +7,8 @@ commit-msg:
 pre-commit:
   parallel: true
   commands:
+    findings:
+      run: python3 -IB scripts/findings.py check --base "$(git rev-parse HEAD)"
     staged-guards:
       run: sh scripts/hooks/check-staged.sh
     secrets:

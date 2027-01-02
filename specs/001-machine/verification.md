@@ -196,6 +196,17 @@ Reference starting points are the hardware manual sections on
 and [disk interrupts](https://www.amigadev.elowar.com/read/ADCD_2.1/Hardware_Manual_guide/node0196.html).
 Check actual edge positions against identified observations.
 
+## Findings
+
+Use the [register](../../FINDINGS.md) and its
+[workflow](../../tools/conformance/findings/README.md) to track the first
+divergent event and the evidence required to decide each open question.
+Record unexplained differences even when they concern a reference,
+instrumentation or a missing observable. Link the case and regression.
+Keep observations from other boards and external adapters separate.
+Preserve the original evidence when verifying or reopening a finding.
+The register supplies no waivers and never changes a run verdict.
+
 ## Verdicts
 
 Report one result per run, reference and observable. `EXACT` requires a

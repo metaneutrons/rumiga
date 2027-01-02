@@ -1,0 +1,21 @@
+id = "AGNUS-001"
+title = "Reset beam origin and first VERTB differ in FS-UAE"
+priority = "P1"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "sync"
+test = "crates/rumiga-agnus/tests/slots.rs#reset_and_wrapped_fields_drive_distinct_strobe_sequences"
+evidence = "tools/conformance/cases/disk/README.md#interrupt-edges"
+related = ["BUS-001"]
+first = "First VERTB at tick 48 in the short probes, already set by tick 80 of Kickstart. First VHPOSR $0025 versus $0126."
+decision = "Keep beam origin, field marker, strobe selection and VERTB as independent events."
+next = "Compare the first and wrapped fields including the reset prefix before alignment."
+close_when = "Explain the raw initial VPOS, VERTB and interrupt samples on a documented reset configuration."
+
+[results]
+fs = "DIFFERENT All 23 disk CPU streams and 25 sync windows diverge."
+win877 = "EXACT The reset beam read window agrees."
+hardware = "UNOBSERVED Physical power-on phase unmeasured."

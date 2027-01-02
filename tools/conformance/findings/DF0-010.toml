@@ -1,0 +1,18 @@
+id = "DF0-010"
+title = "Cold insertion incorrectly signalled a live media change"
+priority = "P1"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "wb"
+test = "tools/conformance/tests/df0.rs#cold_media_is_not_a_live_exchange"
+evidence = "tools/conformance/cases/README.md#first-read"
+first = "At 82575424 the selected drive exposed a pending change, prompting a STEP and a different first DMA start."
+decision = "Keep cold mounting independent of later exchanges and write protection."
+close_when = "Writable cold PRA $EC and first start 97757880, preserving live replacement semantics."
+resolution = "75884c4 separated cold presence and exchange."
+
+[results]
+win877 = "EXACT The selected writable pins and start agree."

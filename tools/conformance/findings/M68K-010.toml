@@ -1,0 +1,19 @@
+id = "M68K-010"
+title = "Postincrement MOVEM missed the pre-mask IPL sample"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "exploratory"
+baseline = "13d4491703081ffd125fe2232beb52b979e776d8"
+profile = "68000 interpreter, synthetic bus"
+probe = "fork"
+test = "m68k:src/core/decode.rs#movem_postincrement_samples_68000_pins_before_the_mask_refill"
+evidence = "https://github.com/metaneutrons/m68k-rs/blob/13d4491703081ffd125fe2232beb52b979e776d8/src/core/decode.rs"
+related = ["CPU-001"]
+first = "Postincrement MOVEM.W and MOVEM.L require a sample before any bus access, unlike the control modes."
+decision = "Latch the pins before mask refill for postincrement."
+close_when = "Pass movem_postincrement_samples_68000_pins_before_the_mask_refill at the pinned revision."
+resolution = "CPU change f74367a is covered at the pinned fork revision."
+
+[results]
+fork = "EXACT Named CPU regression passed in the isolated export."

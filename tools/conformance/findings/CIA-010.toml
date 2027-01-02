@@ -1,0 +1,19 @@
+id = "CIA-010"
+title = "TOD count and IRQ at the direct RTL pulse boundary"
+priority = "P2"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "rtl"
+evidence = "tools/conformance/cases/rtl/README.md#reference-observations"
+related = ["CIA-002", "CIA-011", "PAULA-001"]
+first = "A count at 324 appears at 328 in RTL and 760 in Rumiga with or without a DDRA write. At 364 the enabled alarm gives IRQ at 368 versus 984."
+decision = "Do not substitute the RTL count input for a board sync pin."
+next = "Trace both sides of the synchronizer and vary masking, pulse phase and the unrelated write independently."
+close_when = "Bound the count and alarm stages and retain the coincidence control on both routes."
+
+[results]
+minimig = "DIFFERENT count and count-ddra each differ at 108 edges, masked at 109. All eight routing traces differ in time."
+board = "MEASURED Both count cases increment once."

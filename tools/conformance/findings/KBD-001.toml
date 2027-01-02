@@ -1,0 +1,21 @@
+id = "KBD-001"
+title = "Keyboard startup first diverges in field 86"
+priority = "P1"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, Kickstart 1.3, empty DF0 and Workbench 1.3D"
+probe = "startup"
+evidence = "tools/conformance/cases/sync/README.md#private-cold-start"
+related = ["KBD-002", "KBD-003", "CIA-002"]
+first = "Last common start $FC1FA8 at 48784800. Byte $04 reaches SDR at 48793917 versus 48784736. Rumiga proceeds to $FC1FAE instead of taking the interrupt."
+decision = "Keep wire and 16-line polling separate. The 9181-tick gap already exists before the CIA interrupt pipeline."
+next = "Time the handshake, both KCLK trains and the receiver from reset using the original sender."
+close_when = "Reconcile byte timing and dispatch through marker 89 with independent keyboard evidence."
+
+[results]
+win877 = "DIFFERENT 1283667 starts match before the wire split."
+win984 = "DIFFERENT Startup remains different with the wire source."
+fs = "DIFFERENT VERTB already differs at tick 80."
+control = "MEASURED Polling moves the first discrepancy to field 87."

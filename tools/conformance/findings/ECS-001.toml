@@ -1,0 +1,18 @@
+id = "ECS-001"
+title = "Uninitialized superhires colors affect the A600 Copper rulers"
+priority = "P2"
+kind = "hardware-unknown"
+status = "deferred"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A600 PAL, ECS, 68000, Kickstart 3.1"
+probe = "frame_probe"
+evidence = "tools/conformance/cases/experiments.md"
+first = "VPOS 180 x50 begins 10240 unequal samples on each original ruler disk."
+decision = "The explicit COLOR05 and COLOR04 control removes the mismatch. It changes the test input."
+next = "Compare reset palette state separately from paired-pixel selection."
+close_when = "Explain the original rulevern and rulevern2 projections with documented reset assumptions."
+
+[results]
+exploratory = "DIFFERENT WinUAE 07491870 differs on original inputs."
+control = "EXACT Initializing the two colors removes the differences."

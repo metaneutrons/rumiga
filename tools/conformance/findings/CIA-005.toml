@@ -1,0 +1,23 @@
+id = "CIA-005"
+title = "An earlier acknowledgement changes WinUAE interrupt re-entry"
+priority = "P1"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "ack"
+test = "tools/conformance/tests/interrupts.rs#tod_acknowledgement_depends_on_the_held_line_only"
+evidence = "tools/conformance/cases/interrupts/README.md#same-tick-ordering-in-winuae"
+issues = ["https://github.com/tonioni/WinUAE/issues/801"]
+first = "With prior CIA first and handler Paula first, stock WinUAE reaches the terminal branch at 8520 with PORTS set. Rumiga re-enters at 8680."
+decision = "Keep the held-line behavior. The free-slot control changes callback order, not the physical inputs."
+next = "Recheck the original four orders after an upstream change and preserve the unmodified trace."
+close_when = "Explain re-entry with the previous order varied independently on both interrupt routes."
+
+[results]
+win877 = "DIFFERENT One of four handler orders loses a second entry."
+win984 = "DIFFERENT Same order dependence."
+fs = "DIFFERENT Entry counts agree but all four dispatch windows differ."
+minimig = "EXACT Eight settled held-line cases, no CPU handler."
+control = "EXACT Changing the callback allocation order fixes the reduced cases."

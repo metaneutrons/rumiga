@@ -1,0 +1,19 @@
+id = "BUS-001"
+title = "CIA access and first custom bus strobe have different phase in FS-UAE"
+priority = "P1"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "stop"
+evidence = "tools/conformance/cases/interrupts/README.md#reference-disagreement-and-limits"
+related = ["AGNUS-001", "CPU-001"]
+first = "After DDRA in the long interrupt setup FS-UAE reaches $FC04C0 at 9736 versus 9744. Short video probes hit $FC0010 at 136 versus 144."
+decision = "The VERTB bit can already differ before the first strobe. Do not shift the stream."
+next = "Compare E qualification, bus release and first refill with VERTB sampled separately."
+close_when = "Account for the eight-tick split and test the vacant port and ROM neighbors."
+
+[results]
+fs = "DIFFERENT All 18 original interrupt windows differ. Vacant reads at 928 and 1008 versus 936 and 1016."
+win877 = "EXACT The 18 original windows match."

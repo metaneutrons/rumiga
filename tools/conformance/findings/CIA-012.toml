@@ -1,0 +1,20 @@
+id = "CIA-012"
+title = "FS-UAE reports a serial cause during TOD write tests"
+priority = "P2"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "sync"
+evidence = "tools/conformance/cases/sync/README.md#tod-low-byte-write"
+related = ["KBD-002"]
+first = "alarmzero returns ICR $0C versus $04. Each of the eight first reads has an additional $08, the second is zero."
+decision = "Separate concurrent serial input from the alarm flag."
+next = "Capture the startup SDR transfer before the first ICR access."
+close_when = "Account for the extra serial bit in all eight programs with a keyboard-disabled control."
+
+[results]
+fs = "DIFFERENT Extra serial cause on first read."
+win877 = "EXACT First and second reads."
+win984 = "EXACT First and second reads."

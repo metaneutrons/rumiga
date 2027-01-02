@@ -1,0 +1,21 @@
+id = "CIA-009"
+title = "TOD low-byte writes missed the live counter comparison"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "sync"
+test = "crates/rumiga-cia/tests/cia.rs#tod_low_write_compares_live_counter_and_rearms_after_icr_read"
+evidence = "tools/conformance/cases/sync/README.md#tod-low-byte-write"
+related = ["CIA-012"]
+first = "alarmzero first failed at $FC04C6, tick 9864."
+decision = "Compare the live 24-bit count on a TODLO write even during a held read."
+close_when = "Match all eight alarm dispatch windows against both WinUAE builds and the read-to-clear controls."
+resolution = "a9068fa restored the comparator and preserved the separate natural transfer."
+
+[results]
+win877 = "EXACT Eight dispatch streams."
+win984 = "EXACT Eight dispatch streams."
+fs = "DIFFERENT Additional serial cause on the first ICR read."

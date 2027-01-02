@@ -1,0 +1,23 @@
+id = "CIA-002"
+title = "CIA-A TOD transfer crosses the Workbench field 87 read window"
+priority = "P1"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "poll"
+test = "crates/rumiga-core/tests/peripherals.rs#tod_transfer_is_independent_of_polling_and_alarm_prediction"
+evidence = "tools/conformance/cases/sync/README.md#tod-read-windows"
+issues = ["https://github.com/tonioni/WinUAE/issues/781", "https://github.com/tonioni/WinUAE/pull/798"]
+related = ["CIA-003", "CIA-004", "CIA-006", "KBD-001"]
+first = "At $FE8F92 the long-field pulse is 49343296. The first SR split at $FE8F96 is 49343544 against 877cde8b and 49343784 against 98487502."
+decision = "Retain the phase-dependent synchronizer. Shifting the counter by four E periods can move the first difference without explaining it."
+next = "Compare the 60 single and paired read windows at both LOF settings with an independent pin trace."
+close_when = "Identify the transfer phase separately from alarm delivery and rerun the unmodified cold prefix."
+
+[results]
+win877 = "DIFFERENT Long masked-alarm history changes readback."
+win984 = "DIFFERENT Rumiga sees one at +368 through +488, WinUAE still reads zero."
+fs = "DIFFERENT All four groups end in zero with dispatch eight ticks later."
+hardware = "UNOBSERVED No direct transfer edge measurement."

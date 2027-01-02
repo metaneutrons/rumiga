@@ -1,0 +1,20 @@
+id = "AUDIO-002"
+title = "Super Stardust playback timing on all Paula channels"
+priority = "P1"
+kind = "reference-disagreement"
+status = "deferred"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A1200 PAL, 68EC020, AGA, Kickstart 3.1, Super Stardust, 8100 fields"
+probe = "replay"
+evidence = "tools/conformance/cases/experiments.md"
+related = ["AUDIO-003"]
+first = "All four channels differ. The exact first sample needs recovery from the raw replay."
+decision = "Preserve exact event times and values, including active channels and declared silence."
+next = "Rebuild the channel trace from reset and isolate the first unequal DMA request, word and reload."
+close_when = "Account for every active channel and compare the full game interval independently of video."
+
+[results]
+win877 = "DIFFERENT Four channel streams."
+fs = "DIFFERENT Four channel streams."
+board = "UNOBSERVED Workbench silence provides no playback coverage."

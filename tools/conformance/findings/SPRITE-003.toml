@@ -1,0 +1,19 @@
+id = "SPRITE-003"
+title = "Sprite gate and automatic Copper start alter pixels"
+priority = "P2"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "sprites"
+evidence = "tools/conformance/cases/sprites/README.md#fs-uae-disagreement"
+related = ["COPPER-001", "SPRITE-001"]
+first = "At VPOS 44, gate x70 differs by eight projected pixels. copper x114 differs by 224."
+decision = "An explicit COPJMP1 in jump restores matching pixels."
+next = "Compare automatic list start and the sprite mixer gate before the first wrong pixel."
+close_when = "Reconcile both fields without changing jump or the 48 agreeing fields."
+
+[results]
+fs = "DIFFERENT Two fields and 232 samples differ."
+win877 = "EXACT Corresponding projected fields agree."

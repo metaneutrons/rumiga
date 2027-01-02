@@ -1,0 +1,20 @@
+id = "BUS-002"
+title = "Cold boot rejected ROM writes and vacant clock reads"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "sync"
+test = "crates/rumiga-core/tests/fences.rs#empty_clock_reads_the_prefetched_word_from_chip_execution"
+evidence = "tools/conformance/cases/sync/README.md#public-observations"
+related = ["BUS-001"]
+first = "A write to $F80000 and reads at $DC0000 and $D80000 stopped the boot probe."
+decision = "Complete ROM writes without mutating either alias and expose the prefetched word on tested vacant reads."
+close_when = "Observe D0 $72AA and $72BB and retain both ROM aliases."
+resolution = "fc6e868 implemented the tested bus completions."
+
+[results]
+win877 = "EXACT Vacant reads at 936 and 1016 and the ROM control."
+fs = "DIFFERENT Same vacant data eight ticks earlier."

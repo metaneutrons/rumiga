@@ -1,0 +1,18 @@
+id = "TRACE-002"
+title = "Repeated STOP waits were conflated with CPU starts"
+priority = "P2"
+kind = "measurement-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "stop"
+test = "tools/conformance/tests/interrupts.rs#cold_timer_interrupts"
+evidence = "tools/conformance/cases/interrupts/README.md#stop-observation"
+first = "The STOP probe has repeated polls at one PC. Collapsing those records can hide a one-poll mismatch."
+decision = "Keep wait spans in the strict verdict and preserve samples over restore."
+close_when = "Distinguish a missing or shifted wait even when subsequent instruction starts agree."
+resolution = "222f8e6 separated polling from dispatch."
+
+[results]
+board = "EXACT The cold STOP and restore windows now retain their separate poll intervals."

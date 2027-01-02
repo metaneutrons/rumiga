@@ -32,6 +32,21 @@ interpreter probes for early timing work.
    state allocations. No heap-backed message queue per bus cycle. Keep firmware,
    networking, web and REST work outside the current machine scope.
 
+## Findings
+
+- Before investigating a discrepancy, read [FINDINGS.md](FINDINGS.md) and
+  the linked cases. Inspect the record with
+  `python3 -IB scripts/findings.py show PAULA-001` using its actual ID.
+- Follow the [register workflow](tools/conformance/findings/README.md).
+  In the same change, record each new discrepancy, measurement gap or
+  reference conflict and update the affected tests and cases. Reuse an ID
+  for a recurrence. Preserve the first difference, contrary evidence and
+  verified records. Exploratory reports require independent reproduction.
+- Run `python3 -IB scripts/findings.py render`, `python3 -IB scripts/findings.py check`
+  and `python3 -IB scripts/test-findings.py`. After changing the CPU pin
+  also run the check with `--cpu-tests`. Cite the IDs in the PR.
+  A registered difference must still fail a strict comparison.
+
 ## Verification
 
 - Follow the [test strategy](specs/001-machine/verification.md). Start with the

@@ -1,0 +1,19 @@
+id = "DF0-013"
+title = "Seeded sector traversal omitted the index gap"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "bench"
+test = "crates/rumiga-core/tests/disk.rs#buffered_gap_uses_the_service_draw_across_restore"
+evidence = "tools/conformance/cases/README.md#separating-shift-phase-from-track-position"
+related = ["DF0-005"]
+first = "After phase alignment in the isolated first read the first value mismatch remained at word 656."
+decision = "Account for gap draws separately from rotation in the optional buffered model."
+close_when = "Reproduce all 7358 first-block values in that control and restore a pending gap."
+resolution = "2ab8817 modelled the buffered gap with independent state."
+
+[results]
+control = "EXACT First controlled block with gap, no claim of stock agreement."

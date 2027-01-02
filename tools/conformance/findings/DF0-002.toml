@@ -1,0 +1,20 @@
+id = "DF0-002"
+title = "Receiver phase after STEP, idle, hold and selection"
+priority = "P1"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "disk"
+evidence = "tools/conformance/cases/disk/README.md#receive-phase"
+related = ["DF0-001", "DF0-011", "DF0-012"]
+first = "phasestep first grant at 20072 slot 1 versus 20088 slot 2. phaseidle 25536 versus 25520, phaseselect 50944 versus 49144."
+decision = "Track receive state independently of the motor clock. phaseedge is an agreeing neighbor."
+next = "Check phasehold and phaseclock endings at 84288 and 45624, then the phaseread RAM strobe at 30992."
+close_when = "Account for six phase failures and preserve the matching seventh phase case."
+
+[results]
+win877 = "DIFFERENT Six of seven phase windows differ on the spindle. Overall 12 of 23 programs agree."
+control = "EXACT Buffered reader matches all 23 WinUAE programs."
+hardware = "UNOBSERVED Rapid STEP and head settling unmeasured."

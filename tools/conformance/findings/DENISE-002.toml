@@ -1,0 +1,19 @@
+id = "DENISE-002"
+title = "CPU palette visibility at playfield boundaries"
+priority = "P2"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "denise"
+evidence = "tools/conformance/cases/denise/README.md#fs-uae-disagreement"
+related = ["BPL-001"]
+first = "cpu VPOS 26 x508, 1672 unequal pixels. cpuplay VPOS 44 x74, 444."
+decision = "Preserve raw coordinates and compare the two projected rows independently."
+next = "Trace bus commit and palette visibility separately with and without active playfield DMA."
+close_when = "Explain each listed first pixel at identical inputs and retest all 44 fields."
+
+[results]
+fs = "DIFFERENT cpu VPOS 26 x508, 1672 unequal pixels. cpuplay VPOS 44 x74, 444."
+win877 = "EXACT Corresponding RGB565 projections agree."

@@ -1,0 +1,19 @@
+id = "KBD-004"
+title = "Keyboard input buffering lacks a measured overflow response"
+priority = "P3"
+kind = "missing-behavior"
+status = "deferred"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "mcu"
+evidence = "crates/rumiga-core/src/keyboard.rs"
+related = ["KBD-003"]
+first = "The host queue stops accepting input at 16 codes. A lost handshake and a full keyboard buffer are separate conditions."
+decision = "Keep host backpressure distinct from a keyboard protocol response."
+next = "Run a stalled-host burst across the capacity boundary with the 6570-036 control and inspect the wire bytes."
+close_when = "Verify which codes survive saturation and the order of the recovery bytes."
+
+[results]
+board = "MEASURED Fixed 16-code queue by inspection."
+hardware = "UNOBSERVED Overflow waveform not captured."

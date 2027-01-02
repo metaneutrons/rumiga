@@ -1,0 +1,18 @@
+id = "M68K-013"
+title = "Immediate CCR writes escaped T0 tracing"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "exploratory"
+baseline = "13d4491703081ffd125fe2232beb52b979e776d8"
+profile = "68020 interpreter, synthetic bus"
+probe = "fork"
+test = "m68k:tests/trace_exception_interaction_tests.rs#t0_traces_immediate_ccr_writes_on_the_020"
+evidence = "https://github.com/metaneutrons/m68k-rs/blob/13d4491703081ffd125fe2232beb52b979e776d8/tests/trace_exception_interaction_tests.rs"
+first = "ANDI #$FF to CCR leaves flags unchanged but still requires the T0 trace."
+decision = "Trace the completed immediate CCR writes on the 020."
+close_when = "Pass t0_traces_immediate_ccr_writes_on_the_020 at the pinned revision."
+resolution = "CPU change 6207fad is covered at the pinned fork revision."
+
+[results]
+fork = "EXACT Named CPU regression passed in the isolated export."

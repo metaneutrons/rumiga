@@ -1,0 +1,20 @@
+id = "GAYLE-001"
+title = "Rejected CIA-bank writes completed early on A600"
+priority = "P1"
+kind = "reference-defect"
+status = "verified"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A600 PAL, ECS, 68000, Kickstart 3.1"
+probe = "replay"
+evidence = "https://github.com/tonioni/WinUAE/issues/780"
+issues = ["https://github.com/tonioni/WinUAE/issues/780"]
+related = ["A600-001"]
+first = "Field 33 at $F80160, WinUAE is eight clocks early for CLR.B at $BFA001 and $BFA201."
+decision = "Preserve the 877cde8b discrepancy. The upstream fix does not qualify the new A600 board."
+close_when = "Both sequences take 50 NOPs worth of time and the four control counts are 15, 23, 23, 23."
+resolution = "Confirmed fixed on 98487502 in the original issue."
+
+[results]
+win877 = "DIFFERENT Rejected accesses take 12 clocks."
+win984 = "EXACT The submitted ROM reproducer passes after the upstream fix."

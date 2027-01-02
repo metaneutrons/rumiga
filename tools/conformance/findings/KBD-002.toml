@@ -1,0 +1,20 @@
+id = "KBD-002"
+title = "Wire startup, no-acknowledgement and serial output windows"
+priority = "P1"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "ports"
+evidence = "tools/conformance/cases/ports/README.md#observations"
+related = ["PORT-001", "CIA-001"]
+first = "serialirq diverges at 27312 with PORTS set only in WinUAE. In noack D1 differs at 72264."
+decision = "Polled delivery is a diagnostic configuration and cannot qualify the wire path."
+next = "Repeat both senders at identical key edges, then check noack, serialout and the positive keys control."
+close_when = "Explain each differing SDR, ICR and PORTS sample in the 28 cases."
+
+[results]
+win877 = "DIFFERENT Wire matches 26 CPU windows and 148/150 individual reads."
+control = "EXACT Polled source matches all 28 windows with WinUAE."
+fs = "DIFFERENT Zero CPU windows match, including serialout differences with floating pins."

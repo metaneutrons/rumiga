@@ -1,0 +1,20 @@
+id = "M68K-005"
+title = "STOP lacked an observable first poll on the CPU bus"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "exploratory"
+baseline = "13d4491703081ffd125fe2232beb52b979e776d8"
+profile = "68000 interpreter, synthetic bus"
+probe = "fork"
+test = "m68k:tests/sampled_ipl.rs#stop_polls_with_the_new_mask_and_charges_the_bus_timing_once"
+evidence = "https://github.com/metaneutrons/m68k-rs/blob/13d4491703081ffd125fe2232beb52b979e776d8/tests/sampled_ipl.rs"
+issues = ["https://github.com/benletchford/m68k-rs/pull/321"]
+related = ["CPU-004"]
+first = "STOP with extension $2000 takes eight clocks plus 44 for the accepted level 2 interrupt in this fixture."
+decision = "Expose the new mask and charge the poll once. Board sampling across the old mask is a separate contract."
+close_when = "Pass stop_polls_with_the_new_mask_and_charges_the_bus_timing_once at the pinned revision."
+resolution = "CPU change 8472a83 is covered at the pinned fork revision."
+
+[results]
+fork = "EXACT Named CPU regression passed in the isolated export."

@@ -1,0 +1,21 @@
+id = "CPU-003"
+title = "Later bus cycles replaced the explicit MOVEM IPL sample"
+priority = "P1"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "timer"
+test = "tools/conformance/tests/interrupts.rs#movem_postincrement_keeps_the_early_ipl_sample"
+evidence = "tools/conformance/cases/interrupts/README.md#interrupt-during-movem"
+related = ["CPU-001"]
+first = "Postincrement entered the handler at 10952 like the indirect form."
+decision = "Hold explicit IPL through later bus cycles and restore."
+close_when = "Match both MOVEM forms and 41 restore boundaries."
+resolution = "f22649a retained the sampled level."
+
+[results]
+win877 = "EXACT Both transfer forms match."
+win984 = "EXACT Same six measured interrupt fixtures."
+fs = "DIFFERENT Later sampling remains a separate finding."

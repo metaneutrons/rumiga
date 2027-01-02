@@ -1,0 +1,19 @@
+id = "A1200-002"
+title = "Reconstruct the Super Stardust DMA episodes labelled 16–19"
+priority = "P1"
+kind = "architecture-debt"
+status = "blocked"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A1200 PAL, 68EC020, AGA, Kickstart 3.1, Super Stardust, 8100 fields"
+probe = "episode"
+evidence = "specs/001-machine/verification.md#first-disk-experiment"
+related = ["A1200-001", "EC020-001", "EC020-002"]
+first = "The historical ordinals are not yet bound to an immutable start strobe, pointer and rotation on this board."
+decision = "Treat these as episode labels, not sector numbers or proof of a disk defect."
+next = "Rebuild the mapping from the raw trace, bracket adjacent episodes and stop at any earlier unequal initial state."
+close_when = "A public counterexample isolates the first unequal request or grant and both driven and free runs are reported."
+
+[results]
+board = "UNOBSERVED No matching board-level EC020 disk run."
+exploratory = "MEASURED Historical investigation only, no verified transfer identity."

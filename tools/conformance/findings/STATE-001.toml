@@ -1,0 +1,18 @@
+id = "STATE-001"
+title = "Displayed raster and parity must survive host persistence"
+priority = "P2"
+kind = "architecture-debt"
+status = "deferred"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "PAL OCS, ECS, AGA across a display boundary"
+probe = "replay"
+evidence = "tools/conformance/cases/experiments.md"
+first = "The earlier host codec lost displayed field metadata at a wrap after the beam had already switched."
+decision = "The host requires an independent round-trip test across the field transition."
+next = "Round-trip the last visible field at a parity switch and reject impossible raster metadata."
+close_when = "In-memory and host restore agree on the first displayed row and exact continuation."
+
+[results]
+exploratory = "MEASURED Exploratory observations PR 110 fixed the displayed-field loss."
+board = "UNOBSERVED Host codec and cross-population restore are not yet qualified."

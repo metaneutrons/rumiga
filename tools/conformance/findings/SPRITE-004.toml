@@ -1,0 +1,18 @@
+id = "SPRITE-004"
+title = "Extra sprite DMA before VERTB delayed a Blitter completion"
+priority = "P1"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "blitter"
+test = "crates/rumiga-core/tests/blitter_bus.rs#final_line_suppresses_sprite_dma_before_vertb_across_restore"
+evidence = "tools/conformance/cases/README.md#sprite-contention-before-marker-503"
+first = "At line 312 two extra fetches competed with a D-only blit, changing SR at $FC5A78 at tick 285953824 in field 503."
+decision = "Inhibit sprite fetch before wrap independently of the latched line strobe."
+close_when = "Match 502 sprite reads and 193290 Blitter transfers through marker 504 in the controlled replay."
+resolution = "6aae115 suppressed the two requests. The poll follows busy release by eight ticks."
+
+[results]
+win984 = "EXACT Full measured bus prefix including 105082 destination writes."

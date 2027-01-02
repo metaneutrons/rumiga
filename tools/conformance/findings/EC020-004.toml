@@ -1,0 +1,19 @@
+id = "EC020-004"
+title = "Undefined N and Z after overflowing DIVU.W"
+priority = "P2"
+kind = "hardware-unknown"
+status = "blocked"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A1200 PAL, 68EC020, AGA, Kickstart 3.1"
+probe = "divu"
+evidence = "https://github.com/benletchford/m68k-rs/issues/362"
+issues = ["https://github.com/benletchford/m68k-rs/issues/362"]
+first = "At $05F798 in field 2436, FS-UAE gives SR $200A versus $2002. D0=$00010000 divided by one isolates the flags."
+decision = "Keep the experimental behavior scoped to the fork until actual 020 evidence is available."
+next = "Collect an independent CCR trace with the same initial D0 and SR for both 020 variants."
+close_when = "Submit the requested measurement and test overflow alongside an in-range result."
+
+[results]
+fs = "DIFFERENT N and Z convention differs from the original CPU library."
+hardware = "UNOBSERVED No independent overflow CCR trace."

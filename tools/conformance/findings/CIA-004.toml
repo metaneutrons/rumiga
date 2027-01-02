@@ -1,0 +1,21 @@
+id = "CIA-004"
+title = "TOD counter and IRQ observations disagree with ECS photograph sequences"
+priority = "P1"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "tod"
+evidence = "tools/conformance/cases/sync/README.md#chipset-control"
+related = ["CIA-002", "CIA-005"]
+first = "Field 200 is the first unequal word except WinUAE todirqB1 at 201. Compare all fields through 460."
+decision = "Keep CPU polling, alarm generation and handler acknowledgements separate. The photo is indirect ECS evidence."
+next = "Repeat the four controls on matched chipset profiles and isolate the first changed sample."
+close_when = "Explain each counter and alarm window independently of a matching terminal word."
+
+[results]
+photos = "DIFFERENT Rumiga hits 221, 14, 2 and 250 of 261 samples in cntA, cntB, irqA and irqB."
+win984 = "DIFFERENT 261, 261, 247 and 4 unequal words versus Rumiga in cntA, cntB, irqA and irqB."
+fs = "DIFFERENT 261 unequal words in each series."
+control = "EXACT Reordering same-tick callbacks removes the 247 A and four B IRQ differences in the controlled comparison."

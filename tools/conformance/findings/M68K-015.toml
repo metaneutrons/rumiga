@@ -1,0 +1,19 @@
+id = "M68K-015"
+title = "DIVU.W by zero stacked incorrect 020 condition codes"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "exploratory"
+baseline = "13d4491703081ffd125fe2232beb52b979e776d8"
+profile = "68020 interpreter, synthetic bus"
+probe = "fork"
+test = "m68k:tests/divide_carry_flag_tests.rs#divu_word_by_zero_stacks_020_flags"
+evidence = "https://github.com/metaneutrons/m68k-rs/blob/13d4491703081ffd125fe2232beb52b979e776d8/tests/divide_carry_flag_tests.rs"
+related = ["EC020-004"]
+first = "DIVU.W #0,D0 exposes the discrepancy in the saved SR at handler entry."
+decision = "Check the saved flags on the zero-divisor exception independently of quotient overflow."
+close_when = "Pass divu_word_by_zero_stacks_020_flags at the pinned revision."
+resolution = "CPU change 4fc707a is covered at the pinned fork revision."
+
+[results]
+fork = "EXACT Named CPU regression passed in the isolated export."

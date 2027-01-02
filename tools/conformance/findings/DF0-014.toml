@@ -1,0 +1,19 @@
+id = "DF0-014"
+title = "Receive divider restarted with DMA or the spindle"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "bench"
+test = "crates/rumiga-core/tests/disk.rs#receiver_rate_and_restart_leave_spindle_untouched"
+evidence = "tools/conformance/cases/disk/README.md#receive-phase"
+related = ["DF0-002"]
+first = "In phasestep and phaseidle the buffered destination was $AAAA instead of $5555."
+decision = "Keep drive rotation, serial phase and receive-word grouping independent."
+close_when = "Match the buffered start cells and preserve the spindle on rate change and restart."
+resolution = "5832bb0 and 7387c91 separated the clocks and preserved the idle phase."
+
+[results]
+win877 = "EXACT Both buffered cases match."

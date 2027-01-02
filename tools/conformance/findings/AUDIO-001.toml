@@ -1,0 +1,20 @@
+id = "AUDIO-001"
+title = "Turrican II channel 2 sample timing"
+priority = "P1"
+kind = "reference-disagreement"
+status = "deferred"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A500 PAL, OCS, 68000, Kickstart 1.3, Turrican II, 4250 fields"
+probe = "replay"
+evidence = "tools/conformance/cases/experiments.md"
+related = ["AUDIO-003"]
+first = "Channel 2 differs in the WinUAE replay. The retained summary has no exact first event tick."
+decision = "Preserve exact event times and values, including active channels and declared silence."
+next = "Rebuild the channel trace from reset and isolate the first unequal DMA request, word and reload."
+close_when = "Account for every active channel and compare the full game interval independently of video."
+
+[results]
+win877 = "DIFFERENT Channel 2 differs, channels 0, 1, 3 agree."
+fs = "DIFFERENT All four sample streams differ."
+board = "UNOBSERVED Workbench silence provides no playback coverage."

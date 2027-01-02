@@ -1,0 +1,19 @@
+id = "DF0-003"
+title = "FS-UAE treats an initial DMA length of one and FIFO completion differently"
+priority = "P2"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "disk"
+evidence = "tools/conformance/cases/disk/README.md#findings-and-scope"
+related = ["DF0-008", "AGNUS-001"]
+first = "Earliest CPU difference at tick 48. FS-UAE returns $4489/$2AAA in five index-start cases. The board returns zero at the last address in three spindle and all buffered cases."
+decision = "The FS-UAE hook observes completion without a separate grant. Preserve that missing precision."
+next = "Reproduce with one word pending on each slot and bracket the last FIFO arrival."
+close_when = "Identify the final accepted RAM write and DSKBLK independent of initial rotation."
+
+[results]
+fs = "DIFFERENT WORDSYNC payload and DSKLEN timing disagree."
+hardware = "UNOBSERVED No direct slot observation."

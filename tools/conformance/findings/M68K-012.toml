@@ -1,0 +1,18 @@
+id = "M68K-012"
+title = "RTE lost the user M bit before trace entry"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "exploratory"
+baseline = "13d4491703081ffd125fe2232beb52b979e776d8"
+profile = "68020 interpreter, synthetic bus"
+probe = "fork"
+test = "m68k:tests/trace_exception_interaction_tests.rs#rte_preserves_user_m_bit_for_the_next_trace"
+evidence = "https://github.com/metaneutrons/m68k-rs/blob/13d4491703081ffd125fe2232beb52b979e776d8/tests/trace_exception_interaction_tests.rs"
+first = "After RTE restores USP, the following trace must stack the restored user SR including M."
+decision = "Preserve the restored M bit in user mode for the next trace."
+close_when = "Pass rte_preserves_user_m_bit_for_the_next_trace at the pinned revision."
+resolution = "CPU change 491f84f is covered at the pinned fork revision."
+
+[results]
+fork = "EXACT Named CPU regression passed in the isolated export."

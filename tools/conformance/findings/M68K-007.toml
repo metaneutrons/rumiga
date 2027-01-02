@@ -1,0 +1,19 @@
+id = "M68K-007"
+title = "STOP wake deferred a higher nested IRQ until handler execution"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "exploratory"
+baseline = "13d4491703081ffd125fe2232beb52b979e776d8"
+profile = "68000 interpreter, synthetic bus"
+probe = "fork"
+test = "m68k:tests/sampled_ipl.rs#stop_wake_can_stack_a_second_interrupt_before_handler_dispatch"
+evidence = "https://github.com/metaneutrons/m68k-rs/blob/13d4491703081ffd125fe2232beb52b979e776d8/tests/sampled_ipl.rs"
+issues = ["https://github.com/benletchford/m68k-rs/pull/324"]
+first = "Two consecutive entries after STOP take 88 clocks and reach $300 before the first handler runs."
+decision = "Allow a second interrupt to stack before the first handler dispatch."
+close_when = "Pass stop_wake_can_stack_a_second_interrupt_before_handler_dispatch at the pinned revision."
+resolution = "CPU change 59f68f7 is covered at the pinned fork revision."
+
+[results]
+fork = "EXACT Named CPU regression passed in the isolated export."

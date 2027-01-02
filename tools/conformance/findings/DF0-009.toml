@@ -1,0 +1,18 @@
+id = "DF0-009"
+title = "CPU was blocked at the disk grant instead of the data slot"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "bench"
+test = "tools/conformance/tests/df0.rs#buffered_dma_and_cpu_competition"
+evidence = "tools/conformance/cases/disk/README.md#findings-and-scope"
+first = "race130 returned $AAAA at 12840 instead of zero at 12832."
+decision = "Keep the address grant distinct from the committed data strobe."
+close_when = "Check race130 and the adjacent race131 read of $AAAA at 12848."
+resolution = "The public race pair checks the data-slot behavior."
+
+[results]
+win877 = "EXACT Both DMA and CPU streams agree."

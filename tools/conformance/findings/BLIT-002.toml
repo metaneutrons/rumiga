@@ -1,0 +1,19 @@
+id = "BLIT-002"
+title = "Deferred restart changes the second Blitter word"
+priority = "P1"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "blitter"
+evidence = "tools/conformance/cases/blitter/README.md#fs-uae-disagreement"
+related = ["COPPER-001"]
+first = "wait, ignore and skip write $BA98 instead of $53C4 at $4002. Two starts at 1664 and 1760 leave A at $3004 on restart at 1784."
+decision = "This is a data disagreement even without timestamps."
+next = "Bracket the second BLTSIZE with A and D grants and an unaffected one-start neighbor."
+close_when = "Resolve pointer sampling and word order for all three cases on an independent reference."
+
+[results]
+fs = "DIFFERENT Three distinct restart windows return the wrong common sequence relative to WinUAE."
+win877 = "EXACT Address and value traces agree."

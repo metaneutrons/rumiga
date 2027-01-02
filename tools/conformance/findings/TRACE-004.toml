@@ -1,0 +1,18 @@
+id = "TRACE-004"
+title = "Disk summary omitted one receive phase comparison"
+priority = "P3"
+kind = "measurement-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "disk"
+evidence = "tools/conformance/cases/disk/README.md#findings-and-scope"
+related = ["DF0-001", "DF0-002"]
+first = "The summary counted 22 programs while the runner executed 23."
+decision = "Count both modes over identical inputs."
+close_when = "Both summaries must include all 23 programs."
+resolution = "Reran both WinUAE modes and corrected the README. Spindle differences remain open."
+
+[results]
+win877 = "MEASURED Spindle 12 exact, five WORDSYNC and six phase differences. Buffered 23 exact."

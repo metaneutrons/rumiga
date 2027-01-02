@@ -1,0 +1,19 @@
+id = "BLIT-001"
+title = "Blitter destination writes begin at a different slot"
+priority = "P2"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "blitter"
+evidence = "tools/conformance/cases/blitter/README.md#fs-uae-disagreement"
+related = ["BLIT-002", "BUS-001"]
+first = "single starts at 1112 versus 1128. tailshort and taillong also start 16 ticks early in FS-UAE."
+decision = "Retain all D timestamps including equal-value prefixes."
+next = "Correlate the first differing source grant with the CIA setup and terminal cutoff."
+close_when = "Explain timing in all 35 active windows with the four idle controls unchanged."
+
+[results]
+fs = "DIFFERENT 35 active streams differ in time, 32 agree on all addresses and data."
+win877 = "EXACT Destination writes agree."

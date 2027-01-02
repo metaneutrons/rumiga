@@ -1,0 +1,18 @@
+id = "CIA-008"
+title = "Wire and byte injection used different E synchronizers"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "lines"
+test = "crates/rumiga-core/tests/cia_lines.rs#equal_sdr_completions_share_one_irq_phase_at_every_residue"
+evidence = "tools/conformance/cases/ports/README.md#cia-serial-and-interrupt-boundaries"
+first = "At equal completion ticks with residues 9 through 24 the wire IRQ was one E period earlier."
+decision = "Both sources now enter the same CIA-owned synchronizer."
+close_when = "Equal completions agree for every E residue and mask transitions remain observable."
+resolution = "97a93f5 removed the mode-dependent delay."
+
+[results]
+board = "EXACT Equal completion sweep passes. This does not equate physical keyboard sources."

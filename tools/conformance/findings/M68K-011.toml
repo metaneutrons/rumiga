@@ -1,0 +1,18 @@
+id = "M68K-011"
+title = "Indirect MOVE.B and MOVE.W lacked the write-side IPL sample"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "exploratory"
+baseline = "13d4491703081ffd125fe2232beb52b979e776d8"
+profile = "68000 interpreter, synthetic bus"
+probe = "fork"
+test = "m68k:src/core/instructions/data_movement.rs#move_polls_68000_pins_at_the_indirect_byte_or_word_write"
+evidence = "https://github.com/metaneutrons/m68k-rs/blob/13d4491703081ffd125fe2232beb52b979e776d8/src/core/instructions/data_movement.rs"
+first = "The indirect byte and word store require the pin sample at the destination write."
+decision = "Poll at the indirect write for byte and word forms."
+close_when = "Pass move_polls_68000_pins_at_the_indirect_byte_or_word_write at the pinned revision."
+resolution = "CPU change 5257c2e is covered at the pinned fork revision."
+
+[results]
+fork = "EXACT Named CPU regression passed in the isolated export."

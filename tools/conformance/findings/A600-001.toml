@@ -1,0 +1,20 @@
+id = "A600-001"
+title = "A600 reset and Workbench image disagreement"
+priority = "P1"
+kind = "reference-disagreement"
+status = "deferred"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A600 PAL, ECS, 68000, Kickstart 3.1, Workbench 1.3D"
+probe = "replay"
+evidence = "tools/conformance/cases/experiments.md"
+related = ["GAYLE-001"]
+first = "Field 33 at $F80160. A blank disk has the same initial CPU split."
+decision = "Preserve the primary recordings separately from patched or aligned controls."
+next = "Rebuild the cold replay on the new population, preserving reset prefix and full field markers."
+close_when = "Account for the first CPU and image events and compare the entire workload on both stock references."
+
+[results]
+win877 = "DIFFERENT First unequal field 33, 484 pixels across 1241 fields."
+fs = "DIFFERENT VPOS differs at dispatch zero. Field 33, 4578058 pixels. INTREQ already differs at dispatch zero."
+board = "UNOBSERVED Full board replay has not been qualified."

@@ -1,0 +1,19 @@
+id = "DF0-005"
+title = "Buffered Workbench phase and payload drift after keyboard startup"
+priority = "P1"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, Kickstart 1.3, Workbench 1.3D, 4000 fields, buffered DD"
+probe = "buffer"
+evidence = "tools/conformance/cases/README.md#all-152-reads"
+related = ["DF0-004", "DF0-006", "CIA-002"]
+first = "Wire first timing split at word 56, polled at word 52. Both have 549 of 7358 write times different and all first-block values differ in the documented stock-TOD run."
+decision = "Keep the 2ab8817 regression comparison and the keyboard variants distinct. The paired address stream alone is insufficient."
+next = "Repeat from cold, compare first unequal shifter input and service draw, then the second block and all successors."
+close_when = "Explain the paired-write timing and data regression independently of the chosen keyboard control."
+
+[results]
+win877 = "DIFFERENT Historical comparison regressed from 22 to 16 matching starts and 1020557 unequal write times."
+win984 = "DIFFERENT Polling still leaves 549 differing times in the first block."

@@ -4,6 +4,9 @@ Describe the defect, affected configuration and observable behavior.
 
 ## Verification
 
+<!-- Replace none with the affected IDs from FINDINGS.md, separated by commas. -->
+Findings: none
+
 - Reproduction command and results before and after the change
 - Reference revision, trace or manual section for any emulation change
 - Remaining discrepancies, skipped tests and reason for each skip

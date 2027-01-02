@@ -1,0 +1,19 @@
+id = "SPRITE-001"
+title = "Sprite fetch timing begins a PAL line later"
+priority = "P2"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "sprites"
+evidence = "tools/conformance/cases/sprites/README.md#fs-uae-disagreement"
+related = ["AGNUS-001"]
+first = "single first fetch at 45600 in FS-UAE versus 43784. In cpu the terminal branch precedes the first FS-UAE fetch."
+decision = "The longer slots case observes both sides."
+next = "Compare position and fetch enable at the first active slot before extending the window."
+close_when = "Explain all 47 timed streams including the cpu cutoff."
+
+[results]
+fs = "DIFFERENT 46 of 47 nonempty streams preserve the transfer sequence only."
+win877 = "EXACT Short sprite windows match."

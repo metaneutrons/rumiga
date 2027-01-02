@@ -1,0 +1,19 @@
+id = "DF0-006"
+title = "First 80 controlled reads agree but read 81 changes data"
+priority = "P1"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, Kickstart 1.3, Workbench 1.3D, 4000 fields, isolated buffered, polled, +4 E TOD control"
+probe = "counter_control"
+evidence = "tools/conformance/cases/README.md#distinguishing-interrupt-delivery-from-drive-selection"
+related = ["CPU-002", "DF0-005"]
+first = "At field 1997 start 1135244040, track 65, $6B14 gets $A549 instead of $4A92 at 1135244984. Word 20 retires 16 ticks early."
+decision = "The +4 E TOD and polled keyboard control is diagnostic. Its CPU stream already differs in field 1343."
+next = "Bracket reads 80–82 and compare the last common CPU request, drive state and first shift edge."
+close_when = "Reproduce independently of earlier CPU drift and validate the free replay."
+
+[results]
+win984 = "DIFFERENT Read 81 follows 588607 matching writes in the control."
+fs = "DIFFERENT No complete controlled read matches."

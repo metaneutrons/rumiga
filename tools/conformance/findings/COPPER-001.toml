@@ -1,0 +1,19 @@
+id = "COPPER-001"
+title = "Copper writes disagree in timing and in sequence"
+priority = "P2"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "copper"
+evidence = "tools/conformance/cases/copper/README.md#reference-disagreement"
+related = ["BUS-001"]
+first = "move writes INTREQ at 880 versus 992. wait writes at 4704 versus 2888."
+decision = "Separate deferred register service from a genuine lost or reordered write."
+next = "Extend the terminal cutoff and tap both a grant and the committed write, including COPJMP and busy WAIT."
+close_when = "Explain every nonempty write stream and retain the three idle controls."
+
+[results]
+fs = "DIFFERENT All 19 timed streams differ, 16 still differ in content or length without timestamps."
+win877 = "EXACT The measured short programs match."

@@ -1,0 +1,20 @@
+id = "A1200-001"
+title = "Super Stardust animation phase differs throughout the level"
+priority = "P1"
+kind = "reference-disagreement"
+status = "deferred"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A1200 PAL, 68EC020, AGA, Kickstart 3.1, Super Stardust, 8100 fields"
+probe = "replay"
+evidence = "tools/conformance/cases/experiments.md"
+related = ["A1200-002", "EC020-001", "AUDIO-002"]
+first = "Dispatch zero at $F800D2 has INTREQ $20 versus $00. Six field durations also differ against WinUAE."
+decision = "Preserve the primary recordings separately from patched or aligned controls."
+next = "Rebuild the cold replay on the new population, preserving reset prefix and full field markers."
+close_when = "Account for the first CPU and image events and compare the entire workload on both stock references."
+
+[results]
+win877 = "DIFFERENT First unequal field 11, 74262280 pixels, 6169/8100 fields exact."
+fs = "DIFFERENT VPOS differs at dispatch zero. Field 10, 154136766 pixels, 5647/8100 fields exact."
+board = "UNOBSERVED Full board replay has not been qualified."

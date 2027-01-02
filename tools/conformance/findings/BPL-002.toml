@@ -1,0 +1,19 @@
+id = "BPL-002"
+title = "Bitplane restart changes plane and address order"
+priority = "P2"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "bitplanes"
+evidence = "tools/conformance/cases/bitplanes/README.md#fs-uae-disagreement"
+related = ["BPL-001"]
+first = "Plane 2 fetches $3100 at 5952 then $3102 at 7768. FS-UAE starts at 7768 with $3100 and follows with plane 1 at $3000."
+decision = "Retain the data-order discrepancy independently of the missing line."
+next = "Bracket DMA disable and restart across the same DDF slots."
+close_when = "Account for the second transfer with both DDF and DMA state observed."
+
+[results]
+fs = "DIFFERENT Plane sequence differs after removing time."
+win877 = "EXACT The restart window agrees."

@@ -1,0 +1,20 @@
+id = "WB-001"
+title = "Workbench desktop reports different free memory"
+priority = "P2"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, Kickstart 1.3, Workbench 1.3D, 4000 fields"
+probe = "wb"
+evidence = "tools/conformance/cases/README.md#observations"
+related = ["DF0-004", "KBD-001"]
+first = "Field 3500 first differs at projected x305 y38 against FS-UAE. At 4000 the desktop displays 350720 versus 350696 bytes."
+decision = "Keep all digits in the video comparison. Matching five screenshots does not clear a CPU or DMA discrepancy."
+next = "Trace the first allocation or driver state accounting for the delta with identical disk and keyboard controls."
+close_when = "Account for the 86, 86, 86 and 106 samples at the four desktop checkpoints and the separate buffered results."
+
+[results]
+win984 = "EXACT All five stock projections agree."
+fs = "DIFFERENT Four desktop fields differ."
+control = "MEASURED Earlier buffered captures changed the same digits versus both references."

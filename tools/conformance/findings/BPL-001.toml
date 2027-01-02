@@ -1,0 +1,19 @@
+id = "BPL-001"
+title = "Display DMA fetch windows begin a line apart"
+priority = "P2"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "bitplanes"
+evidence = "tools/conformance/cases/bitplanes/README.md#fs-uae-disagreement"
+related = ["BPL-002", "AGNUS-001"]
+first = "low first reads $1101 at $3000 at 7800 in FS-UAE, 1816 ticks later."
+decision = "A batched service timestamp can differ from a physical slot."
+next = "Extend the 14 empty and 20 prefix windows and compare per-word address phases."
+close_when = "Explain all 41 active windows and retain five empty controls."
+
+[results]
+fs = "DIFFERENT All active timestamps differ, six complete streams agree on 329 transfers without time."
+win877 = "EXACT Short PAL fetch windows agree."

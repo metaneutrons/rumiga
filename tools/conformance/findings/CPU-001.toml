@@ -1,0 +1,19 @@
+id = "CPU-001"
+title = "FS-UAE samples MOVEM and STOP interrupts at other boundaries"
+priority = "P1"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "stop"
+evidence = "tools/conformance/cases/interrupts/README.md#interrupt-during-movem"
+related = ["CPU-003", "CPU-004"]
+first = "The first VERTB split precedes the poll. In both MOVEM forms FS-UAE reaches $FC0504 at 10800, independent of postincrement."
+decision = "Keep raw dispatch and STOP polling streams separate."
+next = "Check each MOVEM form and all twelve STOP entry windows against an independent IPL trace."
+close_when = "Distinguish MOVEM refill phase and first idle sample without suppressing the reset divergence."
+
+[results]
+fs = "DIFFERENT Original cases and 12 entry windows differ."
+win877 = "EXACT MOVEM and STOP windows match."

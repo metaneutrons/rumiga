@@ -1,0 +1,19 @@
+id = "M68K-001"
+title = "JSR stack write preceded the first target fetch"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "exploratory"
+baseline = "13d4491703081ffd125fe2232beb52b979e776d8"
+profile = "68000 interpreter, synthetic bus"
+probe = "fork"
+test = "m68k:src/core/decode.rs#m68000_jsr_pushes_return_address_between_target_fetches"
+evidence = "https://github.com/metaneutrons/m68k-rs/blob/13d4491703081ffd125fe2232beb52b979e776d8/src/core/decode.rs"
+issues = ["https://github.com/benletchford/m68k-rs/pull/316"]
+first = "JSR to $4000 must fetch there before the return address reaches the stack at $2FFC."
+decision = "Fetch the first target word before pushing the return address. A failed fetch must not push."
+close_when = "Pass m68000_jsr_pushes_return_address_between_target_fetches at the pinned revision."
+resolution = "CPU change fef299e is covered at the pinned fork revision."
+
+[results]
+fork = "EXACT Named CPU regression passed in the isolated export."

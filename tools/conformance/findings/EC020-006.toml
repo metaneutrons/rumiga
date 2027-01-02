@@ -1,0 +1,18 @@
+id = "EC020-006"
+title = "Address error stack frames retain unexplained internal words"
+priority = "P2"
+kind = "hardware-unknown"
+status = "blocked"
+scope = "exploratory"
+baseline = "79932f3b1c3ebda5216c4e1fc5dd4571ab9f712c"
+profile = "A1200 PAL, 68EC020 address errors"
+probe = "frame_probe"
+evidence = "tools/conformance/findings/README.md#external-reports"
+first = "Eight frame020 probes previously matched 178 of 200 words. A local experiment addressed the last write at SP+$18 on an odd jump."
+decision = "Keep the trial outside the qualified pin. Partial frame matches do not prove restart behavior."
+next = "Rebuild frame020_1 through frame020_8, compare each word and isolate restart control from the data latch."
+close_when = "Explain each differing word against the measured frames and verify restart in a separate probe."
+
+[results]
+exploratory = "MEASURED Historical partial result before the trial, not rerun here."
+board = "UNOBSERVED No production 020 exception path qualified."

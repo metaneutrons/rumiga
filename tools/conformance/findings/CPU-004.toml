@@ -1,0 +1,20 @@
+id = "CPU-004"
+title = "STOP sampled the lowered mask on entry"
+priority = "P1"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "timer"
+test = "tools/conformance/tests/interrupts.rs#stop_entry_samples_the_old_mask_before_the_first_idle_interval"
+evidence = "tools/conformance/cases/README.md#stop-entry-in-field-685"
+related = ["CPU-002"]
+first = "At field 685 the isolated branch entered $FC0CE2 at 389256424 instead of 389256440."
+decision = "Use the incoming mask for the first idle sample."
+close_when = "Match all twelve entry probes and retain the wait at 389256248 in the long control."
+resolution = "0357bf7 corrected the entry sample without changing subsequent polls."
+
+[results]
+win877 = "EXACT All twelve entry windows."
+win984 = "EXACT Field 685 wait and handler in the controlled run."

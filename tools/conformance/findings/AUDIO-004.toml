@@ -1,0 +1,18 @@
+id = "AUDIO-004"
+title = "Initial Paula audio words depend on undriven bus data"
+priority = "P2"
+kind = "hardware-unknown"
+status = "deferred"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A500 PAL, OCS, 68000, Kickstart 1.3"
+probe = "replay"
+evidence = "tools/conformance/cases/experiments.md"
+first = "The earlier six-program sample comparison retained 20302 unmatched events in the stock WinUAE BEEF/FF run."
+decision = "Do not select a startup word to match one recording."
+next = "Vary prior bus traffic and record AUDxDAT before the first active transfer."
+close_when = "Identify the source of the first word and explain the remaining channel events."
+
+[results]
+exploratory = "DIFFERENT BEEF/FF control accounts for remaining unmatched events."
+hardware = "UNOBSERVED Power-on word unspecified by these experiments."

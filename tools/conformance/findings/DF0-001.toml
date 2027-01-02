@@ -1,0 +1,20 @@
+id = "DF0-001"
+title = "Spindle and buffered WORDSYNC timing disagree"
+priority = "P1"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "disk"
+evidence = "tools/conformance/cases/disk/README.md#serial-timing-and-counterprobes"
+related = ["DF0-002", "DF0-008"]
+first = "sync DSKSYN is 126688 versus 124176. The first grant is 129032 slot 1 versus 125416 slot 2. syncshift, syncwrap, syncfast and syncack also differ."
+decision = "Retain the physical spindle and the optional UAE service model separately."
+next = "Compare numbered cells, shift phase, DMAL sample and final strobe for the five active cases."
+close_when = "Resolve all five streams without an angle offset or a special completion rule."
+
+[results]
+win877 = "DIFFERENT Five WORDSYNC cases differ on the spindle."
+control = "EXACT Buffered reader matches these five WinUAE traces."
+hardware = "UNOBSERVED Initial rotation, noise and divider origin are unknown."

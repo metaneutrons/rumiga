@@ -1,0 +1,20 @@
+id = "DF0-012"
+title = "Coincident PRB selection was sampled after line service"
+priority = "P1"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "bench"
+test = "crates/rumiga-core/tests/disk.rs#buffered_selection_at_line_service_uses_the_new_port_value"
+evidence = "tools/conformance/cases/disk/README.md#drive-selection-on-a-service-edge"
+related = ["DF0-006"]
+first = "In phaseselect the first differing CPU request was $1020 instead of $1022. A whole batch of 33 bits was missed in the long control."
+decision = "Resolve a coincident selection before line service."
+close_when = "Match the first word and DSKBLK with both UAE timing builds."
+resolution = "2fe7072 corrected the port sample order."
+
+[results]
+win877 = "EXACT Buffered selection case."
+win984 = "EXACT Buffered selection case."

@@ -238,7 +238,7 @@ and 1,118,416 writes respectively. Both agree with Rumiga on track,
 programmed length and destination at all 152 starts. No complete block
 matches either reference with the buffered reader and normal TOD timing.
 
-Retesting the previous core (`9e4b17d`) with the same observer and the
+Retesting the previous core (`2ab8817`) with the same observer and the
 wire keyboard makes the regression visible. With the buffered reader,
 matching WinUAE start ticks fall from 22 to 16. Of the paired writes,
 988,849 previously differed in time and 935,473 in value. Now 1,020,557

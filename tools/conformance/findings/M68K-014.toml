@@ -1,0 +1,18 @@
+id = "M68K-014"
+title = "Completed traps and faults shared the wrong T0 behavior"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "exploratory"
+baseline = "13d4491703081ffd125fe2232beb52b979e776d8"
+profile = "68020 interpreter, synthetic bus"
+probe = "fork"
+test = "m68k:tests/trace_exception_interaction_tests.rs#t0_traces_completed_traps_but_not_faults_on_the_020"
+evidence = "https://github.com/metaneutrons/m68k-rs/blob/13d4491703081ffd125fe2232beb52b979e776d8/tests/trace_exception_interaction_tests.rs"
+first = "TRAP #2, taken TRAPV and TRAPT must enter their exception before the trace."
+decision = "Trace completed traps while excluding faulting instructions."
+close_when = "Pass t0_traces_completed_traps_but_not_faults_on_the_020 at the pinned revision."
+resolution = "CPU change 10e7c78 is covered at the pinned fork revision."
+
+[results]
+fork = "EXACT Named CPU regression passed in the isolated export."

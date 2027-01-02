@@ -1,0 +1,20 @@
+id = "BUS-003"
+title = "Writes to read-only raster ports did not complete"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "sync"
+test = "tools/conformance/tests/sync.rs#pal_sync_and_cold_start_ports"
+evidence = "tools/conformance/cases/sync/README.md#public-observations"
+related = ["AGNUS-001"]
+first = "Direct and ANDI.W writes to VPOSR and VHPOSR must finish the bus cycle."
+decision = "Complete the cycle with no beam modification."
+close_when = "Match nine starts and four MOVE reads in beamwrite."
+resolution = "cda7569 accepts both write forms."
+
+[results]
+win877 = "EXACT VPOSR zero, VHPOSR $0126 then $014E."
+fs = "DIFFERENT VERTB at $FC0010 precedes the first $0025 read."

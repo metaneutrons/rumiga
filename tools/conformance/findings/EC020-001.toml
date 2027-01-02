@@ -1,0 +1,19 @@
+id = "EC020-001"
+title = "Uncached checksum loop throughput differs by operand alignment"
+priority = "P1"
+kind = "reference-disagreement"
+status = "deferred"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A1200 PAL, 68EC020, AGA, Kickstart 3.1"
+probe = "ec020"
+evidence = "tools/conformance/cases/experiments.md"
+related = ["EC020-002"]
+first = "Four steady totals are 96, 80, 64, 64 clocks versus 136, 96, 112, 112 on WinUAE."
+decision = "Three cases regressed in the earlier implementation. Do not copy its per-opcode adjustments."
+next = "Measure fetches and split operand beats on the actual loop before tuning CPU clocks."
+close_when = "Compare all four alignments and verify the same mechanism on a held-out transfer loop."
+
+[results]
+win877 = "DIFFERENT The uncached checksum loop differs in the alignment control."
+hardware = "UNOBSERVED No direct throughput proof."

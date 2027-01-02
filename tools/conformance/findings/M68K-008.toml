@@ -1,0 +1,19 @@
+id = "M68K-008"
+title = "Bcc and DBcc fallthrough lacked a pre-refill boundary"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "exploratory"
+baseline = "13d4491703081ffd125fe2232beb52b979e776d8"
+profile = "68000 interpreter, synthetic bus"
+probe = "fork"
+test = "m68k:tests/sampled_ipl.rs#branch_fallthrough_precedes_the_first_refill_read"
+evidence = "https://github.com/metaneutrons/m68k-rs/blob/13d4491703081ffd125fe2232beb52b979e776d8/tests/sampled_ipl.rs"
+issues = ["https://github.com/benletchford/m68k-rs/pull/363", "https://github.com/benletchford/m68k-rs/issues/322"]
+first = "A true DBcc consumes the extension before refill. An expired DBF first discards a read."
+decision = "Signal each fallthrough before the first refill read on the 68000."
+close_when = "Pass branch_fallthrough_precedes_the_first_refill_read at the pinned revision."
+resolution = "CPU change f4a8cc1 is covered at the pinned fork revision."
+
+[results]
+fork = "EXACT Named CPU regression passed in the isolated export."

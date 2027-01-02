@@ -1,0 +1,20 @@
+id = "A500-001"
+title = "Workbench field 88 and later video drift"
+priority = "P1"
+kind = "reference-disagreement"
+status = "deferred"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A500 PAL, OCS, 68000, Kickstart 1.3, Workbench 1.3D"
+probe = "replay"
+evidence = "tools/conformance/cases/experiments.md"
+related = ["CIA-006", "WB-001"]
+first = "Field 88 at $FE8F96, SR low $19 versus $14."
+decision = "Preserve the primary recordings separately from patched or aligned controls."
+next = "Rebuild the cold replay on the new population, preserving reset prefix and full field markers."
+close_when = "Account for the first CPU and image events and compare the entire workload on both stock references."
+
+[results]
+win877 = "DIFFERENT First unequal field 817, 598418 pixels across the run, 3942/4000 fields exact."
+fs = "DIFFERENT VPOS differs at dispatch zero. Field 17, 3381748 pixels, 3170/4000 fields exact."
+board = "UNOBSERVED Full board replay has not been qualified."

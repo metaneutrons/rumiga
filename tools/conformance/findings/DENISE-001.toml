@@ -1,0 +1,19 @@
+id = "DENISE-001"
+title = "Playfield gate and manual shifter edges"
+priority = "P2"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "denise"
+evidence = "tools/conformance/cases/denise/README.md#fs-uae-disagreement"
+related = ["BPL-001"]
+first = "edge VPOS 44 x0, 1020 unequal pixels. pair VPOS 45 x234, 96. cpuword VPOS 43 x138, 64."
+decision = "Preserve raw coordinates and compare the two projected rows independently."
+next = "Trace gate opening and the BPL1DAT load before the first changed dot."
+close_when = "Explain each listed first pixel at identical inputs and retest all 44 fields."
+
+[results]
+fs = "DIFFERENT edge VPOS 44 x0, 1020 unequal pixels. pair VPOS 45 x234, 96. cpuword VPOS 43 x138, 64."
+win877 = "EXACT Corresponding RGB565 projections agree."

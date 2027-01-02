@@ -1,0 +1,18 @@
+id = "AUDIO-003"
+title = "Zero period, volume reload and modulated block IRQ differ in UAE"
+priority = "P2"
+kind = "reference-disagreement"
+status = "deferred"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A1200 PAL, 68EC020, AGA, Kickstart 3.1"
+probe = "replay"
+evidence = "tools/conformance/cases/experiments.md"
+first = "Unmodified FS-UAE diverged in field 503 on AUD2 with zero period. It also signals a second IRQ under period modulation."
+decision = "Keep stock and patched audio references separate. Volume timing needs its own positive control."
+next = "Replay period zero, volume change and end-of-word modulation independently."
+close_when = "Resolve the first audible event and both IRQ boundaries with a hardware reference."
+
+[results]
+exploratory = "DIFFERENT Earlier WinUAE 07491870 and FS-UAE 3.2.35 differ on period, IRQ and volume rules."
+hardware = "UNOBSERVED No matching native capture."

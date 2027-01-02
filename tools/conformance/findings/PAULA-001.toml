@@ -1,0 +1,22 @@
+id = "PAULA-001"
+title = "Readable INTREQ leads IPL in the RTL FLAG path"
+priority = "P2"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "index"
+test = "tools/conformance/tests/intreq.rs#scripted_drive_phase_resolves_the_four_tick_window"
+evidence = "tools/conformance/cases/interrupts/README.md#half-cck-discrimination"
+related = ["PAULA-002", "CIA-005"]
+first = "IRQ at 84, readable request at 88 in RTL versus 92 in Rumiga. Both assert IPL at 92."
+decision = "Keep the eight-tick external delay. A four-tick control changes D0 only at IRQ ticks 289–292 in the scripted sweep."
+next = "Capture INT6, INTREQR data and IPL on one timebase across the read strobe."
+close_when = "A phase sweep distinguishes the two delays and both CIA routes pass a counterprobe."
+
+[results]
+win877 = "EXACT Timer IRQ to readable PORTS and EXTER takes eight ticks."
+minimig = "DIFFERENT Four ticks to readback, eight to IPL."
+photos = "EXACT Four A500 ECS acknowledgement outcomes only."
+hardware = "UNOBSERVED Sub-CCK visibility is unresolved."

@@ -1,0 +1,150 @@
+[references]
+fork = "https://github.com/metaneutrons/m68k-rs/tree/13d4491703081ffd125fe2232beb52b979e776d8"
+win877 = "https://github.com/tonioni/WinUAE/tree/877cde8bb3df2c141b5c0847f40da7ca04b30189"
+win984 = "https://github.com/tonioni/WinUAE/tree/984875027c38d332261809b58fafce53306f1a61"
+fs = "https://github.com/FrodeSolheim/fs-uae/releases/tag/v3.2.35"
+minimig = "https://github.com/MiSTer-devel/Minimig-AGA_MiSTer/tree/0173cfa67cb8f59e8bc6a2e51c78b99d80cb4bd3/rtl"
+settled = "tools/conformance/cases/rtl/checkpoints.txt"
+photos = "https://github.com/dirkwhoffmann/vAmigaTS/tree/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8"
+hardware = "specs/001-machine/verification.md#evidence-model"
+board = "specs/001-machine/contracts/bus.md"
+control = "specs/001-machine/verification.md#reference-protocol"
+exploratory = "tools/conformance/cases/experiments.md"
+m68k = "tools/conformance/findings/README.md#cpu-regressions"
+adapter = "tools/conformance/findings/README.md#external-reports"
+
+[probes.bitplanes]
+guide = "tools/conformance/cases/bitplanes/README.md"
+command = "python3 -IB tools/conformance/references/bitplanes.py \"$REF\" --archive \"$ARCHIVE\""
+
+[probes.blitter]
+guide = "tools/conformance/cases/blitter/README.md"
+command = "python3 -IB tools/conformance/references/blitter.py \"$REF\" --archive \"$ARCHIVE\""
+
+[probes.copper]
+guide = "tools/conformance/cases/copper/README.md"
+command = "python3 -IB tools/conformance/references/copper.py \"$REF\" --archive \"$ARCHIVE\""
+
+[probes.denise]
+guide = "tools/conformance/cases/denise/README.md"
+command = "python3 -IB tools/conformance/references/denise.py \"$REF\" --archive \"$ARCHIVE\""
+
+[probes.sprites]
+guide = "tools/conformance/cases/sprites/README.md"
+command = "python3 -IB tools/conformance/references/sprites.py \"$REF\" --archive \"$ARCHIVE\""
+
+[probes.ports]
+guide = "tools/conformance/cases/ports/README.md"
+command = "python3 -IB tools/conformance/references/ports.py \"$REF\" --archive \"$ARCHIVE\""
+
+[probes.disk]
+guide = "tools/conformance/cases/disk/README.md"
+command = "python3 -IB tools/conformance/references/disk.py \"$REF\" --archive \"$ARCHIVE\""
+
+[probes.sync]
+guide = "tools/conformance/cases/sync/README.md"
+command = "python3 -IB tools/conformance/references/ports.py \"$REF\" --sync --archive \"$ARCHIVE\""
+
+[probes.tod]
+guide = "tools/conformance/cases/sync/README.md#tod-polling-and-alarm-audit"
+command = "python3 -IB tools/conformance/references/tod.py --disks \"$TOD\" --ref \"$REF\" --archive \"$ARCHIVE\""
+
+[probes.keyboard]
+guide = "tools/conformance/cases/ports/README.md#a500-keyboard-mcu"
+command = "python3 -IB tools/conformance/references/keyboard_mcu.py \"$REF\""
+
+[probes.mcu]
+guide = "tools/conformance/cases/ports/README.md#workbench-entry-control"
+command = "python3 -IB tools/conformance/references/keyboard_mcu.py \"$REF\" --synthetic-workbench"
+
+[probes.startup]
+guide = "tools/conformance/cases/sync/README.md#private-cold-start"
+command = "python3 -IB tools/conformance/references/boot.py --ref \"$REF\" --video"
+
+[probes.poll]
+guide = "tools/conformance/cases/sync/README.md#byte-polling-control"
+command = "python3 -IB tools/conformance/references/boot.py --ref \"$REF\" --polled-keyboard --fields 87"
+
+[probes.wb]
+guide = "tools/conformance/cases/README.md#workbench-13d"
+command = "python3 -IB tools/conformance/references/boot.py --workbench --ref \"$REF\" --archive \"$ARCHIVE\""
+
+[probes.buffer]
+guide = "tools/conformance/cases/README.md#all-152-reads"
+command = "python3 -IB tools/conformance/references/boot.py --workbench --ref \"$REF\" --buffered"
+
+[probes.counter_control]
+guide = "tools/conformance/cases/README.md#distinguishing-interrupt-delivery-from-drive-selection"
+command = "Only in an isolated +4 E control as described in the guide, run python3 -IB tools/conformance/references/boot.py --workbench --ref \"$REF\" --buffered --polled-keyboard --archive \"$ARCHIVE\""
+
+[probes.bench]
+guide = "tools/conformance/cases/disk/README.md"
+command = "python3 -IB tools/conformance/references/disk.py \"$REF\" --buffered"
+
+[probes.timer]
+guide = "tools/conformance/cases/interrupts/README.md"
+command = "python3 -IB tools/conformance/references/interrupts.py \"$REF\""
+
+[probes.stop]
+guide = "tools/conformance/cases/interrupts/README.md"
+command = "python3 -IB tools/conformance/references/fsuae.py \"$REF\" \"$ARCHIVE\""
+
+[probes.ack]
+guide = "tools/conformance/cases/interrupts/README.md#tod-acknowledgement"
+command = "python3 -IB tools/conformance/references/tod_ack.py \"$REF\" --control"
+
+[probes.rtl]
+guide = "tools/conformance/cases/rtl/README.md"
+command = "python3 -IB tools/conformance/references/rtl.py --fetch --keep"
+
+[probes.bus]
+guide = "tools/conformance/references/README.md"
+command = "python3 -IB tools/conformance/references/winuae.py \"$REF\""
+
+[probes.index]
+guide = "tools/conformance/cases/interrupts/README.md#external-request-readback"
+command = "cargo test --locked --test intreq"
+
+[probes.lines]
+guide = "tools/conformance/cases/ports/README.md#cia-serial-and-interrupt-boundaries"
+command = "cargo test --locked --test cia_lines --test cia"
+
+[probes.replay]
+guide = "tools/conformance/cases/experiments.md"
+command = "Recover the cold-case inputs and reference profile. Requalification requires an executable board configuration."
+
+[probes.ec020]
+guide = "tools/conformance/cases/experiments.md"
+command = "Replay aligned and split EC020 reads on the processor bench before attempting a full workload."
+
+[probes.episode]
+guide = "specs/001-machine/verification.md#first-disk-experiment"
+command = "Follow the driven and free runs in the guide once the EC020 board supports this workload."
+
+[probes.processor]
+guide = "tools/conformance/cases/experiments.md"
+command = "Prepare a controlled 68040 IRQ with cold and warm caches. The public board does not yet support this profile."
+
+[probes.toccata]
+guide = "tools/conformance/findings/README.md#external-reports"
+command = "In DE25-Amiga run python3 -IB tools/de25/n11a/toccata.py build/n13/audio/hub/rumiga.log and repeat with driver."
+
+[probes.divu]
+guide = "https://github.com/benletchford/m68k-rs/issues/362"
+command = "Repeat the operand and SR control in the issue on an EC020 with the recorded CCR input."
+
+[probes.cpu]
+guide = "tools/conformance/cases/experiments.md"
+command = "Use the regression cases in the pinned m68k fork."
+
+[probes.frame_probe]
+guide = "tools/conformance/cases/experiments.md"
+command = "Capture all exception frame words and restart the 020 address-error probes on the measured configuration."
+
+[probes.fork]
+guide = "tools/conformance/findings/README.md#cpu-regressions"
+command = "Run the named Rust regression in the isolated m68k export described in the guide."
+
+[probes.cutoff]
+guide = "tools/conformance/cases/README.md#workbench-13d"
+command = "cargo test --locked --example boot"

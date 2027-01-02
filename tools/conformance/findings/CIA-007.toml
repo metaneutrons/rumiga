@@ -1,0 +1,18 @@
+id = "CIA-007"
+title = "CNT did not clock the timers during serial reception"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "lines"
+test = "crates/rumiga-core/tests/cia_lines.rs#timer_a_cnt_underflows_reach_ports"
+evidence = "tools/conformance/cases/ports/README.md#cia-serial-and-interrupt-boundaries"
+first = "Eight rising edges left both external timers at 32 instead of 24."
+decision = "Fan out CNT to both timers and the shift register."
+close_when = "Count only positive edges and verify Timer A underflow reaches PORTS."
+resolution = "97a93f5 routes resolved serial lines through the chip."
+
+[results]
+board = "EXACT Eight edges leave 24, retaining serial reception and cascade gating."

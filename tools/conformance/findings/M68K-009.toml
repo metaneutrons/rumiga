@@ -1,0 +1,19 @@
+id = "M68K-009"
+title = "JMP and JSR sampled pins too late in target cycles"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "exploratory"
+baseline = "13d4491703081ffd125fe2232beb52b979e776d8"
+profile = "68000 interpreter, synthetic bus"
+probe = "fork"
+test = "m68k:src/core/decode.rs#m68000_jmp_and_jsr_sample_pins_before_target_cycles"
+evidence = "https://github.com/metaneutrons/m68k-rs/blob/13d4491703081ffd125fe2232beb52b979e776d8/src/core/decode.rs"
+related = ["M68K-001"]
+first = "The target address calculation or refill must not precede the JMP or JSR pin sample."
+decision = "Sample before target calculation and hold across refill and stack traffic."
+close_when = "Pass m68000_jmp_and_jsr_sample_pins_before_target_cycles at the pinned revision."
+resolution = "CPU change 75461e6 is covered at the pinned fork revision."
+
+[results]
+fork = "EXACT Named CPU regression passed in the isolated export."

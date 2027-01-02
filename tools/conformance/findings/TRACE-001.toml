@@ -1,0 +1,18 @@
+id = "TRACE-001"
+title = "Video tail added disk observations after the CPU cutoff"
+priority = "P2"
+kind = "measurement-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, Kickstart 1.3, Workbench 1.3D, partial read 30"
+probe = "cutoff"
+test = "tools/conformance/examples/boot.rs#video_tail_does_not_retire_a_disk_word_at_the_cpu_limit"
+evidence = "tools/conformance/cases/README.md#workbench-13d"
+first = "Marker 850 ends the window at 483028472. Recording the tail added comparisons at 483028568 and 483028584."
+decision = "Use one exclusive marker tick for CPU and DMA. Keep the partial block up to that tick."
+close_when = "The final video crop must not record a word at or past the CPU limit."
+resolution = "2126215 bounded disk recording and checked CPU digests per reference revision."
+
+[results]
+board = "EXACT The boundary test excludes the word at the limit."

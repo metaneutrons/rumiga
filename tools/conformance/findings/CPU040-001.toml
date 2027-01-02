@@ -1,0 +1,18 @@
+id = "CPU040-001"
+title = "68040 accelerator cache traffic and interrupt latency"
+priority = "P3"
+kind = "hardware-unknown"
+status = "blocked"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "Optional 25 MHz 68040, PAL and NTSC"
+probe = "processor"
+evidence = "tools/conformance/cases/experiments.md"
+first = "The DBF loop models 25 MHz. The CPUSHA control crosses HSYNC without modelling dirty-line writeback or the accelerator memory controller."
+decision = "Do not infer physical IRQ timing from CPU clock conversion alone."
+next = "Capture the same pending interrupt with clean and dirty caches on an identified board."
+close_when = "Specify memory waits separately and compare PAL, NTSC and restored fractions."
+
+[results]
+exploratory = "MEASURED 4096 taken branches cost 16384 CPU clocks in the model."
+hardware = "UNOBSERVED Populated-cache interrupt latency unresolved."

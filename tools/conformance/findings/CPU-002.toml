@@ -1,0 +1,19 @@
+id = "CPU-002"
+title = "Controlled Workbench interrupt after MOVEM.L at field 1343"
+priority = "P1"
+kind = "hardware-unknown"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, Workbench 1.3D, buffered DD, polling, isolated +4 E counter"
+probe = "counter_control"
+evidence = "tools/conformance/cases/README.md#stop-entry-in-field-685"
+related = ["CPU-003", "CPU-004", "DF0-006"]
+first = "After 5002843 starts and 33046105 waits, both dispatch $FC8436 at 763253648. Rumiga reaches $FC843A at 763254040, WinUAE $FC0D14 at 763254224."
+decision = "This is a diagnostic run with polling, buffered disk and +4 E TOD. Stock diverges earlier."
+next = "Trace IPL sample and hold, terminal and vector edges around the MOVEM transfer, then reduce to a synthetic pair."
+close_when = "Pass the reduced positive and negative controls and rerun the unforced Workbench workload."
+
+[results]
+win984 = "DIFFERENT First CPU difference after the STOP correction in the combined control."
+hardware = "UNOBSERVED Exact sample position unknown."

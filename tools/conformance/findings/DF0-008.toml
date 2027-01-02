@@ -1,0 +1,19 @@
+id = "DF0-008"
+title = "Late FIFO arrival issued an extra syncwrap grant"
+priority = "P1"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "bench"
+test = "crates/rumiga-core/tests/disk.rs#buffered_rotation_and_word_sync_survive_a_partial_window"
+evidence = "tools/conformance/cases/disk/README.md#buffered-wordsync"
+related = ["DF0-001", "DF0-003"]
+first = "The sixth word arrived at 129000 after the DMAL sample and previously triggered a further grant at 130864."
+decision = "End the transfer at the sampled final slot."
+close_when = "Retain the partial-window restore and terminate on slot 2 at 129056 in the buffered case."
+resolution = "71cea9b and c0fa90b bound completion by sampled transfers."
+
+[results]
+win877 = "EXACT Buffered syncwrap end at 129056."

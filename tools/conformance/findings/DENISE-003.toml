@@ -1,0 +1,19 @@
+id = "DENISE-003"
+title = "Playfield priority updates four dots apart"
+priority = "P2"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "denise"
+evidence = "tools/conformance/cases/denise/README.md#fs-uae-disagreement"
+related = ["BPL-001"]
+first = "priority first differs at VPOS 44 x272. The board updates at x276. Eight projected samples differ."
+decision = "Preserve raw coordinates and compare the two projected rows independently."
+next = "Vary the priority write by one available slot on either side of the overlap."
+close_when = "Explain each listed first pixel at identical inputs and retest all 44 fields."
+
+[results]
+fs = "DIFFERENT priority first differs at VPOS 44 x272. The board updates at x276. Eight projected samples differ."
+win877 = "EXACT Corresponding RGB565 projections agree."

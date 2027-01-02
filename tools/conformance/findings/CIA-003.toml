@@ -1,0 +1,20 @@
+id = "CIA-003"
+title = "Early reset bypasses CIA cycle accuracy in WinUAE"
+priority = "P2"
+kind = "reference-disagreement"
+status = "investigating"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "sync"
+evidence = "tools/conformance/cases/sync/README.md#reset-control"
+related = ["CIA-002", "AGNUS-001"]
+first = "In horiz, TODLO reads one at 424 in WinUAE and zero on the board. Dispatch diverges at 464."
+decision = "The reference switches mode at 5456. Keep early reads distinct from later VSYNC tests."
+next = "Bracket the transition on both CIAs and compare reset phase with an independent reference."
+close_when = "Resolve horizontal and vertical reset deadlines before attributing a chip defect."
+
+[results]
+win877 = "DIFFERENT 21 of 25 CPU windows match."
+win984 = "DIFFERENT 19 of 25 match. Enabling accuracy from power-on removes early reads but leaves a transfer offset."
+fs = "DIFFERENT All 25 windows differ and only mirror and writeonly agree on every read."

@@ -1,0 +1,19 @@
+id = "TRACE-003"
+title = "FS-UAE does not expose a distinct disk grant at the current tap"
+priority = "P2"
+kind = "measurement-defect"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "disk"
+evidence = "tools/conformance/cases/disk/README.md#inputs-and-measurements"
+related = ["DF0-003"]
+first = "Only DSKLEN and RAM operations are observable through the combined DMA hook."
+decision = "Do not count absent grant events as equal."
+next = "Locate an independent address-phase signal or document the unavailable precision in qualification."
+close_when = "Separate measured completion from grant with an adverse control for a missing event."
+
+[results]
+fs = "UNOBSERVED Grant edge unavailable in the combined DMA function."
+win877 = "MEASURED Grant and RAM events are separate."

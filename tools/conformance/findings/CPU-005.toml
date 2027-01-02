@@ -1,0 +1,18 @@
+id = "CPU-005"
+title = "CPU interface lost program read and queue advance boundaries"
+priority = "P1"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "68000 and experimental 68EC020 interpreter bench"
+probe = "bus"
+test = "tools/conformance/tests/reference.rs#cold_ec020_stream_preserves_sub_cck_dispatch_and_fetch_edges"
+evidence = "tools/conformance/references/README.md"
+first = "The first two 68000 instruction words appeared as operand reads. Sequential 020 instructions omitted the queue edge."
+decision = "Expose CPU events at the interpreter boundary."
+close_when = "Preserve fetch type and sub-CCK progress for the controlled streams."
+resolution = "Fork topic d422303 exposes program fetches and the limited sequential 020 edge."
+
+[results]
+board = "EXACT Controlled cold stream probes retain fetch edges and credits."

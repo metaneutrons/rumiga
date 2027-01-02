@@ -1,0 +1,20 @@
+id = "CIA-006"
+title = "Masked alarm prediction affected the old WinUAE TOD readback"
+priority = "P2"
+kind = "reference-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "sync"
+evidence = "https://github.com/tonioni/WinUAE/issues/781"
+issues = ["https://github.com/tonioni/WinUAE/issues/781"]
+related = ["CIA-002"]
+first = "At +208 in todlong, changing a masked alarm changes the old counter result."
+decision = "Retain both reference revisions. The fix removes history dependence only."
+close_when = "Reading under masks 2 and 3 returns identical samples on both CIAs in the upstream reproducer."
+resolution = "Retested on 98487502 and confirmed in the issue. Absolute timing remains under CIA-002."
+
+[results]
+win877 = "DIFFERENT Read history and field length changed the transfer."
+win984 = "EXACT Four upstream controls agree across the alarm values."

@@ -1,0 +1,18 @@
+id = "SPRITE-002"
+title = "CLXDAT clear and reassertion differ within one line"
+priority = "P1"
+kind = "reference-disagreement"
+status = "open"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "sprites"
+evidence = "tools/conformance/cases/sprites/README.md#fs-uae-disagreement"
+first = "single returns $81FF then $8000 in FS-UAE and $8023 then $8001 on the board."
+decision = "Keep read-to-clear and subsequent pixel collisions observable independently."
+next = "Sweep the read point with zero and nonzero CLXCON masks."
+close_when = "Resolve latch timing with same-line and next-line reads and full collision recording."
+
+[results]
+fs = "DIFFERENT Line-completion collision calculation differs in single, 20 programs agree on both reads."
+win877 = "EXACT Per-pixel read pair matches."

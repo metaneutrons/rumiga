@@ -1,0 +1,20 @@
+id = "EC020-002"
+title = "Cached DBF refills, copy and unpack loops need separate bus observations"
+priority = "P1"
+kind = "reference-disagreement"
+status = "deferred"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A1200 PAL, 68EC020, AGA, Kickstart 3.1"
+probe = "ec020"
+evidence = "tools/conformance/cases/experiments.md"
+related = ["EC020-001", "A1200-002"]
+first = "For cached CMP.W and DBEQ at offset two, eight warm passes took 47 clocks versus 48. A matching pair can hide different individual starts."
+decision = "Keep instruction timing in m68k-rs. A matching aggregate cannot justify a second decoder."
+next = "Bracket the first changed prefetch and data grants in the copy and unpack paths, then compare cache-on and cache-off controls."
+close_when = "Explain individual dispatches, overlap and request times before the next unforced disk episode."
+
+[results]
+win877 = "DIFFERENT Offset-two warm loop and reset prefetch phase."
+fs = "MEASURED DBF refill costs differ between the UAE paths."
+board = "UNOBSERVED Only controlled EC020 bus windows exist."

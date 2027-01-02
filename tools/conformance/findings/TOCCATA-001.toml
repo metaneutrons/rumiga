@@ -1,0 +1,20 @@
+id = "TOCCATA-001"
+title = "48 kHz Toccata gaps coincide with USB hub polling in the DE25 adapter"
+priority = "P2"
+kind = "hardware-unknown"
+status = "blocked"
+scope = "external"
+baseline = "d66cc8e7340a43e6a153b411f19514794ad9d4c7"
+profile = "Isolated DE25 N10–N13, 68040, AHI 25 Hz, Toccata 48 kHz"
+probe = "toccata"
+evidence = "tools/conformance/findings/README.md#external-reports"
+related = ["CPU040-001"]
+first = "Hub-only log first control $15 at line 596659, last active 596663, then 966 quiet lines. The sequence $15/$01/$01/$11/$95 adds 800 zero bytes."
+decision = "The stock board does not contain this adapter. No FIFO starvation or proof of a Rumiga CPU defect."
+next = "Align hub polls, guest TT_ErrorMask restart, CPU waits and IRQ latency. Keep the 22050 Hz and cost-divisor experiments separate."
+close_when = "Explain the nine hub-only gaps and zero-gap driver control at the original 68040 rate without a global speed factor."
+
+[results]
+adapter = "MEASURED N13 hub 9 gaps, 7677 silent lines. Driver without classes zero. N11a stock 8 gaps and 6866 silent lines."
+control = "MEASURED Divisor two removes the N11a gaps but changes the CPU budget."
+board = "UNOBSERVED No stock reproduction."

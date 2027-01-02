@@ -1,0 +1,18 @@
+id = "DF0-011"
+title = "Final receiver service and partial-line time were lost between blocks"
+priority = "P1"
+kind = "implementation-defect"
+status = "verified"
+scope = "current"
+baseline = "c881579a3dc981be19cfb7cc762bd31f34f08dd4"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "bench"
+test = "crates/rumiga-core/tests/disk.rs#buffered_start_at_horizontal_service"
+evidence = "tools/conformance/cases/disk/README.md#successive-reads"
+first = "phaseread missed second DSKBLK at 31008. phaseedge lost 16 ticks when the second DSKLEN coincided with service."
+decision = "Finish the receiver separately from RAM completion and retain the fraction into open service."
+close_when = "Compare both successive read windows and the phaseedge neighbor."
+resolution = "e66c12b retained the final service and split-line ordering."
+
+[results]
+win877 = "EXACT Buffered phaseread and phaseedge match."

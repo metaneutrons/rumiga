@@ -1,0 +1,19 @@
+id = "M68K-002"
+title = "IRQ entry lost STOP wake or frame time"
+priority = "P2"
+kind = "implementation-defect"
+status = "verified"
+scope = "exploratory"
+baseline = "13d4491703081ffd125fe2232beb52b979e776d8"
+profile = "68000 interpreter, synthetic bus"
+probe = "fork"
+test = "m68k:tests/interrupt_entry.rs#irq_entry_wakes_stop_and_accounts_for_the_frame_before_dispatch"
+evidence = "https://github.com/metaneutrons/m68k-rs/blob/13d4491703081ffd125fe2232beb52b979e776d8/tests/interrupt_entry.rs"
+issues = ["https://github.com/benletchford/m68k-rs/pull/317"]
+first = "An accepted interrupt while stopped must finish its 44 clocks of entry before handler dispatch."
+decision = "Stack the interrupted PC and account for entry before dispatch."
+close_when = "Pass irq_entry_wakes_stop_and_accounts_for_the_frame_before_dispatch at the pinned revision."
+resolution = "CPU change f391184 is covered at the pinned fork revision."
+
+[results]
+fork = "EXACT Named CPU regression passed in the isolated export."

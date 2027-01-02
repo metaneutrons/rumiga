@@ -1,0 +1,18 @@
+id = "EC020-003"
+title = "Blitter and EC020 read arbitration can hide a dispatch offset"
+priority = "P2"
+kind = "hardware-unknown"
+status = "deferred"
+scope = "exploratory"
+baseline = "07209d7bd9f522fc71f626714b0f47279b17a2eb"
+profile = "A1200 PAL, 68EC020, AGA, Kickstart 3.1"
+probe = "ec020"
+evidence = "tools/conformance/cases/experiments.md"
+first = "A Chip RAM read spanning a Blitter write dispatched two clocks later but completed on the same clock in the earlier test."
+decision = "Keep the BLTSIZE slot correction distinct from the remaining simultaneous read."
+next = "Repeat both sides of the grant with the same initial cache state."
+close_when = "Verify the bus owner, observed word and dispatch independently."
+
+[results]
+win877 = "DIFFERENT The isolated read duration is 10 versus 12 clocks."
+board = "UNOBSERVED AGA grant arbitration is not qualified."
