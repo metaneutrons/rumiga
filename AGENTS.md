@@ -1,7 +1,7 @@
 # Working on Rumiga
 
 Read the [constitution](.specify/memory/constitution.md) and the relevant
-[design](specs/001-machine/plan.md) before editing. The product is **Rumiga**.
+[design](specs/001-machine/plan.md) before editing. The product is **rumiga**, in lower case.
 The first release target is 1.0.0. Use the scripted board and controlled
 interpreter probes for early timing work.
 
