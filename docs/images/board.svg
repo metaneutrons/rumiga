@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420" role="img" aria-labelledby="name description">
-  <title id="name">Rumiga motherboard architecture</title>
+  <title id="name">rumiga motherboard architecture</title>
   <desc id="description">The host controls the board. The board routes CPU, memory, custom chips and drive signals on a single timeline. Each device owns its local state.</desc>
   <defs>
     <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1.25" fill="#466068" opacity=".38"/></pattern>
@@ -17,7 +17,7 @@
   <rect width="1000" height="420" rx="16" fill="url(#bg)"/>
   <rect width="1000" height="420" rx="16" fill="url(#grid)"/>
   <g font-family="ui-monospace,Menlo,Consolas,monospace">
-    <text x="44" y="46" font-size="18" letter-spacing="2" font-weight="bold" fill="#ff984e">RUMIGA / PAL A500</text>
+    <text x="44" y="46" font-size="18" letter-spacing="2" font-weight="bold" fill="#ff984e">rumiga / PAL A500</text>
     <text x="952" y="46" font-size="17" fill="#b5ccd2" text-anchor="end">1 CCK = 8 ticks</text>
     <rect x="372" y="16" width="256" height="48" rx="24" fill="#0b1c22" stroke="#f89d60" stroke-width="2"/>
     <text x="500" y="47" font-size="19" font-weight="bold" text-anchor="middle" fill="#ffd7b1">Host · I/O · files</text>

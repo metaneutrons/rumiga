@@ -1,7 +1,7 @@
 <p align="center">
-  <img src="docs/images/rumiga.png" width="144" alt="Rumiga's rust-coloured gear with a chequered sphere">
+  <img src="docs/images/rumiga.png" width="144" alt="rumiga's rust-coloured gear with a chequered sphere">
 </p>
-<h1 align="center">Rumiga</h1>
+<h1 align="center">rumiga</h1>
 <p align="center"><strong>An Amiga motherboard, simulated in Rust.</strong></p>
 <p align="center">
   <a href="https://github.com/metaneutrons/rumiga/actions/workflows/ci.yml"><img src="https://github.com/metaneutrons/rumiga/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
@@ -12,7 +12,7 @@
   <a href="#run-a-probe">Run a probe</a> ·
   <a href="#inside-the-board">Architecture</a> ·
   <a href="FINDINGS.md">Findings</a> ·
-  <a href="#where-we-want-to-use-rumiga">Applications</a> ·
+  <a href="#where-i-want-to-use-rumiga">Applications</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
@@ -26,7 +26,7 @@ Blitter write just long enough for the 68000 to see the busy bit and go
 round a loop once more. By the time the screen looks wrong, the event
 that caused it may be thousands of instructions in the past.
 
-Rumiga aims to reproduce those interactions from power-on, down to the
+rumiga aims to reproduce those interactions from power-on, down to the
 bus transfer and the instant a signal becomes visible. Given the same
 board, media and timed inputs, a run should produce the same events on
 a desktop and on a microcontroller. It should also be possible to stop
@@ -42,7 +42,7 @@ Full A600 and A1200 machines remain research targets.
 The A500 boots Kickstart 1.3, loads Workbench 1.3D from DF0 and opens
 the disk window after a replayed double-click. The
 [4,000-field replay](tools/conformance/cases/README.md#workbench-13d)
-illustrates how we judge that result.
+illustrates how I judge that result.
 
 | Observation | Result with the default spindle and keyboard |
 | --- | --- |
@@ -112,7 +112,7 @@ ROMs and blank disks for the public cases.
 
 ### Check the workspace
 
-Rumiga's tests, reference adapters, findings register and CI checks run
+rumiga's tests, reference adapters, findings register and CI checks run
 without Python. Use `cargo xtask --help` to list the Rust commands.
 The hardware crates have no dependency on these host tools. The optional
 Spec Kit scripts have their own prerequisites.
@@ -150,7 +150,7 @@ configuration builds a fresh board inside the running host. See the
 [design](specs/001-machine/plan.md), [time and bus contract](specs/001-machine/contracts/bus.md)
 and [machine state contract](specs/001-machine/contracts/machine.md).
 
-## How we investigate differences
+## How I investigate differences
 
 1. **Fix the experiment.** Pin the reference revision and configuration.
    Start cold with identical inputs. Check that the observer leaves the
@@ -165,11 +165,11 @@ and [machine state contract](specs/001-machine/contracts/machine.md).
    responsible component, then repeat the original workload and
    [independent holdouts](specs/001-machine/verification.md).
 
-| Reference | What we use it for |
+| Reference | What I use it for |
 | --- | --- |
 | [WinUAE](https://github.com/tonioni/WinUAE) and [FS-UAE](https://github.com/FrodeSolheim/fs-uae) | Instrumented runs of the same programs. They share UAE ancestry, so agreement alone cannot establish hardware behaviour. |
 | [Minimig-AGA for MiSTer](https://github.com/MiSTer-devel/Minimig-AGA_MiSTer) | Drive CIA and Paula with identical inputs in Rust and an RTL simulator. Compare [clock edges and command boundaries](tools/conformance/cases/rtl/README.md#reference-observations) separately. |
-| [Copperline](https://github.com/CopperlineHQ/Copperline/tree/ff91d34025d9e2109c5ca849d23015ebbca4efa7) | Review how another Rust emulator structures bus decisions, device tests and rendering. We use its source for architectural comparison. |
+| [Copperline](https://github.com/CopperlineHQ/Copperline/tree/ff91d34025d9e2109c5ca849d23015ebbca4efa7) | Review how another Rust emulator structures bus decisions, device tests and rendering. I use its source for architectural comparison. |
 | [Hardware evidence](specs/001-machine/verification.md#evidence-model) | Compare with documented Amiga behaviour and identified measurements. A photograph can establish a visible outcome while leaving the exact interrupt edge unresolved. |
 
 ### Findings and upstream reports
@@ -181,7 +181,7 @@ current interpretation and what would settle it. The generated
 [findings register](FINDINGS.md) retains verified fixes. Recording a
 disagreement never makes a strict comparison pass.
 
-When a reduced case points to another project, we share the reproducer,
+When a reduced case points to another project, I share the reproducer,
 configuration and counterexamples with its maintainers. Examples include
 [WinUAE #780 on A600 bus cycles](https://github.com/tonioni/WinUAE/issues/780),
 [#781 on masked TOD alarms](https://github.com/tonioni/WinUAE/issues/781)
@@ -189,16 +189,30 @@ and [#801 on CIA interrupt acknowledgement](https://github.com/tonioni/WinUAE/is
 CPU changes go to [m68k-rs](https://github.com/benletchford/m68k-rs/pull/320)
 so other machines can use them too.
 
-## Where we want to use Rumiga
+## Where I want to use rumiga
 
-| [Next Stop: Everywhere](https://nextstop.metaneutrons.cc/en) | [Guition JC1060P470C_I_W_Y](https://www.guition.com/esp32p4-display-module/7-inch-esp32p4-display-module) |
-| :---: | :---: |
-| <a href="https://nextstop.metaneutrons.cc/en"><img src="https://nextstop.metaneutrons.cc/og-en.png" width="400" alt="Next Stop: Everywhere adventure game preview"></a> | <a href="https://www.guition.com/esp32p4-display-module/7-inch-esp32p4-display-module"><img src="docs/images/guition.svg" width="400" alt="Concept of a seven-inch Guition display showing a real Workbench 3.1 session"></a> |
-| We want to explore using Rumiga in our point-and-click adventure. This is a planned integration. | A self-contained Amiga emulator on a seven-inch ESP32-P4 touchscreen. The mockup maps a real WinUAE capture of Workbench 3.1 to the 1024 × 600 panel. The hardware port is planned. |
+### [Next Stop: Everywhere](https://nextstop.metaneutrons.cc/en)
+
+<p align="center">
+  <a href="https://nextstop.metaneutrons.cc/en"><img src="https://nextstop.metaneutrons.cc/og-en.png" width="600" alt="Next Stop: Everywhere adventure game preview"></a>
+</p>
+
+I want to explore using rumiga in my point-and-click adventure. This is a
+planned integration.
+
+### [Guition JC1060P470C_I_W_Y](https://www.guition.com/esp32p4-display-module/7-inch-esp32p4-display-module)
+
+<p align="center">
+  <a href="https://www.guition.com/esp32p4-display-module/7-inch-esp32p4-display-module"><img src="docs/images/guition.svg" width="600" alt="Concept of a seven-inch Guition display showing a real Workbench 3.1 session"></a>
+</p>
+
+A self-contained Amiga emulator on a seven-inch ESP32-P4 touchscreen. The
+mockup maps a real WinUAE capture of Workbench 3.1 to the 1024 × 600 panel.
+The hardware port is planned.
 
 ## License and contributions
 
-Rumiga is licensed under [GPL-3.0-only](LICENSE). The [Spec Kit tooling](LICENSES/spec-kit-MIT.txt)
+rumiga is licensed under [GPL-3.0-only](LICENSE). The [Spec Kit tooling](LICENSES/spec-kit-MIT.txt)
 has its own MIT notice. The Workbench screen and linked game artwork belong
 to their respective rights holders. No ROMs or disk images are distributed.
 
@@ -207,4 +221,4 @@ welcome. Start with the [contribution guide](CONTRIBUTING.md) and
 [findings workflow](tools/conformance/findings/README.md). External contributors
 must sign off their commits and accept [Contribution Licence v1](CONTRIBUTION-LICENSE.md)
 on each PR. That grant covers their contributions under [Apache-2.0](LICENSES/Apache-2.0.txt).
-Rumiga as a whole remains GPL-3.0-only.
+rumiga as a whole remains GPL-3.0-only.
