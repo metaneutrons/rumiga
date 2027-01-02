@@ -33,7 +33,7 @@ struct Channel {
 
 impl Channel {
     const fn compare(&mut self, raster: Raster) -> bool {
-        if raster.blank {
+        if raster.sprites_inhibited() {
             return false;
         }
         let reload = raster.line == super::VBLANK_END || raster.line == self.stop;
@@ -89,7 +89,7 @@ impl Sprites {
 
     fn select(&mut self, h: u16, raster: Raster, enabled: bool) -> Option<u16> {
         // The DMAL token advances by one channel every four CCKs.
-        if !(23..=53).contains(&h) || h & 1 == 0 || raster.blank {
+        if !(23..=53).contains(&h) || h & 1 == 0 || raster.sprites_inhibited() {
             return None;
         }
         let offset = h - 23;

@@ -12,7 +12,7 @@ pub fn programs() -> impl Iterator<Item = (&'static str, &'static str)> {
 /// Requires a cold-start program reaching its final branch.
 #[must_use]
 pub fn observe(program: &str) -> (Vec<String>, Vec<String>) {
-    let image = crate::rom(0xfc_0008, &format!("{program} 60fe"));
+    let image = crate::pal::program(program.split_whitespace());
     let mut bus = Vec::new();
     let rows = crate::pal::dma(&image, |trace, mut before| {
         for &(at, pins) in trace.changes() {

@@ -309,12 +309,44 @@ in field 86 after 1,283,667 starts. FS-UAE first differs on VERTB at tick
 80 and on dispatch time in field 16. These are CPU and DMA comparisons
 only. The video results above belong to their original runs.
 
-CPU agreement in the control ends earlier, after 2,757,751 starts and
-10,647,785 STOP polls in field 503. At 285,953,800 BTST at $FC5A70 reads
-$23 from DMACONR in WinUAE and $63 in Rumiga. The first register mismatch
-is SR at $FC5A78 at 285,953,824. A D-only blit starting at 285,778,840
-writes $12A00 at 285,789,280 in WinUAE and 16 ticks later in Rumiga.
-The cause of the read 81 difference remains open.
+### Sprite contention before marker 503
+
+In the same isolated control, CPU agreement previously ended after
+2,757,751 starts and 10,647,785 STOP polls. At 285,953,800 BTST at $FC5A70
+read $23 from DMACONR in WinUAE and $63 in Rumiga. The first register
+mismatch was SR at $FC5A78 at 285,953,824.
+
+The [last-line probes](blitter/README.md#sprite-dma-on-the-last-line)
+isolate an earlier cause. Sprite 0 spans lines 298 to 314. After 358
+matching sprite fetches Rumiga fetched $4F8C and $4F8E at 285,220,864
+and 285,220,880 on line 312. The same extra fetches one field later,
+at 285,789,272 and 285,789,288, competed with a D-only blit. Marker 503
+itself is at 285,790,896. Suppressing these requests puts the write to
+$12A00 back at 285,789,280 and clears busy at 285,953,792, eight ticks
+before the poll.
+
+To check the bus streams, combine the `sprites.observe` and `blitter.observe`
+hooks in the WinUAE build above and compare sprite fetches and A/B/C/D
+transfers in order through marker 504 (286,359,304). The hooked CPU stream
+matches the full replay prefix with SHA-256
+`33e0ef4eab10c8a3577e7e49a7737560e16ecdd338ee228e4c5b62fb7e5e8802`.
+All 502 sprite fetches and 193,290 blitter transfers agree, including
+105,082 destination writes.
+
+The next CPU mismatch in this control follows 3,401,113 starts and
+14,990,818 STOP polls. In field 685 both dispatch STOP at $FC0F90 at
+389,256,232. WinUAE records a wait at 389,256,248 and dispatches $FC0CE2
+at 389,256,440. Rumiga dispatches that handler at 389,256,424. The
+connection, if any, to read 81 remains open.
+
+Both runs complete 4,000 fields and 152 disk reads after the blanking
+change. The standard configuration still diverges in field 86 against
+WinUAE and matches no complete reads. Only the isolated control matches
+the first 80 reads. Neither run matches a complete read against FS-UAE.
+In both runs all five RGB565 windows match WinUAE exactly. Against FS-UAE
+field 1 matches, fields 3500, 3550 and 3560 differ by 86 samples each
+(first at x=305, y=38), and field 4000 by 106 (first at x=296, y=38).
+These are checkpoint comparisons, not a continuous video comparison.
 
 ### Initial bus accesses
 

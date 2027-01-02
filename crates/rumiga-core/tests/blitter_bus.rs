@@ -168,3 +168,51 @@ fn disk_and_blitter(display: bool) {
     assert_eq!(state.chip_word(2), Some(0x5698));
     assert_eq!(state.chip_word(0x403e), Some(0xffff));
 }
+
+// WinUAE 877cde8b, tailshort and taillong in the cold blitter suite.
+// Keep sprite 0 active past the end of the field. Suspend between the
+// last line compare and the internal blanking edge, then check both
+// the sprite bus and the independent vertical interrupt.
+#[test]
+fn final_line_suppresses_sprite_dma_before_vertb_across_restore() {
+    let rom = vec![0; 256 * KIB];
+    for (lof, last_line) in [(0, 311), (0x8000, 312)] {
+        let mut ram = vec![0; 512 * KIB];
+        let mut spare = ram.clone();
+        let mut c = MachineController::default();
+        let id = c
+            .start(Prepared::new(A500[0], &rom, &mut ram).unwrap())
+            .unwrap();
+        write(&mut c, 320, 0x02a, lof);
+        // Program POS and CTL directly after the line 25 header load.
+        write(&mut c, 45000, 0x140, 0x3640);
+        write(&mut c, 45016, 0x142, 0x3a06);
+        write(&mut c, 45032, 0x096, 0x8260);
+        write(&mut c, 50000, 0x09c, 0x20);
+        let last = (last_line - 1) * 1816 + 8;
+        let previous_fetch = last - 1816 + 192;
+        c.run_for(previous_fetch - 50000).unwrap();
+        assert_eq!(c.pins().unwrap().sprites.fetch.unwrap().grant.reg, 0x144);
+        c.run_for(last - previous_fetch).unwrap();
+        assert_eq!(c.suspend().unwrap(), Tick(last));
+        let saved = c.capture().unwrap().copy_into(&rom, &mut spare).unwrap();
+        for restore in [None, Some(saved)] {
+            if let Some(state) = restore {
+                let _retired = c.change(id).unwrap().restore(state);
+            }
+            c.resume().unwrap();
+            for _ in 0..28 {
+                c.run_for(8).unwrap();
+                assert_eq!(
+                    c.pins().unwrap().sprites,
+                    rumiga_agnus::SpriteBus::default()
+                );
+            }
+            c.run_for(1816 + 23 - 28 * 8).unwrap();
+            assert_eq!(c.pins().unwrap().intreq & 0x20, 0);
+            c.run_for(1).unwrap();
+            assert_eq!(c.pins().unwrap().intreq & 0x20, 0x20);
+            c.suspend().unwrap();
+        }
+    }
+}

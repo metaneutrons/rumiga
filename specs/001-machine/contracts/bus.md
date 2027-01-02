@@ -190,6 +190,12 @@ window latches, fetch position, outstanding selection and grant on restore.
 The [sprite probes](../../../tools/conformance/cases/sprites/README.md)
 use the same three bus stages as the playfield. Channel n has two
 selection opportunities at raw Agnus positions 23 + 4n and 25 + 4n.
+The last vertical count (311 short, 312 long) arms blanking. One CCK
+later the internal gate inhibits sprite requests. The already selected
+refresh strobe is still STRHOR. Line 0 starts the vertical strobe sequence
+seen by Paula. Preserve this distinction across suspension. See the
+[blitter contention probes](../../../tools/conformance/cases/blitter/README.md#sprite-dma-on-the-last-line).
+
 Line 25 and the nine-bit vertical stop select POS and CTL. Stop wins
 over start. An active channel selects DATA and DATB. The OCS bitplane
 sequencer inhibits a selection or its subsequent grant even during an

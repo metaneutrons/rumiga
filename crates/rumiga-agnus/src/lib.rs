@@ -34,6 +34,16 @@ enum Sync {
     Held,
 }
 
+// The two consumers see the same vertical compare at different stages.
+#[derive(Clone, Copy, Debug, Default)]
+enum Blanking {
+    #[default]
+    Off,
+    Pending,
+    SpriteInhibit,
+    Active,
+}
+
 /// PAL OCS fields. The reset clears VB and VE. The end comparator
 /// still emits STRVBL on line 25, even before the first vertical wrap.
 /// `WinUAE` 877cde8b custom.cpp `get_strobe_reg` and `check_vsyncs`.
@@ -41,7 +51,7 @@ enum Sync {
 pub struct Raster {
     line: u16,
     comparator_line: u16,
-    blank: bool,
+    blanking: Blanking,
     sync: Sync,
     origin: u64,
     long: bool,
@@ -75,6 +85,10 @@ impl Raster {
     #[must_use]
     pub const fn held(&self) -> bool {
         matches!(self.sync, Sync::Held)
+    }
+
+    const fn sprites_inhibited(&self) -> bool {
+        matches!(self.blanking, Blanking::SpriteInhibit | Blanking::Active)
     }
 
     const fn lines(&self) -> u16 {
@@ -112,12 +126,21 @@ impl Raster {
         if self.held() {
             return None;
         }
+        // WinUAE custom.cpp check_vsyncs and check_hsyncs. The last
+        // line inhibits sprite DMA one CCK after the vertical compare.
+        // Its refresh strobe was selected before that edge.
+        if matches!(self.blanking, Blanking::Pending) {
+            self.blanking = Blanking::SpriteInhibit;
+        }
         if Self::line_start(at) {
             self.line += 1;
+            if self.line == self.lines() - 1 && matches!(self.blanking, Blanking::Off) {
+                self.blanking = Blanking::Pending;
+            }
             if self.line == self.lines() || self.line == FIELD_LINES + 1 {
                 self.long ^= self.lace;
                 self.line = 0;
-                self.blank = true;
+                self.blanking = Blanking::Active;
             }
         }
         if Pal::from_reset(at).0 != STROBE * CCK {
@@ -125,11 +148,11 @@ impl Raster {
         }
         Some(match self.line {
             VBLANK_END => {
-                self.blank = false;
+                self.blanking = Blanking::Off;
                 LineStrobe::VerticalBlank
             }
-            1..=8 if self.blank => LineStrobe::Equalization,
-            _ if self.blank => LineStrobe::VerticalBlank,
+            1..=8 if matches!(self.blanking, Blanking::Active) => LineStrobe::Equalization,
+            _ if matches!(self.blanking, Blanking::Active) => LineStrobe::VerticalBlank,
             _ => LineStrobe::Horizontal,
         })
     }

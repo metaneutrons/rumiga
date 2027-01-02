@@ -6,6 +6,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import dma
+import winuae
 
 EXAMPLE = "blitter"
 UNITS = ("blitter", "custom")
@@ -15,7 +16,8 @@ FS_DETAIL = {"start", "init", "A"}
 
 def programs():
     for line in (HERE.parent / "roms/blitter.txt").read_text().splitlines():
-        yield line.split(" ", 1)
+        name, *words = line.split()
+        yield name, winuae.expand(words)
 
 
 def observe_fs(src):

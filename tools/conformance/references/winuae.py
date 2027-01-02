@@ -85,6 +85,13 @@ def instrument(root, tmp, observer=observe, sources=("newcpu", "custom")):
     subprocess.run(link, cwd=build, check=True)
 
 
+def expand(words):
+    """Expand decimal NOP spans in cold 68000 programs."""
+    return " ".join(
+        "4e71 " * int(word[1:]) if word.startswith("*") else word for word in words
+    )
+
+
 def words(name):
     return (HERE.parent / "roms" / (name + ".hex")).read_text().strip()
 

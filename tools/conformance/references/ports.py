@@ -45,9 +45,7 @@ def observe_fs(src):
 def programs(suite="ports"):
     for line in (HERE.parent / f"roms/{suite}.txt").read_text().splitlines():
         name, kind, x, y, buttons, *words = line.split()
-        program = " ".join(
-            "4e71 " * int(word[1:]) if word.startswith("*") else word for word in words
-        )
+        program = winuae.expand(words)
         events = []
         if kind == "mouse":
             events = [

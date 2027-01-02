@@ -18,9 +18,7 @@ import winuae
 def programs():
     for line in (HERE.parent / "roms/df0-phase.txt").read_text().splitlines():
         name, *words = line.split()
-        yield name, " ".join(
-            "4e71 " * int(word[1:]) if word.startswith("*") else word for word in words
-        )
+        yield name, winuae.expand(words)
     setup = "4e71 " * 600 + winuae.words("df0") + " "
     for name, length in (
         ("read", "8006"),
