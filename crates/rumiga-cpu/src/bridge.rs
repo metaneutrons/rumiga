@@ -17,6 +17,7 @@ pub struct Bridge<'a, P> {
     pub progress: Progress,
     pub cached: bool,
     sample: Option<u8>,
+    pub entry_mask: u8,
     held: bool,
 }
 impl<'a, P: Pins> Bridge<'a, P> {
@@ -30,6 +31,7 @@ impl<'a, P: Pins> Bridge<'a, P> {
             progress: Progress::Waiting,
             cached: true,
             sample: None,
+            entry_mask: 0,
             held: false,
         }
     }
@@ -159,7 +161,14 @@ impl<P: Pins> AddressBus for Bridge<'_, P> {
     }
     fn enter_stop_68000(&mut self) -> u8 {
         self.sync(4);
-        self.poll();
+        // The first wait samples the same pipeline as later waits. The
+        // incoming mask still qualifies that sample (WinUAE MakeFromSR_STOP).
+        // Keep the observed pins intact. The interpreter applies the new
+        // SR to the qualified sample and handles the exception normally.
+        let level = self.sample_stop();
+        if level != 7 && level <= self.entry_mask {
+            self.sample = Some(0);
+        }
         4
     }
 }

@@ -250,10 +250,18 @@ fn divider_polls_ipl_two_cpu_clocks_before_the_final_fetch() {
     }
 }
 
+// Already sampled pins, including the level-seven exception to the STOP
+// entry gate in WinUAE 98487502 newcpu.cpp MakeFromSR_STOP.
 #[test]
-fn stop_sample_distinguishes_the_ticks_immediately_before_and_after() {
+fn stop_sample_distinguishes_entry_and_subsequent_poll_edges() {
     let image = rom(0xfc_0008, STOP);
-    for (tick, wake) in [(239, 240), (240, 240), (241, 256)] {
+    for (tick, level, wake) in [
+        (208, 7, 208),
+        (208, 2, 224),
+        (239, 2, 240),
+        (240, 2, 240),
+        (241, 2, 256),
+    ] {
         let mut ram = vec![0; 512 * KIB];
         let mut c = MachineController::default();
         let id = c
@@ -263,24 +271,26 @@ fn stop_sample_distinguishes_the_ticks_immediately_before_and_after() {
         c.run_for(160).unwrap();
         let mut trace = Trace::default();
         let mut probe = Probe::new(Model::M68000, 0);
-        probe.ipl = Some((Tick(tick), 2));
+        probe.ipl = Some((Tick(tick), level));
         c.connect(id, probe, &mut trace).unwrap();
-        assert!(c.step_cpu(&mut trace).unwrap().stopped);
-        assert!(c.step_cpu(&mut trace).unwrap().stopped);
-        trace.clear();
-        let step = c.step_cpu(&mut trace).unwrap();
-        if tick > 240 {
+        for at in (208..wake).step_by(16) {
+            trace.clear();
+            let step = c.step_cpu(&mut trace).unwrap();
             assert!(step.stopped);
-            assert_eq!(trace.events(), [(Tick(240), Edge::Sample(0))]);
-            c.step_cpu(&mut trace).unwrap();
-        } else {
-            assert!(!step.stopped);
+            assert_eq!(step.end, Tick(at));
+            let pins = if at >= tick { level } else { 0 };
+            assert!(trace.events().contains(&(Tick(at), Edge::Sample(pins))));
+            if at != 208 {
+                assert_eq!(trace.events(), [(Tick(at), Edge::Sample(pins))]);
+            }
         }
-        assert!(trace.events().contains(&(Tick(wake), Edge::Sample(2))));
+        trace.clear();
+        assert!(!c.step_cpu(&mut trace).unwrap().stopped);
+        assert!(trace.events().contains(&(Tick(wake), Edge::Sample(level))));
         assert!(
             trace
                 .events()
-                .contains(&(Tick(wake + 56), Edge::Acknowledge(2)))
+                .contains(&(Tick(wake + 56), Edge::Acknowledge(level)))
         );
     }
 }

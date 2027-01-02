@@ -333,11 +333,11 @@ matches the full replay prefix with SHA-256
 All 502 sprite fetches and 193,290 blitter transfers agree, including
 105,082 destination writes.
 
-The next CPU mismatch in this control follows 3,401,113 starts and
-14,990,818 STOP polls. In field 685 both dispatch STOP at $FC0F90 at
-389,256,232. WinUAE records a wait at 389,256,248 and dispatches $FC0CE2
-at 389,256,440. Rumiga dispatches that handler at 389,256,424. The
-connection, if any, to read 81 remains open.
+Before the STOP correction, the next CPU mismatch in this control
+followed 3,401,113 starts and 14,990,818 STOP polls. In field 685 both
+dispatched STOP at $FC0F90 at 389,256,232. WinUAE recorded a wait at
+389,256,248 and dispatched $FC0CE2 at 389,256,440. Rumiga dispatched
+that handler at 389,256,424.
 
 Both runs complete 4,000 fields and 152 disk reads after the blanking
 change. The standard configuration still diverges in field 86 against
@@ -347,6 +347,35 @@ In both runs all five RGB565 windows match WinUAE exactly. Against FS-UAE
 field 1 matches, fields 3500, 3550 and 3560 differ by 86 samples each
 (first at x=305, y=38), and field 4000 by 106 (first at x=296, y=38).
 These are checkpoint comparisons, not a continuous video comparison.
+
+### STOP entry in field 685
+
+The same control with 98487502 shows CIA-A timer B reaching terminal
+count at 389,256,184 and asserting IRQ at 389,256,224. Paula sets PORTS
+and presents IPL 2 at 389,256,232, coincident with STOP. Both sides
+agree on these source edges. For the WinUAE observation, apply the
+`interrupts.observe` hooks to ticks 389,255,600 through 389,256,549 and
+record mask, IPL pins and stopped state at dispatch. With no input
+before field 3500 the 686-marker trace matches the full CPU prefix
+(SHA-256 `9c83931c23840864ec0ef68d9f270e2c965235482cc8d5e8d49d5c03318bda32`).
+
+With the [entry correction](interrupts/README.md#stop-entry) the wait at
+389,256,248 and handler at 389,256,440 agree. The first difference is
+now in field 1343 after 5,002,843 starts and 33,046,105 waits. Both
+dispatch MOVEM.L at $FC8436 at 763,253,648. WinUAE enters $FC0D14 at
+763,254,224. Rumiga proceeds to $FC843A at 763,254,040. The 4,000-field
+disk and RGB565 results above are unchanged in both configurations.
+The STOP correction does not resolve the first data difference on read 81.
+
+To isolate the standard keyboard, retain the spindle model and truncate
+the Workbench input before the first mouse event. Compare against the
+same WinUAE stream before tick 50,469,984. With the serial wire, both
+normal and +4 E TOD diverge after 1,283,667 starts in field 86. With
+`--polled-keyboard` alone the first register difference moves to field
+87 after 1,293,701 starts. Only combining polling with +4 E matches all
+1,316,021 starts. See the [serial edge measurements](sync/README.md#byte-polling-control).
+The reference's default byte delivery does not measure a physical
+keyboard's clock.
 
 ### Initial bus accesses
 

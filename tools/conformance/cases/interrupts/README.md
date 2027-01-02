@@ -1,12 +1,13 @@
 # A500 timer interrupts from reset
 
-The [candidate](../../tests/interrupts.rs) runs six synthetic PAL A500
+The [candidate](../../tests/interrupts.rs) runs eighteen synthetic PAL A500
 programs through the board's 68000 port. Each starts cold with 512 KiB
 of zeroed Chip RAM, OCS, no expansion and no input script. The guest
 disables the overlay, writes a vector, enables Paula and one CIA timer,
 then executes STOP or MOVEM. Neither IPL nor a reference register is injected.
-The four STOP handlers read ICR and INTREQR, clear the request and read both
-again. Two MOVEM cases isolate the timing of interrupt acceptance.
+The four original STOP handlers read ICR and INTREQR, clear the request
+and read both again. Twelve variants bracket STOP entry. Two MOVEM
+cases isolate the timing of interrupt acceptance.
 
 ## Reproduce
 
@@ -28,11 +29,13 @@ python3 -IB tools/conformance/references/fsuae.py "$REF" "$ARCHIVE"
 ```
 
 The WinUAE runner compares the full one-field dispatch recording before
-and after adding the bus and interrupt probes. All six recordings stayed
-byte-identical within each pair. The FS-UAE runner inserts dispatch and
-field observers only, builds with JIT disabled and repeats each recording.
-Repeatability passed. The dispatch comparison against the same frozen
-expectations exits **1** for all six cases. Neither runner updates fixtures.
+and after adding the bus and interrupt probes. All eighteen recordings
+stayed byte-identical within each pair on 877cde8b and on the
+[98487502 build](../sync/README.md#winuae-controls). The FS-UAE runner
+inserts dispatch and field observers only, builds with JIT disabled and
+repeats each recording. Repeatability passed. The comparison exits **1**
+on FS-UAE. All six original dispatch streams and all twelve new entry
+windows differ. Neither runner updates fixtures.
 
 ## Inputs and comparison boundaries
 
@@ -66,7 +69,7 @@ and the FS-UAE observer binary
 
 All times are decimal ticks (eight per CCK). Other values are hexadecimal.
 NOP dispatch `i` starts at `32 + 16*i`, PC `0xfc0008 + 2*i`, SR $2700.
-The fixtures continue at tick 9632 through the first dispatch of $FC0520.
+The six original fixtures continue at tick 9632 through the first dispatch of $FC0520.
 Keep both ordered streams, including repeated STOP polls.
 
 - `tick pc PC SR INTENA INTREQ D0 D1 A7` records CPU dispatches.
@@ -136,6 +139,34 @@ FS-UAE 3.2.35 dispatches STOP once at 10,528. Its `src/newcpu.cpp`
 handles the wait inside the `SPCFLAG_STOP` loop. The next recorded PC is
 the handler. Only instruction starts can be compared on that stream.
 
+## STOP entry
+
+[Entry rows](stop-entry.txt) give the delay in NOP times, incoming mask
+state, number of observed waits, stack write tick at $3FFE and handler
+dispatch tick. Use both count-3 timer programs. Insert the delay just
+before STOP and move the handler vector by the number of inserted bytes.
+In the open control, replace the first four NOPs with MOVE.W #$2000,SR.
+This keeps the STOP time fixed while changing its incoming mask from 7 to 0.
+The handler is six bytes after STOP. Compare through its first dispatch
+and resume from the entry and every wait boundary in the candidate.
+
+Both CIAs assert IRQ at 10704. Paula latches the request at 10712.
+
+| STOP tick | Waits, masked / open | Handler tick, masked / open |
+| ---: | ---: | ---: |
+| 10696 | 2 / 2 | 10920 / 10920 |
+| 10712 | 1 / 1 | 10920 / 10920 |
+| 10728 | 1 / 0 | 10936 / 10920 |
+
+The original bridge sampled the end of the first interval. It skipped
+the wait at 10712. Sampling the start of the interval alone still missed
+the masked wait at 10728. WinUAE [MakeFromSR_STOP](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/newcpu.cpp#L2565-L2568)
+delays an already pending interrupt newly enabled by STOP for one poll.
+Level seven is excluded. The [pin test](../../../../crates/rumiga-core/tests/fences.rs)
+checks that exception with an injected sample. It is separate from the
+CIA measurements. FS-UAE enters STOP 24 ticks later in all twelve cases
+and dispatches the handler at 11000. Internal waits are unobserved.
+
 ## Reference disagreement and limits
 
 The last shared dispatch is $FC0008 at tick 32. At $FC000A, tick 48,
@@ -152,7 +183,7 @@ uses `get_cia_sync_cycles` and `cia_wait_post`. The handler also sees
 $89 on CIA-A in FS-UAE (serial flag set). Later samples are diagnostic.
 No time shift or interrupt mask is applied to the comparison.
 
-Only the one-shot programs have the dual-reference measurements above.
+These dual-reference measurements cover the one-shot timer programs.
 TOD tests drive sync edges using the PAL transfer hypothesis from the
 [vAmigaTS todtim observations](https://github.com/dirkwhoffmann/vAmigaTS/tree/119af0adc097a93ce5b6d3bfd30f72efd44f0fa8/CIA/TOD/todtim).
 See the separate [polling and alarm audit](../sync/README.md#tod-polling-and-alarm-audit)

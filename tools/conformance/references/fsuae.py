@@ -93,15 +93,32 @@ def capture(record, root, program, tail):
         return (directory / record.reference_name(False)).read_bytes()
 
 
+def repeat(record, root, name, program, tail):
+    first = capture(record, root, program, tail)
+    if first != capture(record, root, program, tail):
+        raise ValueError(f"{name}: unstable FS-UAE dispatch trace")
+    return first
+
+
 def compare(record, root):
     import interrupts
 
     record.OUT = root
     different = False
+    for name, program, tail, pc, start, _, _, handler in interrupts.entry_programs():
+        first = repeat(record, root, name, program, tail)
+        rows = record.ROW.iter_unpack(first)
+        # FS-UAE does not dispatch the internal waits. Compare both visible edges.
+        for address, expected in ((pc - 6, start), (pc, handler)):
+            row = next((r for r in rows if r[0] == 0 and r[2] == address), None)
+            actual = row[5] * 4 if row else None
+            if actual != expected:
+                different = True
+                print(
+                    f"{name} DIFFERENT at {address:x}, WinUAE {expected}, FS-UAE {actual}"
+                )
     for name, program, tail in interrupts.programs():
-        first = capture(record, root, program, tail)
-        if first != capture(record, root, program, tail):
-            raise ValueError(f"{name}: unstable FS-UAE dispatch trace")
+        first = repeat(record, root, name, program, tail)
         expected = list(interrupts.prelude())
         expected.extend(
             line

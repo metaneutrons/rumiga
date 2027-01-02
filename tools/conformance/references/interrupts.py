@@ -90,13 +90,69 @@ def programs():
             yield f"{chip}{count}", "4e71 " * 600 + " ".join(words), tail
 
 
+def entry_programs():
+    table = HERE.parent / "cases/interrupts/stop-entry.txt"
+    for base, source, tail in programs():
+        if base not in ("a3", "b3"):
+            continue
+        for line in table.read_text().splitlines():
+            pad, mask, waits, stack, handler = line.split()
+            delay = "4e71 " * int(pad)
+            if mask == "open":
+                delay = "46fc 2000 " + "4e71 " * (int(pad) - 4)
+            elif mask != "masked":
+                raise ValueError(f"Unknown entry mask: {mask}")
+            vector = 0x04FE + 2 * len(delay.split())
+            words = source.replace("04fe", f"{vector:04x}").replace(
+                "4e72", delay + "4e72"
+            )
+            name = f"{base}-{pad}-{mask}"
+            yield (
+                name,
+                words,
+                tail,
+                0xFC0000 + vector,
+                10504 + 16 * int(pad),
+                int(waits),
+                stack,
+                int(handler),
+            )
+
+
+def check_entries(run, tmp, baseline, observer):
+    for case, words, tail, pc, start, waits, stack, handler in entry_programs():
+        args = run.A500, words, tail
+        cpu, log = capture_pair(run, tmp, baseline, observer, args)
+        rows = list(struct.iter_unpack("<29I", cpu))
+        index = next(i for i, row in enumerate(rows) if row[3] == 0x4E72)
+        entry = rows[index : index + waits + 2]
+        edges = [0, index + 1, index + 1 + waits] if waits else [0]
+        request = "8" if case.startswith("a") else "2000"
+        lines = log.splitlines()
+        if (
+            stop.transitions(lines) != edges
+            or [(r[2], r[5] * 4) for r in entry]
+            != [(pc - 6, start + 16 * i) for i in range(waits + 1)] + [(pc, handler)]
+            or f"M3 10704 irq {request}" not in lines
+            or f"M3 10712 ext {request}" not in lines
+            or f"M3 {stack} bus 3ffe" not in lines
+        ):
+            raise ValueError(f"{case}: unexpected STOP entry window")
+        print(f"{case}: exact STOP entry, full CPU trace unchanged")
+
+
+def capture_pair(run, tmp, baseline, observer, args):
+    plain, _ = winuae.capture(run, tmp, baseline, *args)
+    cpu, log = winuae.capture(run, tmp, observer, *args)
+    if not plain or plain != cpu:
+        raise ValueError("Observer changed dispatches")
+    return cpu, log
+
+
 def cases(run, tmp, baseline, observer):
     for case, words, tail in programs():
         args = run.A500, words, tail
-        plain, _ = winuae.capture(run, tmp, baseline, *args)
-        cpu, log = winuae.capture(run, tmp, observer, *args)
-        if not plain or plain != cpu:
-            raise ValueError("Observer changed dispatches")
+        cpu, log = capture_pair(run, tmp, baseline, observer, args)
         # Zero-based raw dispatch ordinals. The STOP itself is row 608.
         expected = [0]
         if not case.startswith("movem"):
@@ -110,7 +166,7 @@ def main(checkout):
     sys.path.insert(0, str(checkout / "scripts/winuae"))
     import run
 
-    if run.REVISION != winuae.REVISION:
+    if run.REVISION not in (winuae.REVISION, winuae.CONTINUOUS_TOD):
         raise ValueError("Unexpected WinUAE build")
     run.verify_build()
     target = HERE.parents[2] / "target"
@@ -120,7 +176,9 @@ def main(checkout):
         winuae.instrument(
             checkout / "target/winuae", tmp, observe, ("cia", "custom", "newcpu")
         )
-        for case, observed in cases(run, tmp, run.BINARY, tmp / "winuae"):
+        baseline = run.BINARY
+        check_entries(run, tmp, baseline, tmp / "winuae")
+        for case, observed in cases(run, tmp, baseline, tmp / "winuae"):
             expected = (
                 (HERE.parent / "cases" / "interrupts" / f"{case}.txt")
                 .read_text()

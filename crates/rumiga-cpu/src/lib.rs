@@ -161,6 +161,7 @@ impl Cpu {
     pub fn step(&mut self, pins: &mut impl Pins) -> Result<Step, Missing> {
         let pc = self.core.pc;
         let mut bridge = Bridge::new(pins, self.model, &mut self.stream);
+        bridge.entry_mask = self.core.get_sr().to_be_bytes()[0] & 7;
         if self.core.is_stopped() {
             bridge.pins.idle(16);
             self.core.set_irq(bridge.sample_stop());

@@ -55,7 +55,7 @@ fn collect(trace: &Trace, mut prev: PinsView, events: &mut Vec<String>) {
     }
 }
 
-fn run(image: &[u8], cut: Option<usize>) -> (Vec<String>, String) {
+fn run(image: &[u8], cut: Option<usize>, end_pc: u32) -> (Vec<String>, String) {
     let mut ram = vec![0; 512 * KIB];
     let mut spare = vec![0; 512 * KIB];
     let mut board = MachineController::default();
@@ -122,7 +122,7 @@ fn run(image: &[u8], cut: Option<usize>) -> (Vec<String>, String) {
             "{} pc {pc:x} {:x} {:x} {:x} {:x} {:x} {:x}",
             step.end.0, step.sr, pins.intena, pins.intreq, step.d0, step.d1, step.sp
         ));
-        if pc == 0xfc_0520 {
+        if pc == end_pc {
             break;
         }
     }
@@ -155,6 +155,67 @@ fn cold_timer_interrupts() {
     }
 }
 
+// Same count-3 IRQ, vary only STOP dispatch and the incoming interrupt mask.
+// MOVE.W #$2000,SR takes the time of four NOPs and occupies two words.
+#[test]
+fn stop_entry_samples_the_old_mask_before_the_first_idle_interval() {
+    let table = include_str!("../cases/interrupts/stop-entry.txt");
+    assert_eq!(table.lines().count(), 6);
+    for case in table.lines() {
+        let [pad, mask, waits, stack, handler]: [&str; 5] = case
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        let pad = pad.parse::<usize>().unwrap();
+        let waits = waits.parse::<usize>().unwrap();
+        let open = match mask {
+            "open" => true,
+            "masked" => false,
+            _ => panic!("invalid STOP mask in {case}"),
+        };
+        let delay = if open {
+            format!("46fc 2000 {}", "4e71 ".repeat(pad - 4))
+        } else {
+            "4e71 ".repeat(pad)
+        };
+        let words = delay.split_whitespace().count();
+        let stop = 8 + words - usize::from(open);
+        let vector = 0x04fe + 2 * u32::try_from(words).unwrap();
+        let pc = 0xfc_0000 + vector;
+        let entry = 10504 + 16 * pad;
+        for (program, enable, request, sr) in
+            [(A, "4008", "8", "2200"), (B, "6000", "2000", "2600")]
+        {
+            let code = program
+                .replace("04fe", &format!("{vector:04x}"))
+                .replace("4e72", &format!("{delay}4e72"));
+            let rom = image(&code, 3);
+            for cut in stop..=stop + waits {
+                let (events, polls) = run(&rom, Some(cut + 1), pc);
+                let expected = if waits == 0 {
+                    String::new()
+                } else {
+                    format!(
+                        "{} poll {waits} {:x} 2000 {enable} {request} 0 0 4000\n",
+                        entry + 16,
+                        pc - 6
+                    )
+                };
+                assert_eq!(polls, expected, "{case}");
+                assert!(events[stop].starts_with(&format!("{entry} pc {:x} ", pc - 6)));
+                assert!(events.contains(&format!("10704 irq {request}")));
+                assert!(events.contains(&format!("10712 ext {request}")));
+                assert!(events.contains(&format!("{stack} bus 3ffe")));
+                assert_eq!(
+                    events[stop + waits + 1],
+                    format!("{handler} pc {pc:x} {sr} {enable} {request} 0 0 3ffa")
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn movem_postincrement_keeps_the_early_ipl_sample() {
     let source = include_str!("../roms/irq-movem.hex");
@@ -174,7 +235,7 @@ fn check_restores(image: &[u8], golden: &str, polls: &str) {
     let expected: Vec<_> = golden.lines().map(str::to_owned).collect();
     let n = expected.iter().take_while(|l| l.contains(" pc ")).count();
     for cut in core::iter::once(None).chain((1..n).map(Some)) {
-        let (observed, runs) = run(image, cut);
+        let (observed, runs) = run(image, cut, 0xfc_0520);
         assert_eq!(runs, polls);
         assert_eq!(compare(&expected, &observed), Verdict::Exact, "cut {cut:?}");
     }

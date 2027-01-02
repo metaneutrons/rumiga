@@ -55,7 +55,12 @@ strobe. The 68000 port instead submits a request and waits for the hardware.
 - Retain the resolved IPL history in machine state. The 68000 samples the
   level from 16 ticks earlier. A STOP poll at the end of a 16-tick idle
   interval uses the sample at its start, 32 ticks before the return.
-  These delays are specific to this profile.
+  Apply this to the first STOP interval too. In the 68000 adapter the
+  incoming interrupt mask qualifies that first sample. A previously masked
+  request waits for the next poll even when STOP lowers the mask. Level
+  seven bypasses this gate. Preserve the observed pins and let the CPU
+  apply the loaded SR. These delays are specific to this profile. See
+  the [entry probes](../../../tools/conformance/cases/interrupts/README.md#stop-entry).
 - Drive the end of vertical sync into CIA-A and horizontal sync into CIA-B.
   Agnus supplies both edges automatically. Scripted sync inputs inject
   additional edges for isolated pin tests. Advance existing transfers before
