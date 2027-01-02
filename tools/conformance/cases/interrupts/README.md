@@ -21,14 +21,14 @@ cargo test --locked --test interrupts --test intreq --test cia --test paula --te
 ```
 
 For new measurements, follow the [builder instructions](../../references/README.md)
-for the verified WinUAE build in a separate trusted `REF` checkout. Set `ARCHIVE` to the
+for the verified WinUAE build in this checkout. Set `ARCHIVE` to the
 [FS-UAE 3.2.35 source archive](https://github.com/FrodeSolheim/fs-uae/releases/tag/v3.2.35)
 in tar.xz format. The [reference policy](../../../../specs/001-machine/verification.md)
 pins the SHA-256. Run the comparisons independently.
 
 ```sh
-python3 -IB tools/conformance/references/interrupts.py "$REF"
-python3 -IB tools/conformance/references/fsuae.py "$REF" "$ARCHIVE"
+cargo xtask compare interrupts
+cargo xtask compare interrupts --fs-only --archive "$ARCHIVE"
 ```
 
 The WinUAE runner compares the full one-field dispatch recording before
@@ -212,7 +212,7 @@ with count 3 match Rumiga on 617 starts and 14 waits each. Count 4
 matches on 616 starts and 17 waits each. STOP starts at 10,504 and
 the final two waits already see the request. The Rust test checks
 the compressed rows across restore boundaries. Run the comparator
-counterexamples with `python3 -IB tools/conformance/references/test_cases.py`.
+counterexamples with `cargo test --locked --example uae`.
 
 FS-UAE 3.2.35 dispatches STOP once at 10,528. Its `src/newcpu.cpp`
 handles the wait inside the `SPCFLAG_STOP` loop. The next recorded PC is
@@ -268,8 +268,8 @@ including when the separate control agrees.
 
 ```sh
 cargo test --locked --test interrupts tod_acknowledgement
-python3 -IB tools/conformance/references/tod_ack.py "$REF" --control
-python3 -IB tools/conformance/references/tod_ack.py "$REF" --archive "$ARCHIVE"
+cargo xtask compare tod-ack --control
+cargo xtask compare tod-ack --archive "$ARCHIVE"
 ```
 
 | First device during setup | First device in handler | Rumiga entries | WinUAE entries | Modified WinUAE entries | FS-UAE entries |

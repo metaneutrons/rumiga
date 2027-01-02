@@ -74,8 +74,8 @@ fetches three pinned Verilog modules, verifies their hashes and saves the run.
 The second uses the cached sources and checks command boundaries only.
 
 ```sh
-cargo run --locked --example minimig -- --fetch --keep
-cargo run --locked --example minimig -- --checkpoints-only
+cargo xtask compare minimig --fetch --keep
+cargo xtask compare minimig --checkpoints-only
 ```
 
 **The strict comparison currently exits with 1.** Across 16 cases, 2,996
@@ -92,23 +92,34 @@ difference even if the two machines later agree. For example, FS-UAE exposes
 the endpoints of a STOP interval. The report marks the intervening polls
 as unobserved.
 
-Run the evaluator tests offline, then check the capture adapters.
+The synthetic tests need no emulator or private media. For
+[live measurements](tools/conformance/references/README.md), set `ARCHIVE`
+to the FS-UAE 3.2.35 source tarball. Build the pinned references once
+and reuse them across suites.
 
 ```sh
 cargo test --locked --example uae
-python3 -IB tools/conformance/references/test_cases.py
+cargo xtask reference build winuae
+cargo xtask reference build fsuae --archive "$ARCHIVE"
+cargo xtask compare windows
+cargo xtask compare disk --all
 ```
 
-For [live measurements](tools/conformance/references/README.md), Python 3.11+
-builds and instruments the references, runs the probes and passes their
-recordings to Rust. The adapter tests use synthetic data and need no emulator
-installation or private media.
+The last command checks both emulators. It currently returns 1 for known
+differences. Exit 2 indicates a setup or evidence error. The Rust runner
+checks that added probes leave CPU recordings unchanged. It uses synthetic
+ROMs and blank disks for the public cases.
 
 ### Check the workspace
 
-The Rust suite runs without Python. The findings tools use Python 3.11+.
+Rumiga's tests, reference adapters, findings register and CI checks run
+without Python. Use `cargo xtask --help` to list the Rust commands.
+The hardware crates have no dependency on these host tools. The optional
+Spec Kit scripts have their own prerequisites.
 
 ```sh
+cargo xtask policy
+cargo xtask findings check
 cargo test --locked --workspace
 cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
 ```

@@ -4,6 +4,8 @@ With Rustup installed, run the following from the repository root.
 Cargo selects the pinned compiler. The tests use synthetic ROM contents.
 
 ```sh
+cargo xtask --help
+cargo test --locked -p rumiga-xtask
 cargo test --locked -p rumiga-core --test session --test fences
 cargo test --locked --test reference --test edges
 cargo test --locked --test interrupts --test intreq --test cia --test paula --test peripherals --test rtl
@@ -15,7 +17,6 @@ cargo test --locked --test shifters --test video --test denise
 cargo test --locked --test sprite_slots --test sprite_mixer --test sprites
 cargo test --locked --test joy --test pot --test ports --test inputs
 cargo test --locked --example uae
-python3 -IB tools/conformance/references/test_cases.py
 cargo test --locked --workspace
 cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
 ```

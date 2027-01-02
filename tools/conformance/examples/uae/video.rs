@@ -1,17 +1,15 @@
 //! Parsing and comparison of raw PAL video observations.
-use serde_json::{Value, json};
+use super::lab::{Engine, Lab, Probe};
+use rumiga_conformance::{bitplanes, denise, sprites};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 
-const WIDTH: usize = 752;
-const LINES: usize = 286;
+const WIDTH: usize = denise::WIDTH;
+const LINES: usize = denise::HEIGHT;
 const PITCH: usize = WIDTH * 2;
 const FIELD: usize = PITCH * LINES;
-const DOUBLE_FIELD: usize = FIELD * 2;
-
-fn usize_value(data: &Value, key: &str) -> Result<usize, String> {
-    usize::try_from(super::number(data, key)?).map_err(|_| format!("Invalid {key}"))
-}
+pub const DOUBLE_FIELD: usize = FIELD * 2;
 
 fn rgb565_field(raw: &[u8]) -> Vec<u8> {
     let mut pixels = Vec::with_capacity(DOUBLE_FIELD);
@@ -21,43 +19,6 @@ fn rgb565_field(raw: &[u8]) -> Vec<u8> {
         pixels.extend_from_slice(row);
     }
     pixels
-}
-
-fn candidate_fields<'a>(
-    data: &[u8],
-    names: &'a [Value],
-) -> Result<Vec<(&'a str, Vec<u8>)>, String> {
-    if names.is_empty() {
-        return Err("Missing video probes".into());
-    }
-    let mut fields = Vec::with_capacity(names.len());
-    let mut at = 0;
-    for name in names {
-        let name = name.as_str().ok_or("Invalid video probe name")?;
-        let line_end = data[at..]
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .map(|offset| at + offset)
-            .ok_or_else(|| format!("{name}: invalid candidate order"))?;
-        let candidate_name = std::str::from_utf8(&data[at..line_end])
-            .map_err(|_| format!("{name}: invalid candidate order"))?;
-        if candidate_name != name {
-            return Err(format!("{name}: invalid candidate order"));
-        }
-        at = line_end + 1;
-        let end = at
-            .checked_add(FIELD)
-            .ok_or_else(|| format!("{name}: truncated candidate"))?;
-        let raw = data
-            .get(at..end)
-            .ok_or_else(|| format!("{name}: truncated candidate"))?;
-        fields.push((name, rgb565_field(raw)));
-        at = end;
-    }
-    if at != data.len() {
-        return Err("Unexpected candidate data".into());
-    }
-    Ok(fields)
 }
 
 fn pixel_difference(
@@ -103,39 +64,44 @@ fn pixel_difference(
     Ok(count)
 }
 
-fn compare_fields(data: &Value) -> Result<Value, String> {
-    let raw = super::bytes(&data["candidate"])?;
-    let fields = candidate_fields(&raw, super::array(data, "names")?)?;
-    let observations = data["observations"]
-        .as_array()
-        .ok_or("Missing observations")?;
-    let labels = data["labels"].as_array().ok_or("Missing labels")?;
-    if labels.is_empty() {
-        return Err("Missing video references".into());
+fn framed(image: &[u8]) -> Result<&[u8], String> {
+    let [1, 0, 0, 0, bytes @ ..] = image else {
+        return Err("Expected first non-interlaced field".into());
+    };
+    if bytes.len() != DOUBLE_FIELD {
+        return Err("Wrong reference field length".into());
     }
-    let mut observation = observations.iter();
+    Ok(bytes)
+}
+pub fn fields(lab: &Lab) -> Result<bool, String> {
+    let programs: Vec<_> = if lab.suite == "sprites" {
+        sprites::programs().collect()
+    } else {
+        denise::programs().collect()
+    };
     let mut different = false;
-    for (case, actual) in fields {
-        for label in labels {
-            let label = label.as_str().ok_or("Invalid label")?;
-            let item = observation
-                .next()
-                .ok_or_else(|| format!("{case}: missing or unordered {label} field"))?;
-            if item["case"].as_str() != Some(case) || item["label"].as_str() != Some(label) {
-                return Err(format!("{case}: missing or unordered {label} field"));
+    for (name, program) in programs {
+        let raw = denise::field(program)
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        if raw.len() != FIELD {
+            return Err(format!("{name}: wrong candidate geometry"));
+        }
+        let actual = rgb565_field(&raw);
+        let image = bitplanes::image(program);
+        for &engine in &lab.engines {
+            let mut probe = Probe::new(&image, 1);
+            if engine == Engine::Fs {
+                lab.paired(engine, &probe)?;
             }
-            let framed = super::bytes(&item["pixels"])?;
-            if framed.get(..4) != Some(&[1, 0, 0, 0][..]) {
-                return Err("Expected first non-interlaced field".into());
-            }
-            let expected = &framed[4..];
-            different |= pixel_difference(case, label, expected, &actual)? != 0;
+            probe.pixels = true;
+            let capture = lab.paired(engine, &probe)?;
+            let frame = std::fs::read(capture.trace).map_err(|e| e.to_string())?;
+            different |= pixel_difference(name, engine.label(), framed(&frame)?, &actual)? != 0;
         }
     }
-    if observation.next().is_some() {
-        return Err("Extra observation".into());
-    }
-    Ok(json!(u8::from(different)))
+    Ok(different)
 }
 
 fn bars(data: &[u8], doubled: bool) -> Result<u16, String> {
@@ -167,7 +133,7 @@ fn decode_bars(
     Ok(word)
 }
 
-fn sample(data: &[u8], field: u64, path: &str) -> Result<u16, String> {
+pub fn sample(data: &[u8], field: u64, path: &str) -> Result<u16, String> {
     let marker = u64::from_le_bytes(data.get(..8).unwrap_or(&[]).try_into().unwrap_or([0; 8]));
     if marker != field {
         return Err(format!("Expected field {field} in {path}"));
@@ -175,34 +141,13 @@ fn sample(data: &[u8], field: u64, path: &str) -> Result<u16, String> {
     bars(data.get(8..).unwrap_or_default(), false)
 }
 
-fn tod_samples(data: &Value) -> Result<Value, String> {
-    let samples = data["samples"].as_array().ok_or("Missing samples")?;
-    let mut values = Vec::with_capacity(samples.len());
-    for item in samples {
-        let path = super::file(&item["path"])?;
-        let image = super::bytes(&item["path"])?;
-        values.push(json!(sample(&image, super::number(item, "field")?, path)?));
-    }
-    Ok(json!(values))
-}
-
-fn tod_regression(data: &Value) -> Result<Value, String> {
-    let name = super::text(data, "name")?;
-    let values = data["values"].as_array().ok_or("Missing values")?;
-    if values.is_empty() {
-        return Err("Missing TOD samples".into());
-    }
-    let photo = u16::try_from(super::number(data, "photo")?).map_err(|_| "Invalid photo")?;
-    let expected =
-        u16::try_from(super::number(data, "expected")?).map_err(|_| "Invalid expected value")?;
-    let first_field = super::number(data, "first_field")?;
-    let decoded = values
-        .iter()
-        .map(|value| {
-            u16::try_from(value.as_u64().ok_or("Invalid TOD sample")?)
-                .map_err(|_| "Invalid TOD sample")
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+pub fn tod_regression(
+    name: &str,
+    decoded: &[u16],
+    photo: u16,
+    expected: u16,
+    first_field: u64,
+) -> Result<bool, String> {
     let first_hit = decoded
         .iter()
         .position(|value| *value == photo)
@@ -221,7 +166,7 @@ fn tod_regression(data: &Value) -> Result<Value, String> {
     if final_value != expected {
         println!("{name} Rumiga regression, expected {expected:04X}");
     }
-    Ok(json!(failed))
+    Ok(failed)
 }
 
 fn bars_at(file: &mut File, image_at: u64, path: &str) -> Result<u16, String> {
@@ -234,7 +179,7 @@ fn bars_at(file: &mut File, image_at: u64, path: &str) -> Result<u16, String> {
     })
 }
 
-fn reference_file(path: &str, start: u64, count: usize) -> Result<Vec<u16>, String> {
+pub fn reference_file(path: &str, start: u64, count: usize) -> Result<Vec<u16>, String> {
     let mut file = File::open(path).map_err(|error| format!("{path}: {error}"))?;
     let file_size = file
         .metadata()
@@ -271,11 +216,14 @@ fn reference_file(path: &str, start: u64, count: usize) -> Result<Vec<u16>, Stri
     Ok(words)
 }
 
-fn compare_tod(data: &Value) -> Result<Value, String> {
-    let name = super::text(data, "name")?;
-    let label = super::text(data, "label")?;
-    let values = data["values"].as_array().ok_or("Missing values")?;
-    let observed = data["observed"].as_array().ok_or("Missing observed")?;
+pub fn compare_tod(
+    name: &str,
+    label: &str,
+    values: &[u16],
+    observed: &[u16],
+    photo: u16,
+    fields: usize,
+) -> Result<bool, String> {
     if values.len() != observed.len() {
         let direction = if values.len() > observed.len() {
             "shorter"
@@ -287,18 +235,14 @@ fn compare_tod(data: &Value) -> Result<Value, String> {
     if observed.is_empty() {
         return Err("No TOD observations".into());
     }
-    let fields = usize_value(data, "first_field")?;
-    let photo = u16::try_from(super::number(data, "photo")?).map_err(|_| "Invalid photo")?;
     let mut differences = Vec::new();
     let mut hits = 0;
     let mut final_value = 0_u16;
     for (index, (actual, expected)) in values.iter().zip(observed).enumerate() {
-        let actual = actual.as_u64().ok_or("Invalid Rumiga value")?;
-        let expected = expected.as_u64().ok_or("Invalid reference value")?;
-        if expected == u64::from(photo) {
+        if *expected == photo {
             hits += 1;
         }
-        final_value = u16::try_from(expected).map_err(|_| "Invalid reference value")?;
+        final_value = *expected;
         if actual != expected {
             differences.push((fields + index, actual, expected));
         }
@@ -318,27 +262,25 @@ fn compare_tod(data: &Value) -> Result<Value, String> {
         differences.len(),
         values.len()
     );
-    Ok(json!(!differences.is_empty()))
+    Ok(!differences.is_empty())
 }
 
-fn boot_video(data: &Value) -> Result<Value, String> {
-    let output = super::bytes(&data["output"])?;
-    let fields = super::number(data, "fields")?;
+pub fn boot_video(output: &Path, paths: &[(&str, PathBuf)], fields: u64) -> Result<bool, String> {
+    let output = std::fs::read(output).map_err(|e| e.to_string())?;
     let number = u64::from_le_bytes(output.get(..8).unwrap_or(&[]).try_into().unwrap_or([0; 8]));
     if number != fields || output.len() != 8 + FIELD {
         println!("Video DIFFERENT, expected complete window {fields} got {number}");
-        return Ok(json!(true));
+        return Ok(true);
     }
     let actual = rgb565_field(&output[8..]);
-    let paths = super::array(data, "paths")?;
+
     if paths.is_empty() {
         return Err("Missing video references".into());
     }
     let mut different = false;
-    for entry in paths {
-        let label = super::text(entry, "label")?;
-        let path = super::file(&entry["path"])?;
-        let mut reference = File::open(path).map_err(|error| format!("{path}: {error}"))?;
+    for (label, path) in paths {
+        let mut reference =
+            File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
         let record_size = 4 + DOUBLE_FIELD;
         let offset = fields
             .checked_sub(1)
@@ -347,7 +289,7 @@ fn boot_video(data: &Value) -> Result<Value, String> {
             .ok_or_else(|| "Video reference offset overflow".to_owned())?;
         reference
             .seek(SeekFrom::Start(offset as u64))
-            .map_err(|error| format!("{path}: {error}"))?;
+            .map_err(|error| format!("{}: {error}", path.display()))?;
         let mut marker = [0; 4];
         if reference.read_exact(&mut marker).is_err() {
             return Err(format!("{label} missing or interlaced field"));
@@ -364,65 +306,7 @@ fn boot_video(data: &Value) -> Result<Value, String> {
         different |=
             pixel_difference(&format!("RGB565 field {number}"), label, &expected, &actual)? != 0;
     }
-    Ok(json!(different))
-}
-
-fn collisions(data: &Value) -> Result<Value, String> {
-    let terminal = |key| {
-        super::array(data, key)?
-            .last()
-            .and_then(Value::as_str)
-            .ok_or_else(|| format!("Missing {key} collision row"))
-    };
-    Ok(json!(super::disk::readbacks(
-        super::text(data, "case")?,
-        super::text(data, "stream")?,
-        terminal("expected")?,
-        terminal("actual")?
-    )?))
-}
-
-pub fn evaluate(op: &str, data: &Value) -> Result<Value, String> {
-    match op {
-        "video.compare_fields" => compare_fields(data),
-        "video.verdict" => {
-            let expected = super::bytes(&data["expected"])?;
-            let actual = super::bytes(&data["actual"])?;
-            let count = pixel_difference(
-                super::text(data, "name")?,
-                super::text(data, "label")?,
-                &expected,
-                &actual,
-            )?;
-            Ok(json!(count))
-        }
-        "video.bars" => {
-            let image = super::bytes(&data["data"])?;
-            Ok(json!(bars(
-                &image,
-                data["doubled"].as_bool().unwrap_or(false)
-            )?))
-        }
-        "video.sample" => {
-            let path = super::file(&data["data"])?;
-            let image = super::bytes(&data["data"])?;
-            Ok(json!(sample(&image, super::number(data, "field")?, path)?))
-        }
-        "video.tod_samples" => tod_samples(data),
-        "video.tod_regression" => tod_regression(data),
-        "video.reference" => {
-            let path = super::file(&data["path"])?;
-            Ok(json!(reference_file(
-                path,
-                super::number(data, "start")?,
-                usize_value(data, "count")?,
-            )?))
-        }
-        "video.compare_tod" => compare_tod(data),
-        "video.boot_compare" => boot_video(data),
-        "video.collisions" => collisions(data),
-        _ => Err(format!("Unknown operation {op}")),
-    }
+    Ok(different)
 }
 
 #[cfg(test)]
@@ -434,47 +318,20 @@ mod tests {
     }
 
     #[test]
-    fn candidate_framing_projects_each_scanline_twice() {
-        let name = "probe";
-        let mut raw = format!("{name}\n").into_bytes();
+    fn field_framing_and_doubled_scanlines() {
         let mut field = image();
         field[..2].copy_from_slice(&0x1234_u16.to_le_bytes());
         field[FIELD - 2..].copy_from_slice(&0x5678_u16.to_le_bytes());
-        raw.extend_from_slice(&field);
-        let names = [json!(name)];
-        let projected = candidate_fields(&raw, &names).unwrap();
-        assert_eq!(projected.len(), 1);
-        assert_eq!(&projected[0].1[..2], &[0x34, 0x12]);
-        assert_eq!(&projected[0].1[PITCH..PITCH + 2], &[0x34, 0x12]);
-        assert_eq!(&projected[0].1[DOUBLE_FIELD - 2..], &[0x78, 0x56]);
+        let projected = rgb565_field(&field);
+        assert_eq!(&projected[PITCH..PITCH + 2], &[0x34, 0x12]);
+        assert_eq!(&projected[DOUBLE_FIELD - 2..], &[0x78, 0x56]);
+        let mut frame = vec![1, 0, 0, 0];
+        frame.extend(projected);
+        assert!(framed(&frame).is_ok());
+        assert!(framed(&frame[1..]).is_err());
+        frame.push(0);
+        assert!(framed(&frame).is_err());
     }
-
-    #[test]
-    fn candidate_rejects_bad_order_short_fields_and_trailing_bytes() {
-        let name = "probe";
-        let names = [json!(name)];
-        assert!(
-            candidate_fields(b"wrong\n", &names)
-                .unwrap_err()
-                .contains("order")
-        );
-        let name = names[0].as_str().unwrap();
-        let mut short = name.as_bytes().to_vec();
-        short.push(b'\n');
-        assert!(
-            candidate_fields(&short, &names)
-                .unwrap_err()
-                .contains("truncated")
-        );
-        let mut trailing = format!("{name}\n").into_bytes();
-        trailing.resize(trailing.len() + FIELD + 1, 0);
-        assert!(
-            candidate_fields(&trailing, &names)
-                .unwrap_err()
-                .contains("Unexpected")
-        );
-    }
-
     #[test]
     fn tod_bars_preserve_bit_order_and_reject_bad_colour_or_length() {
         let mut field = image();
@@ -553,70 +410,18 @@ mod tests {
         let offset = 4 + DOUBLE_FIELD;
         record[offset..offset + 4].copy_from_slice(&2_u32.to_le_bytes());
         std::fs::write(reference.path(), &record).unwrap();
-        let request = json!({
-            "output": output.path().to_string_lossy(),
-            "fields": 2,
-            "paths": [{"label": "reference", "path": reference.path().to_string_lossy()}]
-        });
-        assert_eq!(boot_video(&request).unwrap(), json!(false));
+        let paths = [("reference", reference.path().to_path_buf())];
+        assert!(!boot_video(output.path(), &paths, 2).unwrap());
         record[offset + 4 + DOUBLE_FIELD - 1] = 1;
         std::fs::write(reference.path(), record).unwrap();
-        assert_eq!(boot_video(&request).unwrap(), json!(true));
+        assert!(boot_video(output.path(), &paths, 2).unwrap());
+        assert!(boot_video(output.path(), &paths, 1).unwrap());
     }
-
     #[test]
-    fn candidate_reference_comparison_uses_the_production_parser() {
-        let candidate_file = tempfile::NamedTempFile::new().unwrap();
-        let reference_file = tempfile::NamedTempFile::new().unwrap();
-        let mut candidate = b"probe\n".to_vec();
-        candidate.resize(candidate.len() + FIELD, 0);
-        std::fs::write(candidate_file.path(), candidate).unwrap();
-        let mut framed = vec![0; 4 + DOUBLE_FIELD];
-        framed[..4].copy_from_slice(&1_u32.to_le_bytes());
-        std::fs::write(reference_file.path(), &framed).unwrap();
-        let request = json!({
-            "candidate": {"file": candidate_file.path().to_string_lossy()},
-            "names": ["probe"],
-            "labels": ["WinUAE"],
-            "observations": [{
-                "case": "probe",
-                "label": "WinUAE",
-                "pixels": {"file": reference_file.path().to_string_lossy()}
-            }]
-        });
-        assert_eq!(compare_fields(&request).unwrap(), json!(0));
-        let last = framed.len() - 1;
-        framed[last] = 1;
-        std::fs::write(reference_file.path(), &framed).unwrap();
-        assert_eq!(compare_fields(&request).unwrap(), json!(1));
-    }
-
-    #[test]
-    fn tod_photo_regression_and_reference_summary_match_expected_rules() {
-        let regression = json!({
-            "name": "probe",
-            "values": [0x05CE, 0x05CF, 0x05CF],
-            "photo": 0x05CF,
-            "expected": 0x05CF,
-            "first_field": 200
-        });
-        assert_eq!(tod_regression(&regression).unwrap(), json!(false));
-        let failed = json!({
-            "name": "probe",
-            "values": [0x04CE, 0x04CF, 0x04CF],
-            "photo": 0x05CF,
-            "expected": 0x05CE,
-            "first_field": 200
-        });
-        assert_eq!(tod_regression(&failed).unwrap(), json!(true));
-        let compare = json!({
-            "name": "probe",
-            "label": "ref",
-            "values": [1, 2, 3],
-            "observed": [1, 4, 3],
-            "photo": 4,
-            "first_field": 200
-        });
-        assert_eq!(compare_tod(&compare).unwrap(), json!(true));
+    fn final_value_does_not_hide_earlier_difference() {
+        assert!(!tod_regression("test", &[0x571, 0x570], 0x571, 0x570, 200).unwrap());
+        assert!(tod_regression("test", &[0x671, 0x570], 0x571, 0x570, 200).unwrap());
+        assert!(compare_tod("test", "ref", &[0x571, 0x570], &[0x570, 0x570], 0x571, 200).unwrap());
+        assert!(compare_tod("test", "ref", &[1], &[], 0, 200).is_err());
     }
 }

@@ -8,7 +8,7 @@ owns design decisions and tasks. No finding changes a comparison result.
 ## Working on a case
 
 1. Search the index, including verified rows. Inspect related records with
-   `python3 -IB scripts/findings.py show PAULA-001`. Reproduce the earliest
+   `cargo xtask findings show PAULA-001`. Reproduce the earliest
    unequal event before changing the board. Distinguish observation from
    inference. Use the same ID when a failure recurs.
 2. Update one TOML file per independently testable phenomenon. Group repeated
@@ -24,11 +24,11 @@ owns design decisions and tasks. No finding changes a comparison result.
    records, updated cases, tests and regenerated index in the same change.
 
 ```sh
-python3 -IB scripts/findings.py render
-python3 -IB scripts/findings.py check --base "$(git rev-parse HEAD)"
-python3 -IB scripts/test-findings.py
+cargo xtask findings render
+cargo xtask findings check --base "$(git rev-parse HEAD)"
+cargo test --locked -p rumiga-xtask findings
 # Once the locked dependencies are cached
-python3 -IB scripts/findings.py check --cpu-tests
+cargo xtask findings check --cpu-tests
 ```
 
 In a PR include one line such as `Findings: PAULA-001, CIA-005` or

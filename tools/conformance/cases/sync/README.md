@@ -7,14 +7,14 @@ synthetic ROMs and the blank disk fixture from the port tests.
 
 ## Reproduction
 
-Set `REF` to the [pinned Unix builder](../../references/README.md)
-and `ARCHIVE` to the original FS-UAE 3.2.35 tarball. The scripts verify
+Use the [pinned Unix builder](../../references/README.md).
+Set `ARCHIVE` to the original FS-UAE 3.2.35 tarball. The Rust runner verifies
 the WinUAE 877cde8b build and FS-UAE archive before use.
 
 ```sh
 cargo test --locked --test sync --test slots --test peripherals --test fences
-python3 -IB tools/conformance/references/test_cases.py
-python3 -IB tools/conformance/references/ports.py "$REF" --sync --archive "$ARCHIVE"
+cargo test --locked --example uae
+cargo xtask compare sync --archive "$ARCHIVE"
 ```
 
 Set `RUMIGA_MEDIA_A500` privately to a 256 KiB Kickstart 34.005 ROM.
@@ -22,11 +22,11 @@ The [media manifest](../matrix.toml) pins its SHA-256. Discovery skips
 missing media. A selected run fails if the ROM is absent or mismatched.
 
 ```sh
-python3 -IB tools/conformance/references/boot.py
-python3 -IB tools/conformance/references/boot.py --ref "$REF" --fields 86
-python3 -IB tools/conformance/references/boot.py --ref "$REF" --polled-keyboard --fields 87
-python3 -IB tools/conformance/references/boot.py --ref "$REF" --polled-keyboard --video
-python3 -IB tools/conformance/references/boot.py --ref "$REF" --archive "$ARCHIVE" --video
+cargo xtask reference discover
+cargo xtask compare boot --fields 86
+cargo xtask compare boot --polled-keyboard --fields 87
+cargo xtask compare boot --polled-keyboard --video
+cargo xtask compare boot --archive "$ARCHIVE" --video
 ```
 
 The WinUAE recorder checks that DF0 remains empty. Its CIA hooks only
@@ -119,7 +119,7 @@ The next increment reaches 1. ICR masks stay clear in all four cases.
   and 7,960, both +504 ticks from the input.
 - [98487502](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/cia.cpp#L1150-L1216)
   uses continuous CCK deadlines 1,115 and 995. It increments at +504
-  in every case. Run `ports.py "$REF" --sync` against the separate
+  in every case. Run `cargo xtask compare sync` against the separate
   [builder](#winuae-controls). The runner verifies the complete ordered
   compact trace against a revision-specific SHA-256. Nineteen of 25 CPU
   windows agree. Both live comparisons exit 1.
@@ -258,8 +258,9 @@ above. Each program boots from reset with DF0 inserted, the wire keyboard
 and no injected events.
 
 ```sh
-python3 -IB tools/conformance/references/tod.py --disks "$TOD"
-python3 -IB tools/conformance/references/tod.py --disks "$TOD" --ref "$REF" --archive "$ARCHIVE"
+cargo xtask compare tod --disks "$TOD" --candidate-only
+cargo xtask compare tod --disks "$TOD"
+cargo xtask compare tod --disks "$TOD" --archive "$ARCHIVE"
 ```
 
 `todcntA1` polls for the first increment after reset at VERTB.
@@ -336,7 +337,7 @@ is $0004. The ICR read follows at 106,754,184. The first different
 dispatch in the handler sequence follows RTE. WinUAE resumes at
 $0703E2 at 106,754,368. Rumiga re-enters $07022E at 106,754,544.
 
-Relink only `events.cpp` with the [allocator control](../../references/tod_ack.py).
+Relink only `events.cpp` with the [allocator control](../../examples/uae/observe.rs).
 This reverses the two callbacks. All 531,652 recorded starts from
 106,725,544 to marker 220 (124,931,432 exclusive) match Rumiga on
 the CPU columns listed above. This is a local comparison after boot.
@@ -368,7 +369,7 @@ each build.
 ### WinUAE controls
 
 In a separate checkout of the same builder, change only `REVISION` in
-`scripts/winuae/build_reference.py` to
+`tools/conformance/examples/uae/native.rs` to
 [984875027c38d332261809b58fafce53306f1a61](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/cia.cpp#L1114-L1210)
 and rebuild. This keeps the original baseline available.
 Applying [1275c43d](https://github.com/tonioni/WinUAE/commit/1275c43da170ebd99334a7f7b9990b791caed117)
@@ -412,7 +413,7 @@ change.
 Use isolated builds of the same Rumiga tree. In `Tod::pulse` change the
 fixed `2 * GROUP` term to one or three groups. Compensate `ALARM_DELAY`
 by the opposite amount to hold the enabled alarm deadline fixed. Each
-group spans four E periods (160 board ticks). Use `tod.py --disks "$TOD"`
+group spans four E periods (160 board ticks). Use `cargo xtask compare tod --disks "$TOD"`
 as above. The table shows field 460. A match with a photo requires the
 word to occur somewhere in fields 200 through 460.
 
@@ -432,7 +433,7 @@ timing change. These controls are excluded from stock results.
 
 For a downstream control, boot the [Workbench case](../README.md#workbench-13d)
 with buffered DMA, polling and no input through marker 188. Record
-98487502 twice, once with the hooks in `blocks.py` and once without.
+98487502 twice, once with the hooks in [`taps.rs`](../../examples/uae/taps.rs) and once without.
 Both CPU streams have SHA-256
 `2d45cc72335387005dd005b7d14faaa9395ac1f28ed363727f32e20193b4a9f3`.
 This short control has a separate digest from the 4,000-field gate.

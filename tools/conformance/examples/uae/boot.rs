@@ -1,179 +1,21 @@
 //! Ordered cold boot traces, with STOP polls observed only on `WinUAE`.
-mod blocks;
-use serde_json::{Value, json};
+pub mod blocks;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Lines};
+use std::path::Path;
 
 use super::CpuRow;
 
-pub fn evaluate(op: &str, data: &Value) -> Result<Value, String> {
-    match op {
-        "boot.compare" => compare_inline(data),
-        "boot.compare_file" => {
-            let trace = super::file(&data["trace_path"])?;
-            let candidate = super::file(&data["candidate_path"])?;
-            compare_file(
-                trace,
-                candidate,
-                super::number(data, "limit")?,
-                super::text(data, "label")?,
-                optional_edges(data.get("edges"))?,
-            )
-        }
-        "boot.transitions" => transitions(data.get("lines").ok_or("Missing lines")?),
-        "boot.expand" => expand(data),
-        "boot.blocks_compare" => blocks::compare_blocks(data),
-        "boot.reads" => blocks::read_blocks(data),
-        "boot.first_words" => blocks::first_words(data),
-        "boot.first_read" => blocks::first_read(data),
-        "boot.compare_read" => blocks::compare_read(data),
-        "boot.compare_first_block" => blocks::compare_first_block(data),
-        "boot.check_pins" => check_pins(data),
-        "boot.verify_dispatches" => verify_dispatches(data),
-        _ => Err(format!("Unknown boot operation {op}")),
-    }
-}
-
-fn optional_edges(value: Option<&Value>) -> Result<Option<Vec<u64>>, String> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    let values = value.as_array().ok_or("Invalid STOP transitions")?;
-    values
-        .iter()
-        .map(|edge| {
-            edge.as_u64()
-                .ok_or_else(|| "Invalid STOP transition".into())
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(Some)
-}
-
-#[derive(Clone, Copy)]
-struct Marker {
-    field: u32,
-    recorded: u32,
-}
-
-enum TraceRow {
-    Dispatch(CpuRow),
-    Marker(Marker),
-}
-
-fn inline_rows(value: &Value) -> Result<Vec<TraceRow>, String> {
-    let values = value.as_array().ok_or("Missing rows")?;
-    values
-        .iter()
-        .map(|value| {
-            let values = value.as_array().ok_or("Malformed CPU row")?;
-            if values.len() == 2 {
-                let field = values[0]
-                    .as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or("Malformed field marker")?;
-                let recorded = values[1]
-                    .as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or("Malformed field marker")?;
-                if field == 0 {
-                    return Err("Malformed field marker".into());
-                }
-                return Ok(TraceRow::Marker(Marker { field, recorded }));
-            }
-            if values.len() != 29 {
-                return Err("Malformed CPU row".into());
-            }
-            let row = values
-                .iter()
-                .map(|word| {
-                    word.as_u64()
-                        .and_then(|n| u32::try_from(n).ok())
-                        .ok_or_else(|| "Malformed CPU row".to_owned())
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let row: CpuRow = row.try_into().map_err(|_| "Malformed CPU row".to_owned())?;
-            if row[0] != 0 {
-                Ok(TraceRow::Marker(Marker {
-                    field: row[0],
-                    recorded: row[1],
-                }))
-            } else {
-                Ok(TraceRow::Dispatch(row))
-            }
-        })
-        .collect()
-}
-
-enum RowSource {
-    Inline(std::vec::IntoIter<TraceRow>),
-    File(Box<dyn Iterator<Item = Result<CpuRow, String>>>),
-}
-
-impl RowSource {
-    fn inline(rows: Vec<TraceRow>) -> Self {
-        Self::Inline(rows.into_iter())
-    }
-
-    fn file(path: &str) -> Result<Self, String> {
-        let rows = super::rows(path)?;
-        Ok(Self::File(Box::new(rows)))
-    }
-
-    fn next_row(&mut self) -> Result<Option<TraceRow>, String> {
-        match self {
-            Self::Inline(rows) => Ok(rows.next()),
-            Self::File(rows) => rows.next().transpose().map(|row| {
-                row.map(|row| {
-                    if row[0] != 0 {
-                        TraceRow::Marker(Marker {
-                            field: row[0],
-                            recorded: row[1],
-                        })
-                    } else {
-                        TraceRow::Dispatch(row)
-                    }
-                })
-            }),
-        }
-    }
-}
-
-enum TextSource {
-    Inline(std::vec::IntoIter<String>),
-    File(Lines<BufReader<File>>),
-}
-
+struct TextSource(Lines<BufReader<File>>);
 impl TextSource {
-    fn from_value(value: &Value) -> Result<Self, String> {
-        if let Some(values) = value.as_array() {
-            let lines = values
-                .iter()
-                .map(|line| {
-                    line.as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| "Malformed text line".to_owned())
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            return Ok(Self::Inline(lines.into_iter()));
-        }
-        let path = super::file(value)?;
-        let file = File::open(path).map_err(|error| format!("{path}: {error}"))?;
-        Ok(Self::File(
-            BufReader::with_capacity(64 * 1024, file).lines(),
-        ))
+    fn open(path: &Path) -> Result<Self, String> {
+        let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Self(BufReader::with_capacity(64 * 1024, file).lines()))
     }
-
     fn next_line(&mut self) -> Result<Option<String>, String> {
-        match self {
-            Self::Inline(lines) => Ok(lines.next()),
-            Self::File(lines) => lines.next().transpose().map_err(|error| error.to_string()),
-        }
+        self.0.next().transpose().map_err(|e| e.to_string())
     }
 }
-
 struct PollRun {
     tick: u64,
     remaining: u64,
@@ -239,33 +81,16 @@ impl CandidateLines {
     }
 }
 
-fn compare_inline(data: &Value) -> Result<Value, String> {
-    let rows = inline_rows(data.get("rows").ok_or("Missing rows")?)?;
-    let candidate = TextSource::from_value(data.get("candidate").ok_or("Missing candidate")?)?;
-    compare_rows(
-        RowSource::inline(rows),
-        CandidateLines::new(candidate, data.get("edges").is_some_and(|v| !v.is_null())),
-        super::number(data, "limit")?,
-        super::text(data, "label")?,
-        optional_edges(data.get("edges"))?,
-    )
-}
-
-fn compare_file(
-    trace_path: &str,
-    candidate_path: &str,
+pub fn compare_file(
+    trace_path: &Path,
+    candidate_path: &Path,
     limit: u64,
     label: &str,
     edges: Option<Vec<u64>>,
-) -> Result<Value, String> {
-    let rows = RowSource::file(trace_path)?;
-    let file = File::open(candidate_path).map_err(|error| format!("{candidate_path}: {error}"))?;
+) -> Result<bool, String> {
     compare_rows(
-        rows,
-        CandidateLines::new(
-            TextSource::File(BufReader::with_capacity(64 * 1024, file).lines()),
-            edges.is_some(),
-        ),
+        super::rows(trace_path)?,
+        CandidateLines::new(TextSource::open(candidate_path)?, edges.is_some()),
         limit,
         label,
         edges,
@@ -292,12 +117,12 @@ struct CompareState {
 }
 
 fn compare_rows(
-    mut rows: RowSource,
+    rows: impl Iterator<Item = Result<CpuRow, String>>,
     mut candidate: CandidateLines,
     limit: u64,
     label: &str,
     edges: Option<Vec<u64>>,
-) -> Result<Value, String> {
+) -> Result<bool, String> {
     if label == "WinUAE" && edges.is_none() {
         return Err("Missing WinUAE STOP observations".into());
     }
@@ -309,17 +134,15 @@ fn compare_rows(
     let mut change = changes.next();
     let mut state = CompareState::default();
 
-    while let Some(record) = rows.next_row()? {
-        let row = match record {
-            TraceRow::Dispatch(row) => row,
-            TraceRow::Marker(marker) => {
-                if marker.field != state.field + 1 || marker.recorded != state.recorded {
-                    return Err("Lost or reordered field".into());
-                }
-                state.field = marker.field;
-                continue;
+    for row in rows {
+        let row = row?;
+        if row[0] != 0 {
+            if row[0] != state.field + 1 || row[1] != state.recorded {
+                return Err("Lost or reordered field".into());
             }
-        };
+            state.field = row[0];
+            continue;
+        }
         if change == Some(u64::from(state.recorded)) {
             state.stopped = !state.stopped;
             change = changes.next();
@@ -344,7 +167,7 @@ fn compare_rows(
         }
         let actual = candidate.next_line()?.unwrap_or_default();
         if expected != actual && report_difference(label, &state, &expected, &actual, has_edges) {
-            return Ok(json!(true));
+            return Ok(true);
         }
         if expected != actual {
             if state.stopped {
@@ -401,7 +224,7 @@ fn finish_compare(
     change: Option<u64>,
     has_edges: bool,
     state: &CompareState,
-) -> Result<Value, String> {
+) -> Result<bool, String> {
     if state.count == 0 {
         return Err(format!("{label} no CPU starts in window"));
     }
@@ -420,7 +243,7 @@ fn finish_compare(
                 "{label} DIFFERENT after {} starts, extra candidate {extra}",
                 state.count
             );
-            return Ok(json!(true));
+            return Ok(true);
         }
     }
     if state.bad_starts != 0 || state.bad_polls != 0 {
@@ -435,7 +258,7 @@ fn finish_compare(
                 state.bad_starts, state.count
             );
         }
-        return Ok(json!(true));
+        return Ok(true);
     }
     if has_edges {
         println!(
@@ -448,16 +271,37 @@ fn finish_compare(
             state.count
         );
     }
-    Ok(json!(false))
+    Ok(false)
 }
 
-fn transitions(data: &Value) -> Result<Value, String> {
-    let lines = data.as_array().ok_or("Missing STOP log lines")?;
-    let mut edges = Vec::new();
-    for line in lines {
-        let Some(line) = line.as_str() else {
-            return Err("Invalid STOP transition".into());
+// Keep the first twelve observations of each reset signal, separating
+// rising and falling sync edges even when one edge occurs far more often.
+pub fn reset_window(log: &str) -> Result<Vec<&str>, String> {
+    let mut counts = std::collections::BTreeMap::new();
+    let mut window = Vec::new();
+    for row in log.lines().filter_map(|s| s.strip_prefix("BOOT ")) {
+        let mut words = row.split_whitespace();
+        let (Some(tick), Some(kind), Some(value), None) =
+            (words.next(), words.next(), words.next(), words.next())
+        else {
+            return Err("Malformed reset observation".into());
         };
+        if tick.parse::<u64>().is_err() || u32::from_str_radix(value, 16).is_err() {
+            return Err("Invalid reset tick or value".into());
+        }
+        let key = (kind, (kind == "sync").then_some(value));
+        let count = counts.entry(key).or_insert(0);
+        if *count < 12 {
+            window.push(row);
+            *count += 1;
+        }
+    }
+    Ok(window)
+}
+
+pub fn transitions(log: &str) -> Result<Vec<u64>, String> {
+    let mut edges = Vec::new();
+    for line in log.lines() {
         if !line.starts_with("POLL ") {
             continue;
         }
@@ -479,41 +323,21 @@ fn transitions(data: &Value) -> Result<Value, String> {
     if edges.first() != Some(&0) {
         return Err("Missing running state at reset".into());
     }
-    Ok(json!(edges))
+    Ok(edges)
 }
 
-fn expand(data: &Value) -> Result<Value, String> {
-    let lines = TextSource::from_value(data.get("lines").ok_or("Missing lines")?)?;
-    let include_polls = data["include_polls"]
-        .as_bool()
-        .ok_or("Missing include_polls")?;
-    let mut candidate = CandidateLines::new(lines, include_polls);
-    let mut expanded = Vec::new();
-    while let Some(line) = candidate.next_line()? {
-        expanded.push(line);
-    }
-    Ok(json!(expanded))
+pub fn check_pins(label: &str, trace: &Path) -> Result<(), String> {
+    let row = super::rows(trace)?.nth(7).ok_or("Missing DF0 status")??;
+    pins(label, row[2], row[13])
 }
-
-fn check_pins(data: &Value) -> Result<Value, String> {
-    let label = super::text(data, "label")?;
-    let (pc, d0) = if let Some(trace) = data.get("trace") {
-        let row = super::rows(super::file(trace)?)?
-            .nth(7)
-            .ok_or("Missing DF0 status")??;
-        (u64::from(row[2]), u64::from(row[13]))
-    } else {
-        (super::number(data, "pc")?, super::number(data, "d0")?)
-    };
+fn pins(label: &str, pc: u32, d0: u32) -> Result<(), String> {
     if pc != 0x00fc_003c || d0 & 0x3c != 0x2c {
         return Err(format!("{label} unexpected DF0 status at {pc:x}: {d0:x}"));
     }
-    Ok(Value::Null)
+    Ok(())
 }
 
-fn verify_dispatches(data: &Value) -> Result<Value, String> {
-    let revision = super::text(data, "revision")?;
-    let digest = super::text(data, "digest")?;
+pub fn verify_dispatches(revision: &str, digest: &str) -> Result<(), String> {
     let valid = match revision {
         "877cde8bb3df2c141b5c0847f40da7ca04b30189" => {
             digest == "e943a4361c4b21003eb2e2030ca2960443a367de696a77664253cf6e53bc814d"
@@ -524,7 +348,7 @@ fn verify_dispatches(data: &Value) -> Result<Value, String> {
         _ => false,
     };
     if valid {
-        Ok(Value::Null)
+        Ok(())
     } else {
         Err("Unexpected WinUAE CPU trace with disk observer".into())
     }
@@ -533,6 +357,17 @@ fn verify_dispatches(data: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_window_preserves_sync_polarity_and_rejects_truncation() {
+        let mut log = "BOOT 4 sync 0\nBOOT 5 irq 2\n".repeat(13);
+        log.push_str("POLL 0 0\nBOOT 6 sync 1\nBOOT 7 irq a\n");
+        let window = reset_window(&log).unwrap();
+        assert_eq!(window.len(), 25);
+        assert_eq!(window.last(), Some(&"6 sync 1"));
+        assert!(reset_window("BOOT 8 sync").is_err());
+        assert!(reset_window("BOOT invalid key 2").is_err());
+    }
 
     fn row(tick: u32, pc: u32, ir: u32) -> CpuRow {
         let mut row = [0; 29];
@@ -544,43 +379,57 @@ mod tests {
     }
 
     #[test]
-    fn compressed_stop_polls_expand_and_validate() {
-        let lines = json!(["48 poll 2 8 0 0 0 0 0 0"]);
-        let expanded = expand(&json!({"lines": lines, "include_polls": true})).unwrap();
-        assert_eq!(
-            expanded,
-            json!(["48 poll 8 0 0 0 0 0 0", "64 poll 8 0 0 0 0 0 0"])
-        );
-        assert!(
-            expand(&json!({"lines": ["48 poll 0 8 0 0 0 0 0 0"], "include_polls": true})).is_err()
-        );
+    fn stop_metadata_is_ordered() {
+        for log in [
+            "",
+            "POLL 0 1",
+            "POLL 0 0\nPOLL 0 1",
+            "POLL 0 0\nPOLL 2 0",
+            "POLL 1 0",
+        ] {
+            assert!(transitions(log).is_err());
+        }
+        assert_eq!(transitions("POLL 0 0\nPOLL 2 1").unwrap(), [0, 2]);
+        assert!(pins("test", 0x00fc_003c, 0x2c).is_ok());
+        assert!(pins("test", 0x00fc_003c, 0x3c).is_err());
+        assert!(pins("test", 0x00fc_003e, 0x2c).is_err());
+        assert!(verify_dispatches(super::super::native::REVISION, "unknown").is_err());
     }
-
     #[test]
     fn synthetic_trace_preserves_marker_and_stop_poll_order() {
-        let rows = vec![
-            json!(row(32, 8, 0).to_vec()),
-            json!(row(48, 8, 0).to_vec()),
-            json!([1, 2]),
-            json!(row(64, 8, 0).to_vec()),
-            json!(row(80, 8, 8).to_vec()),
-            json!(row(280, 10, 8).to_vec()),
-            json!([2, 5]),
+        let marker = |field, n| {
+            let mut r = [0; 29];
+            r[0] = field;
+            r[1] = n;
+            r
+        };
+        let rows = [
+            row(32, 8, 0),
+            row(48, 8, 0),
+            marker(1, 2),
+            row(64, 8, 0),
+            row(80, 8, 8),
+            row(280, 10, 8),
+            marker(2, 5),
         ];
-        let candidate = vec![
-            "32 pc 8 0 0 0 0 0 0",
-            "48 poll 2 8 0 0 0 0 0 0",
-            "80 poll 1 8 0 0 8 0 0 0",
-            "280 pc a 0 0 8 0 0 0",
-        ];
-        let result = compare_inline(&json!({
-            "rows": rows,
-            "candidate": candidate,
-            "limit": 300,
-            "label": "WinUAE",
-            "edges": [0, 1, 4],
-        }))
-        .unwrap();
-        assert_eq!(result, json!(false));
+        let candidate = "32 pc 8 0 0 0 0 0 0\n48 poll 2 8 0 0 0 0 0 0\n80 poll 1 8 0 0 8 0 0 0\n280 pc a 0 0 8 0 0 0";
+        let src = tempfile::NamedTempFile::new().unwrap();
+        let check = |rows: &[CpuRow], text: &str, edges: Option<Vec<u64>>| {
+            crate::write(src.path(), text).unwrap();
+            compare_rows(
+                rows.iter().copied().map(Ok),
+                CandidateLines::new(TextSource::open(src.path()).unwrap(), true),
+                300,
+                "WinUAE",
+                edges,
+            )
+        };
+        let edges = Some(vec![0, 1, 4]);
+        assert!(!check(&rows, candidate, edges.clone()).unwrap());
+        assert!(check(&rows, candidate, None).is_err());
+        assert!(check(&rows, &candidate.replace("poll 2", "poll 0"), edges.clone()).is_err());
+        let mut bad = rows;
+        bad[2] = marker(2, 2);
+        assert!(check(&bad, candidate, edges).is_err());
     }
 }

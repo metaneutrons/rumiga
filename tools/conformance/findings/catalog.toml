@@ -15,91 +15,91 @@ adapter = "tools/conformance/findings/README.md#external-reports"
 
 [probes.bitplanes]
 guide = "tools/conformance/cases/bitplanes/README.md"
-command = "python3 -IB tools/conformance/references/bitplanes.py \"$REF\" --archive \"$ARCHIVE\""
+command = "cargo xtask compare bitplanes --archive \"$ARCHIVE\""
 
 [probes.blitter]
 guide = "tools/conformance/cases/blitter/README.md"
-command = "python3 -IB tools/conformance/references/blitter.py \"$REF\" --archive \"$ARCHIVE\""
+command = "cargo xtask compare blitter --archive \"$ARCHIVE\""
 
 [probes.copper]
 guide = "tools/conformance/cases/copper/README.md"
-command = "python3 -IB tools/conformance/references/copper.py \"$REF\" --archive \"$ARCHIVE\""
+command = "cargo xtask compare copper --archive \"$ARCHIVE\""
 
 [probes.denise]
 guide = "tools/conformance/cases/denise/README.md"
-command = "python3 -IB tools/conformance/references/denise.py \"$REF\" --archive \"$ARCHIVE\""
+command = "cargo xtask compare denise --archive \"$ARCHIVE\""
 
 [probes.sprites]
 guide = "tools/conformance/cases/sprites/README.md"
-command = "python3 -IB tools/conformance/references/sprites.py \"$REF\" --archive \"$ARCHIVE\""
+command = "cargo xtask compare sprites --archive \"$ARCHIVE\""
 
 [probes.ports]
 guide = "tools/conformance/cases/ports/README.md"
-command = "python3 -IB tools/conformance/references/ports.py \"$REF\" --archive \"$ARCHIVE\""
+command = "cargo xtask compare ports --archive \"$ARCHIVE\""
 
 [probes.disk]
 guide = "tools/conformance/cases/disk/README.md"
-command = "python3 -IB tools/conformance/references/disk.py \"$REF\" --archive \"$ARCHIVE\""
+command = "cargo xtask compare disk --archive \"$ARCHIVE\""
 
 [probes.sync]
 guide = "tools/conformance/cases/sync/README.md"
-command = "python3 -IB tools/conformance/references/ports.py \"$REF\" --sync --archive \"$ARCHIVE\""
+command = "cargo xtask compare sync --archive \"$ARCHIVE\""
 
 [probes.tod]
 guide = "tools/conformance/cases/sync/README.md#tod-polling-and-alarm-audit"
-command = "python3 -IB tools/conformance/references/tod.py --disks \"$TOD\" --ref \"$REF\" --archive \"$ARCHIVE\""
+command = "cargo xtask compare tod --disks \"$TOD\" --archive \"$ARCHIVE\""
 
 [probes.keyboard]
 guide = "tools/conformance/cases/ports/README.md#a500-keyboard-mcu"
-command = "python3 -IB tools/conformance/references/keyboard_mcu.py \"$REF\""
+command = "cargo xtask compare keyboard-mcu"
 
 [probes.mcu]
 guide = "tools/conformance/cases/ports/README.md#workbench-entry-control"
-command = "python3 -IB tools/conformance/references/keyboard_mcu.py \"$REF\" --synthetic-workbench"
+command = "cargo xtask compare keyboard-mcu --synthetic-workbench"
 
 [probes.startup]
 guide = "tools/conformance/cases/sync/README.md#private-cold-start"
-command = "python3 -IB tools/conformance/references/boot.py --ref \"$REF\" --video"
+command = "cargo xtask compare boot --video"
 
 [probes.poll]
 guide = "tools/conformance/cases/sync/README.md#byte-polling-control"
-command = "python3 -IB tools/conformance/references/boot.py --ref \"$REF\" --polled-keyboard --fields 87"
+command = "cargo xtask compare boot --polled-keyboard --fields 87"
 
 [probes.wb]
 guide = "tools/conformance/cases/README.md#workbench-13d"
-command = "python3 -IB tools/conformance/references/boot.py --workbench --ref \"$REF\" --archive \"$ARCHIVE\""
+command = "cargo xtask compare workbench --archive \"$ARCHIVE\""
 
 [probes.buffer]
 guide = "tools/conformance/cases/README.md#all-152-reads"
-command = "python3 -IB tools/conformance/references/boot.py --workbench --ref \"$REF\" --buffered"
+command = "cargo xtask compare workbench --buffered"
 
 [probes.counter_control]
 guide = "tools/conformance/cases/README.md#distinguishing-interrupt-delivery-from-drive-selection"
-command = "Only in an isolated +4 E control as described in the guide, run python3 -IB tools/conformance/references/boot.py --workbench --ref \"$REF\" --buffered --polled-keyboard --archive \"$ARCHIVE\""
+command = "Only in an isolated +4 E control as described in the guide, run cargo xtask compare workbench --buffered --polled-keyboard --archive \"$ARCHIVE\""
 
 [probes.bench]
 guide = "tools/conformance/cases/disk/README.md"
-command = "python3 -IB tools/conformance/references/disk.py \"$REF\" --buffered"
+command = "cargo xtask compare disk --buffered"
 
 [probes.timer]
 guide = "tools/conformance/cases/interrupts/README.md"
-command = "python3 -IB tools/conformance/references/interrupts.py \"$REF\""
+command = "cargo xtask compare interrupts"
 
 [probes.stop]
 guide = "tools/conformance/cases/interrupts/README.md"
-command = "python3 -IB tools/conformance/references/fsuae.py \"$REF\" \"$ARCHIVE\""
+command = "cargo xtask compare interrupts --fs-only --archive \"$ARCHIVE\""
 
 [probes.ack]
 guide = "tools/conformance/cases/interrupts/README.md#tod-acknowledgement"
-command = "python3 -IB tools/conformance/references/tod_ack.py \"$REF\" --control"
+command = "cargo xtask compare tod-ack --control"
 
 [probes.rtl]
 guide = "tools/conformance/cases/rtl/README.md"
-command = "cargo run --locked --example minimig -- --fetch --keep"
+command = "cargo xtask compare minimig --fetch --keep"
 
 [probes.bus]
 guide = "tools/conformance/references/README.md"
-command = "python3 -IB tools/conformance/references/winuae.py \"$REF\""
+command = "cargo xtask compare windows"
 
 [probes.index]
 guide = "tools/conformance/cases/interrupts/README.md#external-request-readback"
@@ -127,7 +127,7 @@ command = "Prepare a controlled 68040 IRQ with cold and warm caches. The public 
 
 [probes.toccata]
 guide = "tools/conformance/findings/README.md#external-reports"
-command = "In DE25-Amiga run python3 -IB tools/de25/n11a/toccata.py build/n13/audio/hub/rumiga.log and repeat with driver."
+command = "In DE25-Amiga run the external N11A Toccata analyzer on build/n13/audio/hub/rumiga.log and repeat with driver."
 
 [probes.divu]
 guide = "https://github.com/benletchford/m68k-rs/issues/362"

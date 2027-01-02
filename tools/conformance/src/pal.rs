@@ -5,7 +5,10 @@ use rumiga_core::{
 };
 
 /// Expand the NOP spans in a cold 68000 program and append BRA.S *.
-pub(crate) fn program<'a>(fields: impl Iterator<Item = &'a str>) -> Vec<u8> {
+/// # Panics
+/// The named fixture must contain valid 68000 words and fit the ROM.
+#[must_use]
+pub fn program<'a>(fields: impl Iterator<Item = &'a str>) -> Vec<u8> {
     use std::fmt::Write;
     let mut words = String::new();
     for field in fields {

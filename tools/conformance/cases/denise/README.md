@@ -11,14 +11,14 @@ with `UnsupportedPort`.
 ## Reproduce
 
 Use the [pinned Unix builder and PAL settings](../../references/README.md).
-Set `REF` to its checkout and `ARCHIVE` to the
+Set `ARCHIVE` to the
 [verified FS-UAE 3.2.35 archive](../../../../specs/001-machine/verification.md).
 
 ```sh
 cargo test --locked --test shifters --test video --test denise
-python3 -IB tools/conformance/references/test_cases.py
-python3 -IB tools/conformance/references/denise.py "$REF"
-python3 -IB tools/conformance/references/denise.py "$REF" --archive "$ARCHIVE"
+cargo test --locked --example uae
+cargo xtask compare denise
+cargo xtask compare denise --archive "$ARCHIVE"
 ```
 
 The offline tests expand [WinUAE measurements](windows.txt). A name starts

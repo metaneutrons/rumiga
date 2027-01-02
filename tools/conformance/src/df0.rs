@@ -121,7 +121,10 @@ fn blank() -> Vec<u16> {
     encode_adf(&vec![0; ADF_BYTES]).expect("blank DD geometry")
 }
 
-fn program(name: &str) -> Vec<u8> {
+/// # Panics
+/// The named fixture must contain valid 68000 words and fit the ROM.
+#[must_use]
+pub fn program(name: &str) -> Vec<u8> {
     if let Some((_, fields)) = include_str!("../roms/df0-phase.txt")
         .lines()
         .filter_map(|line| line.split_once(' '))

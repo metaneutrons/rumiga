@@ -13,14 +13,14 @@ at tick 98296 with D0=$8267 instead of $8001.
 
 Use the [pinned Unix builder](../../references/README.md) and
 [FS-UAE archive](../../../../specs/001-machine/verification.md).
-Set `REF` to the builder checkout and `ARCHIVE` to the FS-UAE 3.2.35
+Set `ARCHIVE` to the FS-UAE 3.2.35
 source tarball. No private inputs are needed.
 
 ```sh
 cargo test --locked --test sprite_slots --test sprite_mixer --test sprites
-python3 -IB tools/conformance/references/test_cases.py
-python3 -IB tools/conformance/references/sprites.py "$REF"
-python3 -IB tools/conformance/references/sprites.py "$REF" --archive "$ARCHIVE"
+cargo test --locked --example uae
+cargo xtask compare sprites
+cargo xtask compare sprites --archive "$ARCHIVE"
 ```
 
 Keep the first terminal dispatch in the [CPU and bus window](windows.txt).

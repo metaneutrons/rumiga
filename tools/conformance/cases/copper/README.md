@@ -12,12 +12,12 @@ or memory values from a reference enter the candidate.
 
 Use the [pinned Unix reference build and A500 settings](../../references/README.md)
 and the [FS-UAE 3.2.35 release archive](../../../../specs/001-machine/verification.md).
-Set `REF` to the builder checkout and `ARCHIVE` to the .tar.xz file.
+Set `ARCHIVE` to the .tar.xz file.
 
 ```sh
 cargo test --locked --test sequencer --test copper_bus --test copper --test reference
-python3 -IB tools/conformance/references/copper.py "$REF"
-python3 -IB tools/conformance/references/copper.py "$REF" --archive "$ARCHIVE"
+cargo xtask compare copper
+cargo xtask compare copper --archive "$ARCHIVE"
 ```
 
 The first command works offline. The other commands run each reference

@@ -11,16 +11,16 @@ BLTCON write stopped the interpreter with `UnsupportedPort`.
 ## Reproduce
 
 Use the [pinned Unix build and PAL settings](../../references/README.md).
-Set `REF` to the reference builder checkout and `ARCHIVE` to the
+Set `ARCHIVE` to the
 [verified FS-UAE 3.2.35 tar.xz](../../../../specs/001-machine/verification.md).
 
 ```sh
 cargo test --locked --test blits --test blitter_bus --test blitter
-python3 -IB tools/conformance/references/blitter.py "$REF"
-python3 -IB tools/conformance/references/blitter.py "$REF" --archive "$ARCHIVE"
+cargo xtask compare blitter
+cargo xtask compare blitter --archive "$ARCHIVE"
 ```
 
-The offline tests use [frozen WinUAE windows](windows.txt). Both Python
+The offline tests use [frozen WinUAE windows](windows.txt). Both live
 commands repeat the full two-field recording with additional probes.
 Each pair of CPU recordings from the same reference must be byte-identical.
 Compare from the first dispatch through the first terminal branch, including

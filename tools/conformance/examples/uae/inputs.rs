@@ -1,36 +1,37 @@
 //! Input samples use the destination register at the following dispatch.
-use super::{text, verdict};
-use serde_json::{Value, json};
+use super::{
+    disk,
+    lab::{Engine, Lab, Probe},
+    native, verdict,
+};
+use rumiga_conformance::{pal, ports};
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
-fn reads(program: &str, rows: &[Value]) -> Result<Vec<Value>, String> {
-    let words: Vec<_> = program.split_whitespace().collect();
+pub fn reads(rom: &[u8], rows: &[String]) -> Result<Vec<String>, String> {
     let mut samples = Vec::new();
     for pair in rows.windows(2) {
-        let pc = pair[0]
-            .as_str()
-            .and_then(|s| s.split_whitespace().nth(2))
-            .ok_or("Missing PC")?;
+        let pc = pair[0].split_whitespace().nth(2).ok_or("Missing PC")?;
         let offset = usize::from_str_radix(pc, 16)
             .ok()
-            .and_then(|a| a.checked_sub(0x00fc_0008))
+            .and_then(|a| a.checked_sub(0x00fc_0000))
             .ok_or("PC outside input ROM")?;
-        let op = words.get(offset / 2).ok_or("PC outside input ROM")?;
-        let (reg, mask) = match *op {
-            "4e71" | "13fc" | "33fc" | "0279" => continue,
-            "1039" => (6, 0xff),
-            "1239" => (7, 0xff),
-            "3039" => (6, 0xffff),
-            "3239" => (7, 0xffff),
+        let bytes = rom.get(offset..offset + 2).ok_or("PC outside input ROM")?;
+        let op = u16::from_be_bytes([bytes[0], bytes[1]]);
+        let (reg, mask) = match op {
+            0x4e71 | 0x13fc | 0x33fc | 0x0279 => continue,
+            0x1039 => (6, 0xff),
+            0x1239 => (7, 0xff),
+            0x3039 => (6, 0xffff),
+            0x3239 => (7, 0xffff),
             _ => return Err(format!("{pc} unexpected opcode {op}")),
         };
         let value = pair[1]
-            .as_str()
-            .and_then(|s| s.split_whitespace().nth(reg))
+            .split_whitespace()
+            .nth(reg)
             .ok_or("Missing MOVE result")?;
         let sample = u32::from_str_radix(value, 16).map_err(|e| e.to_string())? & mask;
-        samples.push(Value::String(format!("{pc} {sample:x}")));
+        samples.push(format!("{pc} {sample:x}"));
     }
     if samples.is_empty() {
         return Err("Missing input reads".into());
@@ -38,11 +39,11 @@ fn reads(program: &str, rows: &[Value]) -> Result<Vec<Value>, String> {
     Ok(samples)
 }
 
-fn events(lines: &[Value]) -> Result<Vec<String>, String> {
+pub fn events(log: &str) -> Result<Vec<String>, String> {
     let mut loaded = false;
     let mut result = Vec::new();
-    for line in lines {
-        let Some(event) = line.as_str().and_then(|s| s.strip_prefix("KT ")) else {
+    for line in log.lines() {
+        let Some(event) = line.strip_prefix("KT ") else {
             continue;
         };
         let fields: Vec<_> = event.split_whitespace().collect();
@@ -64,20 +65,14 @@ fn events(lines: &[Value]) -> Result<Vec<String>, String> {
     Ok(result)
 }
 
-fn windows(data: &Value) -> Result<(), String> {
-    let revision = text(data, "revision")?;
-    let suite = text(data, "suite")?;
-    let actual = super::array(data, "rows")?;
-    let valid = if revision == text(data, "baseline")? {
-        text(data, "fixture")?
-            .lines()
-            .map(Value::from)
-            .eq(actual.iter().cloned())
-    } else if suite == "sync" && revision == text(data, "continuous")? {
+fn windows(revision: &str, suite: &str, fixture: &str, actual: &[String]) -> Result<(), String> {
+    let valid = if revision == "877cde8bb3df2c141b5c0847f40da7ca04b30189" {
+        fixture.lines().eq(actual.iter().map(String::as_str))
+    } else if suite == "sync" && revision == "984875027c38d332261809b58fafce53306f1a61" {
         // This revision changes four rows. Bind the entire ordered suite.
         let mut digest = Sha256::new();
         for row in actual {
-            digest.update(row.as_str().ok_or("Invalid compact row")?);
+            digest.update(row);
             digest.update(b"\n");
         }
         let mut hash = String::new();
@@ -96,11 +91,14 @@ fn windows(data: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn compare(data: &Value, expected: &[Value]) -> Result<bool, String> {
-    let name = text(data, "name")?;
-    let label = text(data, "label")?;
-    let actual = super::array(data, "actual")?;
-    let program = text(data, "program")?;
+fn samples(
+    name: &str,
+    label: &str,
+    program: &[u8],
+    expected: &[String],
+    actual: &[String],
+    floating: Option<&[String]>,
+) -> Result<bool, String> {
     let mut different = verdict(name, &format!("{label} CPU"), expected, actual);
     let samples = reads(program, expected)?;
     different |= verdict(
@@ -109,7 +107,7 @@ fn compare(data: &Value, expected: &[Value]) -> Result<bool, String> {
         &samples,
         &reads(program, actual)?,
     );
-    if let Some(floating) = data["floating"].as_array() {
+    if let Some(floating) = floating {
         // A sensitivity control is diagnostic only.
         verdict(
             name,
@@ -121,73 +119,78 @@ fn compare(data: &Value, expected: &[Value]) -> Result<bool, String> {
     Ok(different)
 }
 
-fn candidate(data: &Value) -> Result<Value, String> {
-    let names = super::array(data, "programs")?;
-    let mut cases = std::collections::BTreeMap::<&str, Vec<&str>>::new();
-    let mut last = None;
-    for line in text(data, "output")?.lines() {
-        let (name, row) = line.split_once(' ').ok_or("Malformed input sample")?;
-        if last != Some(name) {
-            if names.get(cases.len()).and_then(Value::as_str) != Some(name)
-                || cases.contains_key(name)
-            {
-                return Err(format!("Missing or reordered case at {name}"));
-            }
-            last = Some(name);
+fn recording(program: &str) -> Result<Option<String>, String> {
+    let args: Vec<_> = program.split_whitespace().take(4).collect();
+    let [kind, x, y, buttons] = args[..] else {
+        return Err("Missing input arguments".into());
+    };
+    let events = match kind {
+        "mouse" => {
+            let mask = buttons.parse::<u8>().map_err(|e| e.to_string())?;
+            format!("1 mouse {x} {y}\n1 buttons {} {}", mask & 1, mask >> 1)
         }
-        cases.entry(name).or_default().push(row);
-    }
-    if cases.is_empty() || cases.len() != names.len() {
-        return Err("Missing input cases".into());
-    }
-    Ok(json!(cases))
+        "stick" => format!("1 stick {x} {buttons}"),
+        "keys" | "none" => return Ok(None),
+        _ => return Err(format!("Unknown port device {kind}")),
+    };
+    Ok(Some(format!(
+        "rumiga.input-recording.v1\n{events}\n2 mouse 0 0\n"
+    )))
 }
 
-pub fn evaluate(op: &str, data: &Value) -> Result<Value, String> {
-    match op {
-        "inputs.events" => Ok(json!(events(super::array(data, "lines")?)?)),
-        "inputs.reads" => Ok(Value::Array(reads(
-            text(data, "program")?,
-            super::array(data, "rows")?,
-        )?)),
-        "inputs.capture" => {
-            let reference = super::disk::dispatches(&data["cpu"])?;
-            let mut window = Vec::new();
-            if text(data, "label")? == "WinUAE" {
-                window.push(text(data, "name")?.to_owned());
-                window.extend(super::disk::compact(&reference)?);
+pub fn compare(lab: &Lab) -> Result<bool, String> {
+    let sync = lab.suite == "sync";
+    let polled = lab.has("--polled-keyboard");
+    let programs: Vec<_> = if sync {
+        ports::sync_programs().collect()
+    } else {
+        ports::programs().collect()
+    };
+    let mut different = false;
+    let mut frozen = Vec::new();
+    for (name, program) in programs {
+        let rom = pal::program(program.split_whitespace().skip(4));
+        let input = recording(program)?;
+        let mut probe = Probe::new(
+            &rom,
+            if input.is_some() {
+                3
+            } else if sync {
+                2
+            } else {
+                1
+            },
+        );
+        probe.input = input;
+        probe.keys = program.starts_with("keys ");
+        let candidate = ports::observe(program, false, polled);
+        let floating = (!sync).then(|| ports::observe(program, true, polled));
+        for &engine in &lab.engines {
+            let capture = lab.paired(engine, &probe)?;
+            let expected = disk::dispatches(&capture.trace)?;
+            if engine == Engine::Win {
+                frozen.push(name.into());
+                frozen.extend(disk::compact(&expected)?);
             }
-            let expected: Vec<_> = reference.into_iter().map(Value::String).collect();
-            Ok(json!({"different":compare(data,&expected)?, "window":window}))
+            different |= samples(
+                name,
+                engine.label(),
+                &rom,
+                &expected,
+                &candidate,
+                floating.as_deref(),
+            )?;
         }
-        "inputs.verify" => {
-            windows(data)?;
-            Ok(Value::Null)
-        }
-        "inputs.candidate" => candidate(data),
-        "inputs.mcu" => {
-            let samples = super::array(data, "reads")?;
-            let display = |values: &[Value]| {
-                values
-                    .iter()
-                    .map(|v| v.as_str().unwrap_or_default())
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
-            println!("Synthetic MCU {}", display(samples));
-            if data["observed"] != data["fixture"]
-                || data["reads"] != json!(["fc1014 4", "fc101a 88", "fc219c 2", "fc21a2 88"])
-            {
-                return Err(format!(
-                    "Unexpected keyboard window\n{}",
-                    display(super::array(data, "observed")?)
-                ));
-            }
-            println!("Exact KCLK, SDR, IRQ, PORTS and handshake window");
-            Ok(Value::Null)
-        }
-        _ => Err(format!("Unknown input operation {op}")),
     }
+    let fixture = super::read(
+        &lab.paths
+            .root
+            .join("tools/conformance/cases")
+            .join(&lab.suite)
+            .join("windows.txt"),
+    )?;
+    windows(native::REVISION, &lab.suite, &fixture, &frozen)?;
+    Ok(different)
 }
 
 #[cfg(test)]
@@ -195,38 +198,48 @@ mod tests {
     use super::*;
     #[test]
     fn read_width_register_and_rmw_are_distinct() {
-        let rows = json!([
+        let rows = [
             "32 pc fc0008 2700 0 0 0 0 4000",
             "152 pc fc000e 2708 0 0 abcd55 0 4000",
-            "224 pc fc0014 2708 0 0 abcd55 12fabc 4000"
-        ]);
-        let input = rows.as_array().unwrap();
+            "224 pc fc0014 2708 0 0 abcd55 12fabc 4000",
+        ]
+        .map(str::to_string);
+        let extract = |words: &str| reads(&pal::program(words.split_whitespace()), &rows);
         assert_eq!(
-            reads("1039 00bf ec01 3239 00df f012", input).unwrap(),
+            extract("1039 00bf ec01 3239 00df f012").unwrap(),
             ["fc0008 55", "fc000e fabc"]
         );
-        assert_eq!(reads("0279 0 0 1239 0 0", input).unwrap(), ["fc000e bc"]);
-        assert!(reads("1039 00bf ec01 4e75", input).is_err());
-    }
-    #[test]
-    fn a_sensitivity_control_cannot_rescue_or_fail_a_primary_read() {
-        let a = json!(["32 pc fc0008 0 0 0 0 0 0", "48 pc fc000e 0 0 0 1 0 0"]);
-        let b = json!(["32 pc fc0008 0 0 0 0 0 0", "48 pc fc000e 0 0 0 2 0 0"]);
-        let mut data = json!({"name":"buttons","label":"FS-UAE","program":"1039 0 0","expected":a,"actual":a,"floating":b});
-        assert!(!compare(&data, a.as_array().unwrap()).unwrap());
-        data["actual"] = b;
-        data["floating"] = a.clone();
-        assert!(compare(&data, a.as_array().unwrap()).unwrap());
-    }
-    #[test]
-    fn input_windows_stay_in_manifest_order() {
-        let check = |output: &str| candidate(&json!({"programs":["a","b"],"output":output}));
         assert_eq!(
-            check("a x\na y\nb z").unwrap(),
-            json!({"a":["x","y"],"b":["z"]})
+            extract("0279 0000 0000 1239 0000 0000").unwrap(),
+            ["fc000e bc"]
         );
-        for missing in ["", "a x", "b z\na x", "a x\nb z\na y"] {
-            assert!(check(missing).is_err());
+        assert!(extract("1039 00bf ec01 4e75").is_err());
+    }
+    #[test]
+    fn floating_is_diagnostic_only() {
+        let a = ["32 pc fc0008 0 0 0 0 0 0", "48 pc fc000e 0 0 0 1 0 0"].map(str::to_string);
+        let b = ["32 pc fc0008 0 0 0 0 0 0", "48 pc fc000e 0 0 0 2 0 0"].map(str::to_string);
+        let image = pal::program("1039 0000 0000".split_whitespace());
+        assert!(!samples("buttons", "FS-UAE", &image, &a, &a, Some(&b)).unwrap());
+        assert!(samples("buttons", "FS-UAE", &image, &a, &b, Some(&a)).unwrap());
+    }
+    #[test]
+    fn windows_are_revision_bound_and_ordered() {
+        let rows = ["a".to_string(), "b".to_string()];
+        assert!(windows(native::REVISION, "ports", "a\nb", &rows).is_ok());
+        assert!(windows(native::REVISION, "ports", "b\na", &rows).is_err());
+        assert!(windows("unknown", "ports", "a\nb", &rows).is_err());
+    }
+    #[test]
+    fn mcu_requires_load_and_clock() {
+        assert_eq!(events("KT 0 load 1\nKT 1 edge 0").unwrap(), ["1 edge 0"]);
+        for invalid in [
+            "KT 0 load 1",
+            "KT 0 load 0\nKT 1 edge 0",
+            "KT 2 edge 1",
+            "KT 2 edge 1\nKT 3 load 1",
+        ] {
+            assert!(events(invalid).is_err());
         }
     }
 }

@@ -17,14 +17,14 @@ input fixtures. The first field following an action
 at N is N+1. The last checkpoint is the inclusive recording limit.
 
 Set `RUMIGA_MEDIA_<KEY>` to each private file, using the uppercase keys
-in the two manifests. Set `REF` as in the [builder guide](../references/README.md).
-The FS-UAE command builds from the verified release archive. Discovery
+in the two manifests. Follow the [builder guide](../references/README.md) before recording.
+The FS-UAE command uses the verified local build. Discovery
 prints SKIP for missing inputs. Selecting a case requires all of its media.
 
 ```sh
-python3 -IB tools/conformance/references/cold.py
-python3 -IB tools/conformance/references/cold.py expanded --engine win --ref "$REF" --prefix 2
-python3 -IB tools/conformance/references/cold.py stardust --engine fs --ref "$REF" --archive "$ARCHIVE" --prefix 2
+cargo xtask reference discover
+cargo xtask reference record expanded --engine winuae --prefix 2
+cargo xtask reference record stardust --engine fsuae --prefix 2
 ```
 
 Omit `--prefix` for the full recording. Reserve runs require `--qualification`
@@ -46,12 +46,12 @@ source tarball. The runner checks identities before mounting anything.
 ```sh
 cargo test --locked --test df0 --test inputs --test ports --test fences --test denise
 cargo test --locked --example boot
-python3 -IB tools/conformance/references/test_cases.py
-python3 -IB tools/conformance/references/boot.py --workbench
-python3 -IB tools/conformance/references/boot.py --workbench --ref "$REF" --archive "$ARCHIVE"
+cargo test --locked --example uae
+cargo xtask reference discover
+cargo xtask compare workbench --archive "$ARCHIVE"
 ```
 
-The first invocation of `boot.py` discovers media. The second runs the
+The discovery command checks media identities. The comparison runs the
 entire 4,000-field case. Omit `--archive` for WinUAE only. Append
 `--buffered` to select the optional DD reader. The independent
 `--polled-keyboard` switch selects the [byte polling control](sync/README.md#byte-polling-control).
@@ -62,7 +62,7 @@ because the last word can be dropped on an empty FIFO. Allow 64 GiB free under `
 for the conservative recording budget. The FS-UAE video hook must leave
 its complete CPU recording byte-identical. The WinUAE disk observer must
 match the uninstrumented CPU digest for its own revision (877cde8b or
-98487502). See [the pinned dispatches](../references/blocks.py).
+98487502). See [the pinned dispatches](../examples/uae/boot.rs).
 
 CPU and DMA share the exclusive field-marker tick. Completing the last
 instruction or video crop can extend the simulation beyond that tick.

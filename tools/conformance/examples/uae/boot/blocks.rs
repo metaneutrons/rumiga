@@ -1,6 +1,6 @@
 //! Compare accepted RAM writes in order. A shortened block never shifts the following block.
 use super::TextSource;
-use serde_json::{Value, json};
+use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Word {
@@ -80,14 +80,9 @@ fn hexadecimal(value: &str, line: &str) -> Result<u64, String> {
     u64::from_str_radix(value, 16).map_err(|_| format!("Bad DMA sample {line}"))
 }
 
-fn input_lines(data: &Value, key: &str) -> Result<TextSource, String> {
-    TextSource::from_value(data.get(key).ok_or_else(|| format!("Missing {key}"))?)
-}
-
-pub fn compare_blocks(data: &Value) -> Result<Value, String> {
-    let name = crate::text(data, "name")?;
-    let mut expected = DmaBlocks::new(input_lines(data, "expected")?);
-    let mut actual = DmaBlocks::new(input_lines(data, "actual")?);
+pub fn compare_blocks(name: &str, expected: &Path, actual: &Path) -> Result<bool, String> {
+    let mut expected = DmaBlocks::new(TextSource::open(expected)?);
+    let mut actual = DmaBlocks::new(TextSource::open(actual)?);
     let mut exact = 0_u64;
     let mut total = 0_u64;
     let mut paired = 0_u64;
@@ -174,57 +169,25 @@ pub fn compare_blocks(data: &Value) -> Result<Value, String> {
         "{name} exact blocks {exact} of {total} matching start ticks, track/length/destination, retired lengths {starts} {targets} {lengths} paired writes {paired} tick/address/data differences {} {} {}",
         misses[0], misses[1], misses[2]
     );
-    Ok(json!(exact != total))
+    Ok(exact != total)
 }
 
 const fn header_tuple(header: Header) -> (u64, u64, u64, u64) {
     (header.tick, header.track, header.programmed, header.address)
 }
 
-pub fn read_blocks(data: &Value) -> Result<Value, String> {
-    let mut blocks = DmaBlocks::new(input_lines(data, "lines")?);
-    let mut result = Vec::new();
-    while let Some(block) = blocks.next_block()? {
-        result.push(json!([
-            [
-                block.header.tick,
-                block.header.track,
-                block.header.programmed,
-                block.header.address
-            ],
-            block
-                .words
-                .iter()
-                .map(|word| json!([word.tick, word.address, word.data]))
-                .collect::<Vec<_>>()
-        ]));
-    }
-    Ok(json!(result))
-}
-
-pub fn first_words(data: &Value) -> Result<Value, String> {
-    let words = first_transfer(data, "lines")?;
-    Ok(json!(
-        words
-            .iter()
-            .map(|word| format!("RAM {} {:x} {:04x}", word.tick, word.address, word.data))
-            .collect::<Vec<_>>()
-    ))
-}
-
-pub fn first_read(data: &Value) -> Result<Value, String> {
-    let log = crate::text(data, "log")?;
+pub fn first_read(log: &str) -> bool {
     let expected = "disk 1 tick 97757880 field 172 Some(Read) words 7358 address 6b14 track 0";
     let actual = log.lines().find(|line| line.starts_with("disk "));
     if actual == Some(expected) {
         println!("WinUAE first DMA start EXACT {expected}");
-        Ok(json!(false))
+        false
     } else {
         println!(
             "WinUAE first DMA start DIFFERENT {expected} candidate {}",
             actual.unwrap_or("END")
         );
-        Ok(json!(true))
+        true
     }
 }
 
@@ -244,35 +207,19 @@ impl Word {
     }
 }
 
-fn first_transfer(data: &Value, key: &str) -> Result<Vec<Word>, String> {
-    let mut blocks = DmaBlocks::new(input_lines(data, key)?);
+fn first_transfer(path: &Path) -> Result<Vec<Word>, String> {
+    let mut blocks = DmaBlocks::new(TextSource::open(path)?);
     Ok(blocks
         .next_block()?
         .map_or_else(Vec::new, |block| block.words))
 }
 
-pub fn compare_first_block(data: &Value) -> Result<Value, String> {
-    let expected = first_transfer(data, "expected")?;
-    let actual = first_transfer(data, "actual")?;
-    Ok(json!(compare_words(&expected, &actual)))
+pub fn compare_first_block(expected: &Path, actual: &Path) -> Result<bool, String> {
+    Ok(compare_words(
+        &first_transfer(expected)?,
+        &first_transfer(actual)?,
+    ))
 }
-
-pub fn compare_read(data: &Value) -> Result<Value, String> {
-    let samples = |key| -> Result<Vec<Word>, String> {
-        crate::array(data, key)?
-            .iter()
-            .map(|line| {
-                let line = line.as_str().ok_or("Bad DMA sample")?;
-                Word::parse(&line.split_whitespace().collect::<Vec<_>>(), line)
-            })
-            .collect()
-    };
-    Ok(json!(compare_words(
-        &samples("expected")?,
-        &samples("actual")?
-    )))
-}
-
 fn compare_words(expected: &[Word], actual: &[Word]) -> bool {
     let bus = |words: &[Word]| {
         words
@@ -339,24 +286,28 @@ mod tests {
     use super::*;
     #[test]
     fn word_alignment_is_diagnostic_only() {
-        let data = json!({"expected":["START 1 0 2 1000","RAM 10 1000 8001","RAM 20 1002 4489"],"actual":["START 1 0 2 1000","RAM 10 1000 c000","RAM 20 1002 a244"]});
+        let a = tempfile::NamedTempFile::new().unwrap();
+        let b = tempfile::NamedTempFile::new().unwrap();
+        let (a, b) = (a.path(), b.path());
+        let log = "START 1 0 2 1000\nRAM 10 1000 8001\nRAM 20 1002 4489";
+        crate::write(a, log).unwrap();
+        crate::write(b, log.replace("8001", "c000").replace("4489", "a244")).unwrap();
         assert!(one_bit_offset(
-            &first_transfer(&data, "actual").unwrap(),
-            &first_transfer(&data, "expected").unwrap()
+            &first_transfer(b).unwrap(),
+            &first_transfer(a).unwrap()
         ));
-        assert_eq!(compare_first_block(&data).unwrap(), json!(true));
+        assert!(compare_first_block(a, b).unwrap());
+        assert!(compare_blocks("test", a, b).unwrap());
+        assert!(!compare_blocks("test", a, a).unwrap());
+        assert!(!compare_first_block(a, a).unwrap());
+        assert!(first_read("disk 1 tick 97757880"));
     }
 
     #[test]
     fn dma_blocks_keep_boundaries_and_retired_lengths() {
-        let lines = json!([
-            "START 10 0 2 1000",
-            "RAM 20 1000 aaaa",
-            "START 30 1 2 1000",
-            "RAM 40 1000 aaaa",
-            "RAM 50 1002 5555",
-        ]);
-        let mut blocks = DmaBlocks::new(TextSource::from_value(&lines).unwrap());
+        let src = tempfile::NamedTempFile::new().unwrap();
+        crate::write(src.path(),"START 10 0 2 1000\nRAM 20 1000 aaaa\nSTART 30 1 2 1000\nRAM 40 1000 aaaa\nRAM 50 1002 5555").unwrap();
+        let mut blocks = DmaBlocks::new(TextSource::open(src.path()).unwrap());
         assert_eq!(blocks.next_block().unwrap().unwrap().words.len(), 1);
         assert_eq!(blocks.next_block().unwrap().unwrap().words.len(), 2);
         assert!(blocks.next_block().unwrap().is_none());
