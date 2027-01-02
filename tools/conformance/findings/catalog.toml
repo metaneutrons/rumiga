@@ -49,6 +49,10 @@ command = "cargo xtask compare sync --archive \"$ARCHIVE\""
 guide = "tools/conformance/cases/sync/README.md#tod-polling-and-alarm-audit"
 command = "cargo xtask compare tod --disks \"$TOD\" --archive \"$ARCHIVE\""
 
+[probes.serial]
+guide = "tools/conformance/cases/ports/README.md#cia-b-serial-photographs"
+command = "cargo xtask compare serial --disks \"$SER\""
+
 [probes.keyboard]
 guide = "tools/conformance/cases/ports/README.md#a500-keyboard-mcu"
 command = "cargo xtask compare keyboard-mcu"

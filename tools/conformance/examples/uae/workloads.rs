@@ -15,6 +15,7 @@ pub fn compare(lab: &Lab) -> Result<bool, String> {
         "boot" | "workbench" => boot_case(lab),
         "keyboard-mcu" => keyboard(lab),
         "tod" => tod(lab),
+        "serial" => serial(lab),
         _ => Err("Unknown workload".into()),
     }
 }
@@ -96,7 +97,7 @@ impl Scenario {
                 command.arg("--buffered");
             }
         }
-        let output = if lab.suite == "tod" {
+        let output = if matches!(lab.suite.as_str(), "tod" | "serial") {
             Stdio::null()
         } else {
             Stdio::from(File::create(root.join("dispatch.txt")).map_err(|e| e.to_string())?)
@@ -421,61 +422,163 @@ const TOD: [(&str, u16, u16, &str); 4] = [
         "07e0cf6e017d286dfb09e028879d2c202585cd900be156aee8d415597068320f",
     ),
 ];
-fn tod(lab: &Lab) -> Result<bool, String> {
-    let disks = Path::new(
-        lab.value("--disks")
-            .ok_or("Provide --disks PATH to the todtim folder")?,
-    );
-    let mut different = false;
-    let rom = cold::media("a500")?;
-    cold::space(lab.work.path(), 576)?;
-    for (name, photo, expected, hash) in TOD {
+// A500 ECS photograph and input SHA-256. The published ser5 photograph is
+// byte-identical to ser3 and therefore no evidence for that program.
+const SERIAL: [(&str, u16, &str); 6] = [
+    (
+        "ser1",
+        0x00a5,
+        "68e76632c6b07e45c929e3379089f4281ec6520aabfa1ee6634c90ec97af8770",
+    ),
+    (
+        "ser2",
+        0x084b,
+        "220b08624f694b03ceae0a3916187c742953d208c79fec59eedc51a9ff313c71",
+    ),
+    (
+        "ser3",
+        0x00aa,
+        "7f6175fb5ad0f87de793348e3c231ba5a19b61c7c71bacb647d7cb34155e71e4",
+    ),
+    (
+        "ser4",
+        0x00a5,
+        "4a34d64c5b36b585925c8b637254246b4f16fb8789bd8a6ab9002b95d3a3e7b5",
+    ),
+    (
+        "ser6",
+        0x088f,
+        "67629030b2b7b9c2a8e5eb08402deafdfde3ce9a0ff2ddd8ea01a5a4ba698b7d",
+    ),
+    (
+        "ser7",
+        0x085a,
+        "b119367cd27bfc43386d055b6b362d911215ecff16f1be0267dfcb3b68242323",
+    ),
+];
+
+/// One vAmigaTS disk from reset with its decoded color bars.
+struct Photo<'a> {
+    lab: &'a Lab,
+    tmp: tempfile::TempDir,
+    scenario: Scenario,
+    layout: video::Bars,
+    values: Vec<u16>,
+}
+const PHOTO_START: u32 = 200;
+
+impl<'a> Photo<'a> {
+    fn run(
+        lab: &'a Lab,
+        name: &str,
+        hash: &str,
+        end: u32,
+        layout: video::Bars,
+    ) -> Result<Self, String> {
+        let disks = Path::new(
+            lab.value("--disks")
+                .ok_or("Provide --disks PATH to the vAmigaTS folder")?,
+        );
         let disk = disks.join(name).join(format!("{name}.adf"));
         if digest(&disk)? != hash {
             return Err(format!("{name}: unexpected SHA-256"));
         }
         let tmp = tempfile::tempdir_in(lab.work.path()).map_err(|e| e.to_string())?;
-        let root = tmp.path();
         let scenario = Scenario {
             machine: Machine {
-                rom: rom.clone(),
+                rom: cold::media("a500")?,
                 ..Machine::a500()
             },
             disk: Some(disk),
-            replay: Replay::new(460),
-            checkpoints: (200..=460).collect(),
+            replay: Replay::new(end),
+            checkpoints: (PHOTO_START..=end).collect(),
         };
-        scenario.candidate(root, 262_500_000, true, lab)?;
+        scenario.candidate(tmp.path(), 262_500_000, true, lab)?;
         let mut values = Vec::new();
         for &field in &scenario.checkpoints {
-            let path = root.join(format!("window.{field}.bin"));
+            let path = tmp.path().join(format!("window.{field}.bin"));
             let bytes = fs::read(&path).map_err(|e| e.to_string())?;
             values.push(video::sample(
                 &bytes,
                 field.into(),
                 &path.to_string_lossy(),
+                layout,
             )?);
         }
-        different |= video::tod_regression(name, &values, photo, expected, 200)?;
+        Ok(Self {
+            lab,
+            tmp,
+            scenario,
+            layout,
+            values,
+        })
+    }
+
+    fn compare(&self, name: &str, photo: u16) -> Result<bool, String> {
+        let (lab, root) = (self.lab, self.tmp.path());
+        let mut different = false;
         for &engine in &lab.engines {
             let pixels = if engine == Engine::Win {
-                scenario.win(
-                    lab,
-                    root,
-                    false,
-                    true,
-                    &Extra {
-                        synchronous_denise: true,
-                        ..Extra::default()
-                    },
-                )?
+                let extra = Extra {
+                    synchronous_denise: true,
+                    ..Extra::default()
+                };
+                self.scenario.win(lab, root, false, true, &extra)?
             } else {
-                scenario.fs_cpu(lab, root, &Extra::default())?;
-                scenario.fs(lab, root, true, true, &Extra::default())?
+                self.scenario.fs_cpu(lab, root, &Extra::default())?;
+                self.scenario.fs(lab, root, true, true, &Extra::default())?
             };
-            let observed = video::reference_file(&pixels.to_string_lossy(), 200, values.len())?;
-            different |= video::compare_tod(name, engine.label(), &values, &observed, photo, 200)?;
+            let observed = video::reference_file(
+                &pixels.to_string_lossy(),
+                PHOTO_START.into(),
+                self.values.len(),
+                self.layout,
+            )?;
+            different |= video::compare_tod(
+                name,
+                engine.label(),
+                &self.values,
+                &observed,
+                photo,
+                PHOTO_START as usize,
+            )?;
         }
+        Ok(different)
+    }
+}
+
+fn tod(lab: &Lab) -> Result<bool, String> {
+    let mut different = false;
+    cold::space(lab.work.path(), 576)?;
+    for (name, photo, expected, hash) in TOD {
+        let case = Photo::run(lab, name, hash, 460, video::TOD_BARS)?;
+        different |=
+            video::tod_regression(name, &case.values, photo, expected, PHOTO_START.into())?;
+        different |= case.compare(name, photo)?;
+    }
+    Ok(different)
+}
+
+// Independent single-threaded candidates run side by side.
+fn serial(lab: &Lab) -> Result<bool, String> {
+    cold::space(lab.work.path(), 576)?;
+    let runs = std::thread::scope(|scope| {
+        SERIAL
+            .map(|(name, _, hash)| {
+                scope.spawn(move || Photo::run(lab, name, hash, 260, video::SERIAL_BARS))
+            })
+            .map(|run| {
+                run.join()
+                    .map_err(|_| "Candidate thread failed".to_owned())?
+            })
+    });
+    let mut different = false;
+    for ((name, photo, _), case) in SERIAL.into_iter().zip(runs) {
+        let case = case?;
+        let completed = (name == "ser3").then_some(photo | 0x0800);
+        let start = PHOTO_START.into();
+        different |= video::static_bars(name, &case.values, photo, completed, start);
+        different |= case.compare(name, photo)?;
     }
     Ok(different)
 }

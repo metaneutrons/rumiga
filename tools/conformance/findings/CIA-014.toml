@@ -1,0 +1,20 @@
+id = "CIA-014"
+title = "Latency from the eighth CNT edge to an enabled interrupt is unmeasured"
+priority = "P2"
+kind = "hardware-unknown"
+status = "open"
+scope = "current"
+baseline = "90913604b992a08a18918ac584075cb05f05237a"
+profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
+probe = "lines"
+test = "crates/rumiga-core/tests/cia_lines.rs#keyboard_mcu_edges_reach_sdr_then_ports"
+evidence = "tools/conformance/cases/ports/README.md#cia-b-serial-photographs"
+related = ["CIA-001", "CIA-013", "KBD-001", "KBD-002"]
+first = "The first synthetic MCU byte interrupts at 13504 in Rumiga and 13424 in WinUAE."
+decision = "Keep one path for both CIAs. The photographs exclude visibility within three E periods of a CIA-B port write. They leave output delay, the mask and CIA-A open."
+next = "On an A500 poll ICR and time the level 6 interrupt at each CPU phase after the eighth PA1 edge, with the serial mask set."
+close_when = "A hardware run bounds the enabled interrupt to one E period and separates port output delay from input latency."
+
+[results]
+win877 = "DIFFERENT Both MCU interrupts are 80 ticks earlier."
+hardware = "UNOBSERVED No enabled serial interrupt and no CIA-A edge was photographed."

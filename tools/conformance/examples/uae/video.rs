@@ -104,24 +104,41 @@ pub fn fields(lab: &Lab) -> Result<bool, String> {
     Ok(different)
 }
 
-fn bars(data: &[u8], doubled: bool) -> Result<u16, String> {
+/// First sampled line of both bytes and the distance between two bits.
+#[derive(Clone, Copy)]
+pub struct Bars {
+    starts: [usize; 2],
+    step: usize,
+}
+pub const TOD_BARS: Bars = Bars {
+    starts: [50, 98],
+    step: 4,
+};
+// ser*.s copper list, eight lines per bit from $30 and $80. Sample mid-bar.
+pub const SERIAL_BARS: Bars = Bars {
+    starts: [0x34, 0x84],
+    step: 8,
+};
+
+fn bars(data: &[u8], doubled: bool, layout: Bars) -> Result<u16, String> {
     let rows = if doubled { 2 } else { 1 };
     if data.len() != rows * FIELD {
         return Err("Expected a complete PAL RGB565 field".into());
     }
-    decode_bars(rows, |offset| {
+    decode_bars(rows, layout, |offset| {
         Ok(u16::from_le_bytes([data[offset], data[offset + 1]]))
     })
 }
 
-// Each row contains eight TOD bits. The two formats differ only in vertical doubling.
+// Each row contains eight bits, MSB first. The two formats differ only in vertical doubling.
 fn decode_bars(
     rows: usize,
+    layout: Bars,
     mut read: impl FnMut(usize) -> Result<u16, String>,
 ) -> Result<u16, String> {
     let mut word = 0_u16;
-    for start in [50, 98] {
-        for line in (start..start + 32).step_by(4) {
+    for start in layout.starts {
+        for line in (start..).step_by(layout.step).take(8) {
             let offset = (line - 26) * rows * PITCH + 360 * 2;
             match read(offset)? {
                 0x3186 => word <<= 1,
@@ -133,12 +150,46 @@ fn decode_bars(
     Ok(word)
 }
 
-pub fn sample(data: &[u8], field: u64, path: &str) -> Result<u16, String> {
+pub fn sample(data: &[u8], field: u64, path: &str, layout: Bars) -> Result<u16, String> {
     let marker = u64::from_le_bytes(data.get(..8).unwrap_or(&[]).try_into().unwrap_or([0; 8]));
     if marker != field {
         return Err(format!("Expected field {field} in {path}"));
     }
-    bars(data.get(8..).unwrap_or_default(), false)
+    bars(data.get(8..).unwrap_or_default(), false, layout)
+}
+
+/// Every field must show the photographed word. A program that completes one
+/// byte in eight fields may show `completed` once per eight. A single
+/// photograph does not decide those fields.
+pub fn static_bars(
+    name: &str,
+    decoded: &[u16],
+    photo: u16,
+    completed: Option<u16>,
+    first_field: u64,
+) -> bool {
+    let phase = decoded.iter().position(|v| Some(*v) == completed);
+    let wrong = decoded
+        .iter()
+        .zip(first_field..)
+        .enumerate()
+        .find(|(i, (v, _))| {
+            let expected = match (phase, completed) {
+                (Some(p), Some(word)) if i % 8 == p % 8 => word,
+                _ => photo,
+            };
+            **v != expected
+        })
+        .map(|(_, found)| found);
+    let hits = decoded.iter().filter(|v| **v == photo).count();
+    let first = wrong.map_or_else(String::new, |(value, field)| {
+        format!(", first {field} shows {value:04X}")
+    });
+    println!(
+        "{name} photo {photo:04X} hits {hits}/{}{first}",
+        decoded.len()
+    );
+    decoded.is_empty() || wrong.is_some()
 }
 
 pub fn tod_regression(
@@ -169,8 +220,8 @@ pub fn tod_regression(
     Ok(failed)
 }
 
-fn bars_at(file: &mut File, image_at: u64, path: &str) -> Result<u16, String> {
-    decode_bars(2, |offset| {
+fn bars_at(file: &mut File, image_at: u64, path: &str, layout: Bars) -> Result<u16, String> {
+    decode_bars(2, layout, |offset| {
         let mut bytes = [0; 2];
         file.seek(SeekFrom::Start(image_at + offset as u64))
             .and_then(|_| file.read_exact(&mut bytes))
@@ -179,7 +230,12 @@ fn bars_at(file: &mut File, image_at: u64, path: &str) -> Result<u16, String> {
     })
 }
 
-pub fn reference_file(path: &str, start: u64, count: usize) -> Result<Vec<u16>, String> {
+pub fn reference_file(
+    path: &str,
+    start: u64,
+    count: usize,
+    layout: Bars,
+) -> Result<Vec<u16>, String> {
     let mut file = File::open(path).map_err(|error| format!("{path}: {error}"))?;
     let file_size = file
         .metadata()
@@ -211,7 +267,7 @@ pub fn reference_file(path: &str, start: u64, count: usize) -> Result<Vec<u16>, 
                 "Expected complete reference field {field} in {path}"
             ));
         }
-        words.push(bars_at(&mut file, record + 4, path)?);
+        words.push(bars_at(&mut file, record + 4, path, layout)?);
     }
     Ok(words)
 }
@@ -341,14 +397,41 @@ mod tests {
             let colour: u16 = if bit == b'0' { 0x3186 } else { 0xCE79 };
             field[offset..offset + 2].copy_from_slice(&colour.to_le_bytes());
         }
-        assert_eq!(bars(&field, false).unwrap(), 0x05CF);
+        assert_eq!(bars(&field, false, TOD_BARS).unwrap(), 0x05CF);
         assert!(
-            bars(&field[..FIELD - 1], false)
+            bars(&field[..FIELD - 1], false, TOD_BARS)
                 .unwrap_err()
                 .contains("complete")
         );
         field[(126 - 26) * PITCH + 720] = 0;
-        assert!(bars(&field, false).unwrap_err().contains("bar colour"));
+        assert!(
+            bars(&field, false, TOD_BARS)
+                .unwrap_err()
+                .contains("bar colour")
+        );
+    }
+
+    #[test]
+    fn serial_bars_read_icr_above_sdr_and_every_field_counts() {
+        let mut field = image();
+        for (index, bit) in "0000100001001011".bytes().enumerate() {
+            let line = 0x30 + (index / 8) * 0x50 + (index % 8) * 8 + 4 - 26;
+            let offset = line * PITCH + 720;
+            let colour: u16 = if bit == b'0' { 0x3186 } else { 0xCE79 };
+            field[offset..offset + 2].copy_from_slice(&colour.to_le_bytes());
+        }
+        assert_eq!(bars(&field, false, SERIAL_BARS).unwrap(), 0x084B);
+        assert!(!static_bars("test", &[0xa5, 0xa5], 0xa5, None, 200));
+        assert!(static_bars("test", &[0xa5, 0x8a5], 0xa5, None, 200));
+        assert!(static_bars("test", &[], 0xa5, None, 200));
+        let mut slow = [0xaa; 20];
+        assert!(!static_bars("test", &slow, 0xaa, Some(0x8aa), 200));
+        for i in [3, 11, 19] {
+            slow[i] = 0x8aa;
+        }
+        assert!(!static_bars("test", &slow, 0xaa, Some(0x8aa), 200));
+        slow[12] = 0x8aa;
+        assert!(static_bars("test", &slow, 0xaa, Some(0x8aa), 200));
     }
 
     #[test]
@@ -380,20 +463,20 @@ mod tests {
         let path = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(path.path(), &data).unwrap();
         assert_eq!(
-            reference_file(path.path().to_str().unwrap(), 2, 2).unwrap(),
+            reference_file(path.path().to_str().unwrap(), 2, 2, TOD_BARS).unwrap(),
             vec![0; 2]
         );
         data[record_size] = 0;
         std::fs::write(path.path(), &data).unwrap();
         assert!(
-            reference_file(path.path().to_str().unwrap(), 2, 1)
+            reference_file(path.path().to_str().unwrap(), 2, 1, TOD_BARS)
                 .unwrap_err()
                 .contains("marker 2")
         );
         data[record_size] = 2;
         std::fs::write(path.path(), &data[..2 * record_size + 8]).unwrap();
         assert!(
-            reference_file(path.path().to_str().unwrap(), 2, 2)
+            reference_file(path.path().to_str().unwrap(), 2, 2, TOD_BARS)
                 .unwrap_err()
                 .contains("complete")
         );

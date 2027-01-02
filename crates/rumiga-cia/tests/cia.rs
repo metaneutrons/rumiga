@@ -16,6 +16,13 @@ fn edges(c: &mut Cia, n: u16) {
     }
 }
 
+/// Input stage, synchronizer and delivery of a byte clocked in by CNT.
+fn deliver(c: &mut Cia) {
+    edges(c, 2);
+    c.tick(EPhase::Sync);
+    edges(c, 2);
+}
+
 #[test]
 fn timer_edges_and_destructive_icr_are_separate() {
     for index in 0..2 {
@@ -248,12 +255,12 @@ fn serial_input_clocks_msb_first_and_interrupts_after_eight_edges() {
         c.tick(EPhase::Between);
         assert!(!c.irq());
     }
-    assert_eq!(c.read(12), Some(0xbf));
+    edges(&mut c, 2);
     c.tick(EPhase::Sync);
-    c.tick(EPhase::Data);
-    assert!(!c.irq());
-    c.tick(EPhase::Data);
-    assert!(c.irq());
+    edges(&mut c, 1);
+    assert_eq!((c.peek(12), c.irq()), (Some(0), false));
+    edges(&mut c, 1);
+    assert_eq!((c.read(12), c.irq()), (Some(0xbf), true));
     assert_eq!(c.read(13), Some(0x88));
     assert_eq!(c.read(13), Some(0));
     assert!(!c.irq());
@@ -272,10 +279,27 @@ fn changing_serial_direction_discards_partial_input() {
         assert_eq!(c.peek(12), Some(0x55));
     }
     pulse(&mut c, true);
+    deliver(&mut c);
     assert_eq!(c.peek(12), Some(1));
     assert_eq!(c.peek(13), Some(8));
     write(&mut c, 13, 0x88);
     assert_eq!(c.read(13), Some(0x88));
+}
+
+// vAmigaTS ser6, A500 ECS photograph 088F.
+#[test]
+fn turning_the_port_around_keeps_sdr_and_still_interrupts() {
+    let mut c = Cia::default();
+    write(&mut c, 12, 0x8f);
+    for _ in 0..8 {
+        pulse(&mut c, false);
+    }
+    edges(&mut c, 2);
+    c.tick(EPhase::Sync);
+    edges(&mut c, 1);
+    write(&mut c, 14, 0x40);
+    edges(&mut c, 1);
+    assert_eq!((c.peek(13), c.peek(12)), (Some(8), Some(0x8f)));
 }
 
 fn timers(count: u8) -> Cia {
@@ -343,6 +367,7 @@ fn external_timer_a_can_clock_timer_b_and_receive_data() {
         pulse(&mut c, true);
         edges(&mut c, 4);
     }
+    deliver(&mut c);
     assert_eq!((c.sdr(), c.icr()), (0xff, 11));
 }
 
@@ -375,6 +400,7 @@ fn timer_driven_serial_output_is_double_buffered() {
             write(&mut tx, 12, 0x3d);
         }
         let done = i % 16 == 15;
+        deliver(&mut rx);
         assert_eq!(tx.read(13).unwrap() & 8 != 0, done);
         assert_eq!(rx.read(13).unwrap() & 8 != 0, done);
         if done {

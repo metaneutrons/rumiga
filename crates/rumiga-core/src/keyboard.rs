@@ -275,6 +275,7 @@ mod tests {
 
     #[test]
     fn cold_start_requires_eight_slow_edges_before_sdr_interrupt() {
+        use rumiga_signals::EPhase::{Data, Sync};
         let mut k = Keyboard::default();
         let mut cia = rumiga_cia::Cia::default();
         // Appendix G. 40 us to the first rising edge. No MCU self-test delay.
@@ -290,6 +291,10 @@ mod tests {
                     assert_eq!(cia.peek(13), Some(0));
                 }
             }
+        }
+        assert_eq!(cia.peek(13), Some(0));
+        for phase in [Data, Data, Sync, Data, Data] {
+            cia.tick(phase);
         }
         assert_eq!(cia.read(12), Some(0));
         assert_eq!(cia.read(13), Some(8));

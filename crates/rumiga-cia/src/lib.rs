@@ -22,6 +22,7 @@ pub struct Cia {
     ddrb: u8,
     grounded: u8,
     serial: Serial,
+    arriving: u8,
     awaiting_sync: u8,
     synced: u8,
     irq: bool,
@@ -35,7 +36,7 @@ impl Cia {
     /// Port A with undriven inputs pulled high on the bare bench.
     #[must_use]
     pub const fn port_a(&self) -> u8 {
-        (self.port | !self.direction) & !self.grounded
+        self.drive_a() & !self.grounded
     }
     pub const fn input_a(&mut self, lines: u8) {
         self.grounded = !lines;
@@ -52,6 +53,18 @@ impl Cia {
     #[must_use]
     pub const fn serial_pins(&self) -> SerialPins {
         self.serial.pins()
+    }
+
+    /// SP and CNT as driven by the shift register alone.
+    #[must_use]
+    pub const fn serial_drive(&self) -> SerialPins {
+        self.serial.drive
+    }
+
+    /// Port A as driven by its own latches. Undriven lines are released.
+    #[must_use]
+    pub const fn drive_a(&self) -> u8 {
+        self.port | !self.direction
     }
 
     /// The host contribution to KDAT, independent of the keyboard driver.
@@ -72,13 +85,13 @@ impl Cia {
         let tb = b.cnt_rise(b.cascade());
         self.terminal_events(ta, tb);
         if self.serial.sample() {
-            self.sync_event(ICR_SERIAL);
+            self.arriving = 1;
         }
     }
 
     /// UAE poll control injects a completed SDR byte without CNT pulses.
     pub const fn receive_serial_byte(&mut self, data: u8) {
-        self.serial.complete(data);
+        self.serial.load(data);
         self.sync_event(ICR_SERIAL);
     }
 
@@ -90,6 +103,17 @@ impl Cia {
         } else {
             self.awaiting_sync |= cause;
         }
+    }
+
+    // A byte clocked in by CNT passes two E data phases before the
+    // synchronizer, whatever the mask. vAmigaTS ser1 and ser4, A500 ECS
+    // photographs, read ICR three E periods after the eighth clock and still
+    // find it clear. SDR has the byte after six.
+    const fn receive_stage(&mut self) {
+        if self.arriving & 2 != 0 {
+            self.awaiting_sync |= ICR_SERIAL;
+        }
+        self.arriving = (self.arriving << 1) & 3;
     }
 
     const fn terminal_events(&mut self, ta: bool, tb: bool) {
@@ -143,12 +167,16 @@ impl Cia {
             }
             EPhase::Data => {
                 self.icr |= self.pending;
+                if self.pending & ICR_SERIAL != 0 {
+                    self.serial.deliver();
+                }
                 self.pending = self.synced;
                 self.synced = 0;
                 let [a, b] = &mut self.timers;
                 let ta = a.clock(false);
                 let tb = b.clock(b.cascade());
                 self.terminal_events(ta, tb);
+                self.receive_stage();
             }
             EPhase::Between => {}
         }

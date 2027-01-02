@@ -9,7 +9,7 @@ profile = "A500 PAL, OCS, 68000, 512 KiB Chip RAM"
 probe = "mcu"
 test = "crates/rumiga-core/tests/cia_lines.rs#keyboard_mcu_edges_reach_sdr_then_ports"
 evidence = "tools/conformance/cases/ports/README.md#workbench-entry-control"
-related = ["KBD-001"]
+related = ["KBD-001", "CIA-014"]
 first = "Synthetic MCU and wire release at 48780864 but differ at $FC1722 at 48792712. SDR $04 arrives 1269 ticks later on the wire."
 decision = "A batched synthetic KCLK trace does not establish physical pulse widths or the original self-test duration."
 next = "Use the documented private --workbench-rom run and capture held keys, power-up, reset chords and acknowledgement ordering."
@@ -17,5 +17,5 @@ close_when = "Check original sender timing independently and qualify the 40-row 
 
 [results]
 win984 = "DIFFERENT Synthetic Workbench prefix ends after 1283846 starts."
-board = "EXACT The isolated MCU receiver matches both synthetic deliveries."
+board = "DIFFERENT The isolated MCU receiver interrupts 80 ticks after both synthetic deliveries since CIA-013. It matched before."
 hardware = "UNOBSERVED No original sender or physical KCLK sample."

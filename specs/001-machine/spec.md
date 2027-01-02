@@ -49,8 +49,8 @@ Use the [review checklist](checklists/requirements.md) before approving a milest
   A scripted bus alone cannot qualify the CPU adapter. Separate a
   reference's byte-polled keyboard from a wire-level run. Compare
   both on identical code and inputs, including missed acknowledgments.
-  Given equal SDR completion ticks, require equal interrupt delivery for
-  every E phase. Only the wire source can clock external CNT timers.
+  Given equal synchronizer entry ticks, require equal interrupt delivery
+  for every E phase. Only the wire source can clock external CNT timers.
 - **SC-03 · US1–US4.** Boot the A500 populations and A600 independently.
   Pass the public conformance suite and the agreed A500/A600 private
   acceptance runs in the [matrix](verification.md#private-matrix).
