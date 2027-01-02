@@ -1,7 +1,6 @@
 """Build the unmodified FS-UAE release with dispatch and field observers only."""
 
 import hashlib
-import itertools
 import os
 import shutil
 import subprocess
@@ -11,6 +10,9 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import uae
+
 SHA256 = "f3d3cb8d3df34b0b0125c45a5a3e187ff71050be5dc8455cc4505c0380269117"
 
 
@@ -95,8 +97,11 @@ def capture(record, root, program, tail):
 
 def repeat(record, root, name, program, tail):
     first = capture(record, root, program, tail)
-    if first != capture(record, root, program, tail):
-        raise ValueError(f"{name}: unstable FS-UAE dispatch trace")
+    uae.repeat(
+        first,
+        capture(record, root, program, tail),
+        f"{name}: unstable FS-UAE dispatch trace",
+    )
     return first
 
 
@@ -107,51 +112,15 @@ def compare(record, root):
     different = False
     for name, program, tail, pc, start, _, _, handler in interrupts.entry_programs():
         first = repeat(record, root, name, program, tail)
-        rows = record.ROW.iter_unpack(first)
-        # FS-UAE does not dispatch the internal waits. Compare both visible edges.
-        for address, expected in ((pc - 6, start), (pc, handler)):
-            row = next((r for r in rows if r[0] == 0 and r[2] == address), None)
-            actual = row[5] * 4 if row else None
-            if actual != expected:
-                different = True
-                print(
-                    f"{name} DIFFERENT at {address:x}, WinUAE {expected}, FS-UAE {actual}"
-                )
+        different |= uae.call(
+            "cpu.fs_entry", name=name, cpu=first, pc=pc, start=start, handler=handler
+        )
     for name, program, tail in interrupts.programs():
         first = repeat(record, root, name, program, tail)
-        expected = list(interrupts.prelude())
-        expected.extend(
-            line
-            for line in (HERE.parent / "cases" / "interrupts" / f"{name}.txt")
-            .read_text()
-            .splitlines()
-            if " pc " in line
+        fixture = HERE.parent / "cases/interrupts" / f"{name}.txt"
+        different |= uae.call(
+            "cpu.fs_case", name=name, cpu=first, fixture=fixture.read_text()
         )
-        rows = []
-        for row in record.ROW.iter_unpack(first):
-            if row[0] != 0:
-                break
-            rows.append(row)
-            if row[2] == 0xFC0520:
-                break
-        observed = map(interrupts.dispatch, rows)
-        previous = None
-        for index, (want, actual) in enumerate(
-            itertools.zip_longest(expected, observed)
-        ):
-            if want != actual:
-                print(
-                    f"{name} DIFFERENT at dispatch {index}, previous {previous}, WinUAE {want}, FS-UAE {actual}"
-                )
-                different = True
-                break
-            previous = want
-        else:
-            print(f"{name} exact CPU dispatch stream")
-        # Independent diagnostics after divergence never change the verdict.
-        for pc in (0xFC04C0, 0xFC04FE, 0xFC0504):
-            sample = next((r for r in rows if r[2] == pc), None)
-            print(name, interrupts.dispatch(sample) if sample else f"unobserved {pc:x}")
     return int(different)
 
 

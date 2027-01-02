@@ -1,5 +1,7 @@
 """Observe the 68000 STOP latch independently of PC equality and field markers."""
 
+from uae import call
+
 
 def instrument(source):
     # The 68000 CE path uses r->ir. Never tag the EC020 dispatch loop.
@@ -20,17 +22,7 @@ def instrument(source):
 
 
 def transitions(lines):
-    edges = []
-    for line in lines:
-        if line.startswith("POLL "):
-            _, index, value = line.split()
-            index, value = int(index), int(value)
-            if value != len(edges) % 2 or (edges and index <= edges[-1]):
-                raise ValueError("Invalid STOP transition")
-            edges.append(index)
-    if not edges or edges[0] != 0:
-        raise ValueError("Missing running state at reset")
-    return edges
+    return call("boot.transitions", lines=list(lines))
 
 
 def save(root):
@@ -43,14 +35,4 @@ def save(root):
 
 
 def expand(lines, *, include_polls):
-    for line in lines:
-        if " poll " not in line:
-            yield line.strip()
-            continue
-        first, _, length, registers = line.strip().split(maxsplit=3)
-        tick, count = int(first), int(length)
-        if tick < 0 or count <= 0 or len(registers.split()) != 7:
-            raise ValueError("Malformed STOP run")
-        if include_polls:
-            for i in range(count):
-                yield f"{tick + 16 * i} poll {registers}"
+    return iter(call("boot.expand", lines=list(lines), include_polls=include_polls))

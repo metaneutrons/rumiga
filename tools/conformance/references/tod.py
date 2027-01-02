@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cold
 import denise
 import fsuae
+import uae
 
 # A500 ECS photograph, deterministic Rumiga OCS field 460, original disk SHA-256.
 CASES = {
@@ -40,25 +41,11 @@ FIELDS = range(200, 461)
 
 
 def bars(data, *, doubled=False):
-    rows = 2 if doubled else 1
-    if len(data) != rows * denise.FIELD:
-        raise ValueError("Expected a complete PAL RGB565 field")
-    word = 0
-    for start in (50, 98):
-        for line in range(start, start + 32, 4):
-            offset = (line - 26) * rows * denise.PITCH + 360 * 2
-            pixel = int.from_bytes(data[offset : offset + 2], "little")
-            if pixel not in (0x3186, 0xCE79):
-                raise ValueError(f"Unexpected bar colour {pixel:04x} at VPOS {line}")
-            word = (word << 1) | (pixel == 0xCE79)
-    return word
+    return uae.call("video.bars", data=data, doubled=doubled)
 
 
 def sample(path, field):
-    data = path.read_bytes()
-    if int.from_bytes(data[:8], "little") != field:
-        raise ValueError(f"Expected field {field} in {path}")
-    return bars(data[8:])
+    return uae.call("video.sample", data=path, field=field)
 
 
 def candidate(root, rom, disk):
@@ -90,39 +77,28 @@ def candidate(root, rom, disk):
     )
     if result.returncode:
         raise ValueError(f"{disk.stem} boot failed: {result.stderr[-1000:]}")
-    return [sample(root / f"window.{n}.bin", n) for n in FIELDS]
+    return uae.call(
+        "video.tod_samples",
+        samples=[
+            {"path": root / f"window.{field}.bin", "field": field} for field in FIELDS
+        ],
+    )
 
 
 def reference(path):
-    words = []
-    size = 2 * denise.FIELD
-    with path.open("rb") as stream:
-        stream.seek((FIELDS[0] - 1) * (4 + size))
-        for field in FIELDS:
-            if stream.read(4) != field.to_bytes(4, "little"):
-                raise ValueError(f"Expected reference marker {field} in {path}")
-            words.append(bars(stream.read(size), doubled=True))
-    return words
+    return uae.call("video.reference", path=path, start=FIELDS[0], count=len(FIELDS))
 
 
 def compare(name, label, values, observed, photo):
-    differences = [
-        (field, actual, expected)
-        for field, actual, expected in zip(FIELDS, values, observed, strict=True)
-        if actual != expected
-    ]
-    first = ""
-    if differences:
-        field, actual, expected = differences[0]
-        first = f", first {field} (Rumiga {actual:04X}, {label} {expected:04X})"
-    print(
-        name,
-        label,
-        "DIFFERENT" if differences else "EXACT",
-        f"{len(differences)}/{len(FIELDS)} different{first}",
-        f"photo hits {observed.count(photo)}, final {observed[-1]:04X}",
+    return uae.call(
+        "video.compare_tod",
+        name=name,
+        label=label,
+        values=values,
+        observed=observed,
+        photo=photo,
+        first_field=FIELDS[0],
     )
-    return bool(differences)
 
 
 def references(run, root, build, rom, disk):
@@ -141,8 +117,12 @@ def references(run, root, build, rom, disk):
             trace = root / record.reference_name(False)
             traces.append(cold.digest(trace))
             trace.unlink()
-        if traces[0] != traces[1]:
-            raise ValueError("Video observer changed FS-UAE dispatches")
+        uae.call(
+            "control.identity",
+            first=traces[0],
+            second=traces[1],
+            reason="Video observer changed FS-UAE dispatches",
+        )
         record.record(root, machine, disk, replay, pixels=True)
         yield "FS-UAE", reference(root / record.reference_name(True))
 
@@ -189,16 +169,14 @@ def main():
                 root = Path(case)
                 photo, expected, _ = CASES[name]
                 values = candidate(root, rom, disk)
-                hit = FIELDS[values.index(photo)] if photo in values else None
-                print(
-                    name,
-                    f"photo {photo:04X} first seen {hit}, hits {values.count(photo)}",
-                    f"range {min(values):04X}..{max(values):04X} final {values[-1]:04X}",
+                failed |= uae.call(
+                    "video.tod_regression",
+                    name=name,
+                    values=values,
+                    photo=photo,
+                    expected=expected,
+                    first_field=FIELDS[0],
                 )
-                failed |= hit is None or any(v >> 8 != photo >> 8 for v in values)
-                if values[-1] != expected:
-                    print(name, f"Rumiga regression, expected {expected:04X}")
-                    failed = True
                 if args.ref:
                     for label, observed in references(run, root, build, rom, disk):
                         failed |= compare(name, label, values, observed, photo)

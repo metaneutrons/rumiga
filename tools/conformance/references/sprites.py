@@ -8,8 +8,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import bitplanes
 import denise
-import disk
 import dma
+import uae
 
 EXAMPLE = "sprites"
 UNITS = ("custom",)
@@ -66,8 +66,12 @@ def observe(_name, source):
 
 def collisions(name, ref, rows, cpu):
     # Compare both guest reads even if the earlier dispatch times diverge.
-    return disk.verdict(
-        name, ref + " CLXDAT", rows[-1].split()[6:8], cpu[-1].split()[6:8]
+    return uae.call(
+        "video.collisions",
+        case=name,
+        stream=ref + " CLXDAT",
+        expected=rows,
+        actual=cpu,
     )
 
 
@@ -94,9 +98,7 @@ def compare(run, tmp, probe, fs):
         patch.object(record, "write_config", full),
         patch.object(record, "check_settings", verify),
     ):
-        # The DMA observer replaces the executable for its own captures.
-        with patch.object(run, "BINARY", run.BINARY):
-            result = dma.compare(run, tmp, probe, fs, collisions)
+        result = dma.compare(run, tmp, probe, fs, collisions=True)
         return result | denise.compare(run, tmp, fs, EXAMPLE)
 
 

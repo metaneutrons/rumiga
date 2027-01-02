@@ -35,7 +35,6 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 -I scripts/policy.py
       - run: python3 -I scripts/test-contribution-license.py
-      - run: python3 -IB tools/conformance/references/test_cases.py
       - run: python3 -IB scripts/test-findings.py
       - name: Validate conformance findings
         env:
@@ -61,6 +60,7 @@ jobs:
       - run: rustup show active-toolchain
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: python3 -IB tools/conformance/references/test_cases.py
       - run: python3 -IB scripts/findings.py check --cpu-tests
       - run: cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
       - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2.91.15

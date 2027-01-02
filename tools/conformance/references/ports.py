@@ -1,7 +1,6 @@
 """PAL A500 controller inputs, POT lines and keyboard handshake."""
 
 import argparse
-import hashlib
 import os
 import subprocess
 import sys
@@ -11,11 +10,10 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import itertools
 
-import disk
 import fsuae
 import winuae
+from uae import call, repeat as verify_repeat
 
 
 def inject(body, win):
@@ -118,33 +116,15 @@ def measure(run, tmp, fs):
                     )
                 with patch.object(run, "BINARY", tmp / "winuae"):
                     repeat = capture(run, tmp, prog, events, folder)
-                if original != repeat:
-                    raise ValueError(f"{name}: unstable {label}")
-                yield name, label, list(disk.dispatches(run.record, repeat))
+                verify_repeat(original, repeat, f"{name}: unstable {label}")
+                yield name, label, repeat
 
 
 def reads(program, rows):
-    """Absolute long MOVE.B/W to D0/D1, sampled on the next dispatch."""
-    words = program.split()
-    samples = []
-    for before, after in itertools.pairwise(rows):
-        pc = before.split()[2]
-        op = words[(int(pc, 16) - 0xFC0008) // 2]
-        # ANDI.W exercises a read-modify-write. Its flags are in
-        # the CPU stream, not a separate D0/D1 read sample.
-        if op in ("4e71", "13fc", "33fc", "0279"):
-            continue
-        if op not in ("1039", "1239", "3039", "3239"):
-            raise ValueError(f"{pc} unexpected opcode {op}")
-        reg = 6 + int(op[1] == "2")
-        mask = 0xFF if op.startswith("1") else 0xFFFF
-        samples.append(f"{pc} {int(after.split()[reg], 16) & mask:x}")
-    if not samples:
-        raise ValueError("Missing input reads")
-    return samples
+    return call("inputs.reads", program=program, rows=rows)
 
 
-def candidate(*args):
+def candidate(names, *args):
     output = subprocess.check_output(
         [
             "cargo",
@@ -160,11 +140,7 @@ def candidate(*args):
         cwd=HERE.parents[2],
         text=True,
     )
-    cases = {}
-    for line in output.splitlines():
-        name, row = line.split(" ", 1)
-        cases.setdefault(name, []).append(row)
-    return cases
+    return call("inputs.candidate", output=output, programs=names)
 
 
 def sync_measure(run, tmp, fs):
@@ -174,63 +150,52 @@ def sync_measure(run, tmp, fs):
             if label == "FS-UAE" and not folder:
                 continue
             trace = capture(run, tmp, prog, events, folder, fields=2)
-            if trace != capture(run, tmp, prog, events, folder, fields=2):
-                raise ValueError(f"{name}: unstable {label}")
-            yield name, label, list(disk.dispatches(run.record, trace))
+            verify_repeat(
+                trace,
+                capture(run, tmp, prog, events, folder, fields=2),
+                f"{name}: unstable {label}",
+            )
+            yield name, label, trace
 
 
-# The continuous-clock TOD build changes four compact rows. Pin the
-# complete ordered suite independently without duplicating all the rows.
 CONTINUOUS_TOD = winuae.CONTINUOUS_TOD
-CONTINUOUS_SHA256 = "44517d94baf0b63f81a76dc5bd5a454f758efd506ab47af001f311048e038411"
 
 
 def verify_windows(revision, suite, rows):
-    if revision == winuae.REVISION:
-        valid = (
-            rows
-            == (HERE.parent / f"cases/{suite}/windows.txt").read_text().splitlines()
-        )
-    elif suite == "sync" and revision == CONTINUOUS_TOD:
-        data = ("\n".join(rows) + "\n").encode()
-        valid = hashlib.sha256(data).hexdigest() == CONTINUOUS_SHA256
-    else:
-        raise ValueError(f"Unverified WinUAE revision {revision} for {suite}")
-    if not valid:
-        raise ValueError(
-            f"WinUAE {revision} does not reproduce the frozen {suite} windows"
-        )
+    call(
+        "inputs.verify",
+        revision=revision,
+        suite=suite,
+        rows=rows,
+        baseline=winuae.REVISION,
+        continuous=CONTINUOUS_TOD,
+        fixture=(HERE.parent / f"cases/{suite}/windows.txt").read_text(),
+    )
 
 
 def compare(run, tmp, fs, *, sync=False, polled=False):
     suite = "sync" if sync else "ports"
     mode = ["--polled-keyboard"] if polled else []
-    cases = candidate("--sync") if sync else candidate(*mode)
-    print("Keyboard", "polled" if polled else "wire")
-    floating = None if sync else candidate(*mode, "--floating")
     programs_by_name = {name: program for name, program, _, _ in programs(suite)}
-    if list(cases) != list(programs_by_name):
-        raise ValueError("Missing or reordered cases")
+    names = list(programs_by_name)
+    cases = candidate(names, "--sync") if sync else candidate(names, *mode)
+    print("Keyboard", "polled" if polled else "wire")
+    floating = None if sync else candidate(names, *mode, "--floating")
     frozen = []
     different = False
     observations = sync_measure if sync else measure
-    for name, label, expected in observations(run, tmp, fs):
-        if label == "WinUAE":
-            frozen.extend([name, *disk.compact(expected)])
-        actual = cases[name]
-        program = programs_by_name[name]
-        different |= disk.verdict(name, label + " CPU", expected, actual)
-        different |= disk.verdict(
-            name, label + " reads", reads(program, expected), reads(program, actual)
+    for name, label, trace in observations(run, tmp, fs):
+        result = call(
+            "inputs.capture",
+            name=name,
+            label=label,
+            cpu=trace,
+            program=programs_by_name[name],
+            actual=cases[name],
+            floating=None if floating is None else floating[name],
         )
-        # Secondary sensitivity run. Never replace a primary verdict.
-        if floating is not None:
-            disk.verdict(
-                name,
-                label + " floating",
-                reads(program, expected),
-                reads(program, floating[name]),
-            )
+        frozen.extend(result["window"])
+        different |= result["different"]
     verify_windows(run.REVISION, suite, frozen)
     return int(different)
 

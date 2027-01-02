@@ -1,19 +1,24 @@
 """Verify the frozen public windows using a local WinUAE reference build."""
 
 import dataclasses
-import difflib
 import shlex
 import struct
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from uae import call, repeat
+
 REVISION = "877cde8bb3df2c141b5c0847f40da7ca04b30189"
 CONTINUOUS_TOD = "984875027c38d332261809b58fafce53306f1a61"
 
-DISK_TRANSFER = "if (dmal_emu_disk(r, r->dskdat & 3, (r->dskdat & 0x100) != 0, false)) {"
+DISK_TRANSFER = (
+    "if (dmal_emu_disk(r, r->dskdat & 3, (r->dskdat & 0x100) != 0, false)) {"
+)
 
 
 def marker(kind, address="addr"):
@@ -131,39 +136,21 @@ def capture(run, tmp, binary, profile, program, tail=b""):
     with tempfile.TemporaryDirectory(dir=tmp) as path:
         root = Path(path)
         machine, disk = media(root, profile, program, tail, run.record.ADF_SIZE)
-        run.BINARY = binary
-        trace = run.capture(
-            root,
-            root,
-            machine,
-            disk,
-            run.record.Replay(None, 1, ""),
-            False,
-            run.Extra(synchronous_denise=True),
-        )
+        with patch.object(run, "BINARY", binary):
+            trace = run.capture(
+                root,
+                root,
+                machine,
+                disk,
+                run.record.Replay(None, 1, ""),
+                False,
+                run.Extra(synchronous_denise=True),
+            )
         return trace.read_bytes(), (root / "winuae.log").read_text(errors="replace")
 
 
 def window(log, name, start, count):
-    events = []
-    for line in log.splitlines():
-        if line.startswith("M2 "):
-            _, coarse, kind, address, remainder = line.split()
-            if int(remainder) % 64:
-                raise ValueError("Sub-tick observation")
-            events.append((int(coarse) + int(remainder) // 64, kind, int(address, 16)))
-    entries = [
-        i for i, (_, kind, addr) in enumerate(events) if kind == "pc" and addr == start
-    ]
-    begin = entries[2 if name == "warm" else 0]
-    end = [i for i in range(begin, len(events)) if events[i][1] == "pc"][count]
-    origin = events[begin][0] if name == "warm" else 0
-    selected = events[0 if name == "cold" else begin : end + 1]
-    result = [name]
-    for tick, kind, addr in selected:
-        if kind == "pc" or kind == "strobe" or name in ("cold", "warm"):
-            result.append(f"{tick - origin}:{kind}:{addr:x}")
-    return " ".join(result)
+    return call("cpu.window", log=log, name=name, start=start, count=count)
 
 
 def main(checkout):
@@ -183,19 +170,9 @@ def main(checkout):
         for name, profile, program, start, count in cases(run):
             plain, _ = capture(run, tmp, baseline, profile, program)
             traced, log = capture(run, tmp, tmp / "winuae", profile, program)
-            if not plain or plain != traced:
-                raise ValueError(f"{name}: observer changed full CPU trace")
+            repeat(plain, traced, f"{name}: observer changed full CPU trace")
             observed.append(window(log, name, start, count))
-    expected = (HERE / "windows.txt").read_text().splitlines()
-    if expected != observed:
-        raise SystemExit(
-            "\n".join(
-                difflib.unified_diff(
-                    expected, observed, "frozen", "observed", lineterm=""
-                )
-            )
-        )
-    print(f"{len(observed)} exact windows, full CPU traces unchanged")
+    call("control.windows", actual=observed, fixture=(HERE / "windows.txt").read_text())
 
 
 if __name__ == "__main__":

@@ -1,4 +1,42 @@
-# M2 interpreter and bus probes
+# WinUAE and FS-UAE comparisons
+
+The Python launchers prepare the experiments, verify input identities and
+capture data from the external emulators. [uae.py](uae.py) builds the
+[host evaluator](../examples/uae) with Cargo's locked dependency graph.
+The evaluator checks observer effects and ordered windows, projects the
+signals from each format and reports differences. All of this runs outside
+the hardware crates.
+
+Use these checks from the workspace root with no private media or UAE build.
+
+```sh
+cargo test --locked --example uae
+python3 -IB tools/conformance/references/test_cases.py
+```
+
+The second command also tests the Python 3.11+ adapters against the real Rust
+executable. The internal request contains JSON metadata and paths to binary
+streams. Long boot comparisons read dispatches in order and seek directly
+to the requested video checkpoints. Keep the candidate and reference at
+their recorded origins. FS-UAE cannot establish the count of STOP polls
+or individual disk grants. An unobserved signal cannot certify agreement.
+
+For live comparisons, use the WinUAE build below and a local copy of the
+[FS-UAE 3.2.35 release archive](https://github.com/FrodeSolheim/fs-uae/releases/tag/v3.2.35).
+Set `REF` to the trusted builder checkout and `ARCHIVE` to the release
+`.tar.xz`. The two interrupt suites use the same synthetic programs.
+
+```sh
+python3 -IB tools/conformance/references/interrupts.py "$REF"
+python3 -IB tools/conformance/references/fsuae.py "$REF" "$ARCHIVE"
+```
+
+The FS-UAE suite reports [known differences](../cases/interrupts/README.md)
+and exits with 1. Check the first differing event before interpreting
+totals. An invalid recording or a failed build is an error, never a match.
+See the [case catalogue](../cases/README.md) for private workloads.
+
+## M2 interpreter and bus probes
 
 [Windows](windows.txt) contains ordered `tick:kind:hex-address` tuples.
 The observations come from [WinUAE Unix 877cde8b](https://github.com/tonioni/WinUAE/tree/877cde8bb3df2c141b5c0847f40da7ca04b30189).

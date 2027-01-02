@@ -11,6 +11,14 @@ compare synthetic cold starts with WinUAE and a separate observer-only
 FS-UAE build. Keep the FS-UAE discrepancy visible. Evaluate SC-03 on the
 full workloads independently.
 
+The [UAE evaluator](../../tools/conformance/examples/uae) owns trace
+projection, comparison and diagnostics in host Rust. Python may arrange
+inputs, instrument and launch external programs and transport observations.
+Use the same recordings for both evaluators when migrating a probe. Verify
+agreement on exact and divergent cases, including the first mismatch,
+the last matching event, counts and the strict verdict. Exercise malformed
+evidence separately. Do not infer STOP polls or DMA grants from endpoints.
+
 The [Minimig device probes](../../tools/conformance/cases/rtl/README.md)
 compare CIA TOD, ICR, IRQ and Paula interrupt routing independently of
 the CPU. Keep the fixed command checkpoints separate from the strict

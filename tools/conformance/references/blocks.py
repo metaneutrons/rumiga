@@ -1,8 +1,8 @@
 """Stock Workbench disk starts and accepted writes, in recorded order."""
 
 import os
-from itertools import zip_longest
 from unittest.mock import patch
+from uae import call, source
 
 import cold
 import denise
@@ -55,100 +55,20 @@ def capture_win(run, root, machine, disk, replay, extra, log):
 
 
 def verify_dispatches(revision, digest):
-    # Unmodified recorders, same input and full 4000-field interval.
-    expected = {
-        winuae.REVISION: "e943a4361c4b21003eb2e2030ca2960443a367de696a77664253cf6e53bc814d",
-        winuae.CONTINUOUS_TOD: "94aa9d2e5e2ac0ca117d8f76d435d24a6a58995e67cb5eb0814a39a26fbef55d",
-    }
-    if revision not in expected or digest != expected[revision]:
-        raise ValueError("Unexpected WinUAE CPU trace with disk observer")
+    call("boot.verify_dispatches", revision=revision, digest=digest)
 
 
 def reads(lines):
-    header = None
-    words = []
-    for line in lines:
-        tag, *fields = line.split()
-        if tag == "START":
-            if header is not None:
-                yield header, words
-            tick, track, count, address = fields
-            header = int(tick), int(track), int(count), int(address, 16)
-            words = []
-        elif tag == "RAM" and header is not None:
-            tick, address, data = fields
-            if len(data) != 4 or not 0 <= int(data, 16) <= 65535:
-                raise ValueError(f"Bad DMA data {line}")
-            words.append((int(tick), int(address, 16), int(data, 16)))
-        else:
-            raise ValueError(f"Unexpected DMA sample {line}")
-    if header is not None:
-        yield header, words
+    rows = call("boot.reads", lines=source(lines))
+    for header, words in rows:
+        yield tuple(header), [tuple(word) for word in words]
 
 
 def compare(name, expected, actual):
     """No alignment or padding. Retired length can differ from DSKLEN."""
-    exact = total = paired = 0
-    starts = targets = lengths = 0
-    misses = [0, 0, 0]
-    for n, (ref, got) in enumerate(zip_longest(reads(expected), reads(actual)), 1):
-        total = n
-        if ref is None or got is None:
-            print(
-                name,
-                "unpaired block",
-                n,
-                "missing",
-                name if ref is None else "candidate",
-            )
-            continue
-        header, words = ref
-        candidate, writes = got
-        starts += header[0] == candidate[0]
-        targets += header[1:] == candidate[1:]
-        lengths += len(words) == len(writes)
-        paired += min(len(words), len(writes))
-        if ref == got:
-            exact += 1
-            continue
-        if header != candidate:
-            print(name, "block", n, "start", header, "candidate", candidate)
-        if len(words) != len(writes):
-            print(name, "block", n, "writes", len(words), "candidate", len(writes))
-        for col, label in enumerate(("tick", "address", "data")):
-            first = None
-            count = 0
-            for i, (a, b) in enumerate(zip(words, writes), 1):
-                if a[col] != b[col]:
-                    count += 1
-                    if first is None:
-                        first = i, a[col], b[col]
-            if count:
-                misses[col] += count
-                print(
-                    name,
-                    "block",
-                    n,
-                    label,
-                    count,
-                    "first (word, ref, candidate)",
-                    first,
-                )
-    if not total:
-        raise ValueError("Missing DMA blocks")
-    print(
-        name,
-        "exact blocks",
-        exact,
-        "of",
-        total,
-        "matching start ticks, track/length/destination, retired lengths",
-        starts,
-        targets,
-        lengths,
-        "paired writes",
-        paired,
-        "tick/address/data differences",
-        *misses,
+    return call(
+        "boot.blocks_compare",
+        name=name,
+        expected=source(expected),
+        actual=source(actual),
     )
-    return exact != total

@@ -156,17 +156,9 @@ def record_case(run, args, c, files):
             binary = record.reference_binary()
             record.record(root, machine, disk, replay)
             trace = root / record.reference_name(False)
-        # Re-read native field markers without materializing the full stream.
-        markers = []
-        with trace.open("rb") as stream:
-            while data := stream.read(record.ROW.size * 8192):
-                for f, count, *_ in record.ROW.iter_unpack(data):
-                    if f:
-                        if f != len(markers) + 1 or (markers and count < markers[-1]):
-                            raise ValueError("Lost or reordered field")
-                        markers.append(count)
-        if len(markers) != fields:
-            raise ValueError("Truncated recording")
+        from uae import call
+
+        markers = call("control.markers", trace=trace, fields=fields)
         print(
             args.case,
             args.engine,

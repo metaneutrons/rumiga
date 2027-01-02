@@ -14,6 +14,7 @@ cargo test --locked --test playfield --test bitplane_bus --test bitplanes
 cargo test --locked --test shifters --test video --test denise
 cargo test --locked --test sprite_slots --test sprite_mixer --test sprites
 cargo test --locked --test joy --test pot --test ports --test inputs
+cargo test --locked --example uae
 python3 -IB tools/conformance/references/test_cases.py
 cargo test --locked --workspace
 cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf

@@ -14,10 +14,10 @@ sys.path.insert(0, str(HERE))
 
 import boot
 import cold
-import disk
 import ports
 import stop
 import winuae
+from uae import call
 
 MCU = "kbmcu/keyboard_mcu_6500_1"
 WINDOW = cold.CASES / "ports/keyboard-mcu.txt"
@@ -80,20 +80,7 @@ def observe(name, source):
 
 
 def events(log):
-    loaded = False
-    rows = []
-    for line in log:
-        if line.startswith("KT "):
-            _, tick, kind, value = line.split()
-            if kind == "load":
-                if value != "1" or rows:
-                    raise ValueError("Unexpected keyboard type or late MCU reset")
-                loaded = True
-            else:
-                rows.append(f"{tick} {kind} {value}")
-    if not loaded or not any(" edge " in row for row in rows):
-        raise ValueError("Missing A500 MCU load or KCLK transitions")
-    return rows
+    return call("inputs.events", lines=list(log))
 
 
 def capture(run, root, machine, adf, kb, fields):
@@ -106,8 +93,12 @@ def capture(run, root, machine, adf, kb, fields):
     digest = cold.digest(plain)
     with patch.object(run, "BINARY", root / "winuae"):
         trace = run.capture(root, root, machine, adf, replay, False, extra)
-    if cold.digest(trace) != digest:
-        raise ValueError("Keyboard observers changed the CPU recording")
+    call(
+        "control.identity",
+        first=digest,
+        second=cold.digest(trace),
+        reason="Keyboard observers changed the CPU recording",
+    )
     log = (root / "winuae.log").read_text(errors="replace").splitlines()
     if f"Loaded 6500-1/6570-036 KB MCU ROM '{kb}'" not in log:
         raise ValueError("WinUAE did not load the requested keyboard ROM")
@@ -118,17 +109,14 @@ def public(run, root, kb):
     program = next(p for name, p, *_ in ports.programs() if name == "serialirq")
     machine, adf = winuae.media(root, run.A500, program, b"", run.record.ADF_SIZE)
     trace, observed, _ = capture(run, root, machine, adf, kb, 1)
-    rows = list(disk.dispatches(run.record, trace.read_bytes()))
+    rows = call("disk.dispatches", cpu=trace)
     reads = ports.reads(program, rows)
-    print("Synthetic MCU", *reads)
-    if observed != WINDOW.read_text().splitlines() or reads != [
-        "fc1014 4",
-        "fc101a 88",
-        "fc219c 2",
-        "fc21a2 88",
-    ]:
-        raise ValueError("Unexpected keyboard window\n" + "\n".join(observed))
-    print("Exact KCLK, SDR, IRQ, PORTS and handshake window")
+    call(
+        "inputs.mcu",
+        reads=reads,
+        observed=observed,
+        fixture=WINDOW.read_text().splitlines(),
+    )
 
 
 def workbench(run, root, kb):
@@ -140,10 +128,11 @@ def workbench(run, root, kb):
     trace, observed, edges = capture(run, root, machine, adf, kb, fields)
     for row in observed:
         print(row)
-    limit = boot.end_tick(run.record, trace, fields, "WinUAE")
+    limit = boot.end_tick(trace, fields, "WinUAE")
     empty = root / "empty.input"
     empty.write_text("rumiga.input-recording.v1\n")
-    with tempfile.TemporaryFile(mode="w+") as candidate:
+    output = root / "dispatch.txt"
+    with output.open("w") as candidate:
         subprocess.run(
             [
                 "cargo",
@@ -165,15 +154,7 @@ def workbench(run, root, kb):
             stdout=candidate,
             check=True,
         )
-        candidate.seek(0)
-        with trace.open("rb") as stream:
-            fmt = run.record.ROW
-            rows = (
-                r
-                for b in iter(lambda: stream.read(4096 * fmt.size), b"")
-                for r in fmt.iter_unpack(b)
-            )
-            return int(boot.compare(rows, candidate, limit, "WinUAE", edges))
+    return int(boot.compare_file(trace, output, limit, "WinUAE", edges))
 
 
 def main():

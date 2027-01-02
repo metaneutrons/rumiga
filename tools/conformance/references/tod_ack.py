@@ -11,6 +11,7 @@ sys.path.insert(0, str(HERE))
 import fsuae
 import interrupts
 import winuae
+from uae import call
 
 
 def programs():
@@ -27,15 +28,7 @@ def programs():
 
 
 def entries(record, cpu):
-    result = []
-    for row in record.ROW.iter_unpack(cpu):
-        if row[0]:
-            break
-        if row[2] in (0xFC033A, 0xFC0338):
-            result.append(interrupts.dispatch(row))
-        if row[2] == 0xFC0338:
-            return result
-    raise ValueError("Missing terminal branch after TOD handler")
+    return call("cpu.entries", cpu=cpu)
 
 
 def rotate(name, source):
@@ -66,10 +59,9 @@ def measure(run, root, *, fs, control):
                 ("FS-UAE", fsuae.repeat(run.record, root, name, program, tail))
             )
         for label, trace in samples:
-            rows = entries(run.record, trace)
-            match = rows == expected
-            print(name, label, "EXACT" if match else "DIFFERENT", *rows, sep=" | ")
-            different |= not match
+            different |= call(
+                "cpu.ack", cpu=trace, expected=expected, label=label, name=name
+            )
     return int(different)
 
 

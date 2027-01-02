@@ -16,9 +16,9 @@ import blocks
 import cold
 import denise
 import fsuae
-import interrupts
 import stop
 import winuae
+from uae import call, source
 
 
 def observe(name, source):
@@ -83,151 +83,41 @@ def capture_win(run, root, machine, replay, video):
     return trace, pixels if video else None
 
 
-def end_tick(record, path, fields, label):
-    record.check_trace(path, fields, label)
-    with path.open("rb") as stream:
-        stream.seek(-record.ROW.size, os.SEEK_END)
-        row = record.ROW.unpack(stream.read())
-    print(label, "MEASURED", fields, "markers", row[1], "records", cold.digest(path))
-    return row[5] * 4
+def end_tick(path, fields, label):
+    count, tick = call("control.end", trace=path, fields=fields)
+    print(label, "MEASURED", fields, "markers", count, "records", cold.digest(path))
+    return tick
 
 
 def compare(rows, candidate, limit, label, edges=None):
-    """Compare dispatches up to the reference's exclusive last marker."""
-    previous = None
-    count = field = recorded = polls = 0
-    bad_starts = bad_polls = 0
-    if label == "WinUAE" and edges is None:
-        raise ValueError("Missing WinUAE STOP observations")
-    candidate = stop.expand(candidate, include_polls=edges is not None)
-    changes = iter(edges or ())
-    if edges is not None and next(changes, None) != 0:
-        raise ValueError("Missing running state at reset")
-    change = next(changes, None)
-    stopped = False
-    last = None
-    for row in rows:
-        if row[0]:
-            if row[0] != field + 1 or row[1] != recorded:
-                raise ValueError("Lost or reordered field")
-            field = row[0]
-            continue
-        # WinUAE can emit a dispatch on the tick of the closing marker.
-        # It counts towards that marker, outside the interval under test.
-        if change == recorded:
-            stopped = not stopped
-            change = next(changes, None)
-        recorded += 1
-        if row[5] * 4 >= limit:
-            continue
-        expected = interrupts.dispatch(row)
-        if stopped:
-            if (
-                last is None
-                or row[3] != 0x4E72
-                or last[2:4] != row[2:4]
-                or row[5] - last[5] != 4
-            ):
-                raise ValueError(f"{label} invalid STOP poll at row {recorded - 1}")
-            expected = expected.replace(" pc ", " poll ", 1)
-        last = row
-        actual = next(candidate, "")
-        if expected != actual:
-            # Stay at the declared origin. Retain the first mismatch.
-            # Register differences can be counted only while the same
-            # tick, event kind and PC continue to pair one-to-one.
-            aligned = expected.split(maxsplit=3)[:3] == actual.split(maxsplit=3)[:3]
-            if not (bad_starts or bad_polls) or not aligned:
-                print(
-                    label,
-                    "timeline diverged after"
-                    if bad_starts or bad_polls
-                    else "DIFFERENT after",
-                    count,
-                    "starts",
-                    f"and {polls} STOP polls"
-                    if edges is not None
-                    else "(STOP polls unobserved)",
-                    "in field",
-                    field,
-                    "previous",
-                    previous,
-                    "reference",
-                    expected,
-                    "candidate",
-                    actual or "END",
-                )
-            if not aligned:
-                return True
-            if stopped:
-                bad_polls += 1
-            else:
-                bad_starts += 1
-        previous = actual
-        if stopped:
-            polls += 1
-        else:
-            count += 1
-    if change is not None:
-        raise ValueError(f"{label} STOP transition outside CPU recording")
-    extra = next(candidate, "")
-    if extra and int(extra.split()[0]) < limit:
-        print(label, "DIFFERENT after", count, "starts, extra candidate", extra)
-        return True
-    if bad_starts or bad_polls:
-        print(
-            label,
-            "DIFFERENT register rows",
-            bad_starts,
-            "of",
-            count,
-            "starts,",
-            f"{bad_polls} of {polls} STOP polls"
-            if edges is not None
-            else "STOP polls unobserved",
-        )
-        return True
-    print(
-        label,
-        "EXACT",
-        count,
-        "starts",
-        f"and {polls} STOP polls" if edges is not None else "(STOP polls unobserved)",
+    """Compare a small synthetic CPU trace through the Rust evaluator."""
+    return call(
+        "boot.compare",
+        rows=list(rows),
+        candidate=list(candidate),
+        limit=limit,
+        label=label,
+        edges=edges,
     )
-    return False
 
 
-def compare_video(output, paths, fields):
-    data = output.read_bytes()
-    number = int.from_bytes(data[:8], "little")
-    if number != fields or len(data) != 8 + denise.FIELD:
-        print("Video DIFFERENT, expected complete window", fields, "got", number)
-        return True
-    dots = data[8:]
-    pitch = denise.PITCH
-    actual = b"".join(dots[i : i + pitch] * 2 for i in range(0, len(dots), pitch))
-    different = False
-    for name, path in paths.items():
-        with path.open("rb") as stream:
-            stream.seek((fields - 1) * (4 + denise.FIELD * 2))
-            if int.from_bytes(stream.read(4), "little") != fields:
-                raise ValueError(f"{name} missing or interlaced field")
-            different |= bool(
-                denise.verdict(
-                    f"RGB565 field {number}",
-                    name,
-                    stream.read(denise.FIELD * 2),
-                    actual,
-                )
-            )
-    return different
+def compare_file(trace, candidate, limit, label, edges=None):
+    """Stream a recorded CPU trace and candidate dispatch file in Rust."""
+    return call(
+        "boot.compare_file",
+        trace_path=Path(trace),
+        candidate_path=Path(candidate),
+        limit=limit,
+        label=label,
+        edges=edges,
+    )
+
+
+compare_video = denise.compare_video
 
 
 def check_pins(label, pc, d0):
-    # After MOVE.B CIAA_PRA,D0 at $FC0036. Track zero, not ready,
-    # no change pending and writable. Do not infer this from a config file.
-    if pc != 0xFC003C or d0 & 0x3C != 0x2C:
-        raise ValueError(f"{label} unexpected DF0 status at {pc:x}: {d0:x}")
+    call("boot.check_pins", label=label, pc=pc, d0=d0)
 
 
 def verify_drive(run, root, extra=None):
@@ -245,83 +135,27 @@ def verify_drive(run, root, extra=None):
         else:
             label = "WinUAE"
             trace = run.capture(path, path, machine, disk, replay, False, extra)
-        with trace.open("rb") as stream:
-            stream.seek(7 * record.ROW.size)
-            row = record.ROW.unpack(stream.read(record.ROW.size))
-        check_pins(label, row[2], row[13])
+        call("boot.check_pins", label=label, trace=trace)
 
 
 def first_read(log):
-    # WinUAE 877cde8b DISK_start, stock case. Preserve the verdict
-    # independently of the earlier CPU and later video comparisons.
-    expected = (
-        "disk 1 tick 97757880 field 172 Some(Read) words 7358 address 6b14 track 0"
-    )
-    actual = next((s for s in log.splitlines() if s.startswith("disk ")), None)
-    if actual != expected:
-        print(
-            "WinUAE first DMA start DIFFERENT", expected, "candidate", actual or "END"
-        )
-        return True
-    print("WinUAE first DMA start EXACT", actual)
-    return False
+    return call("boot.first_read", log=log)
 
 
 def first_words(stream):
-    _, words = next(blocks.reads(stream), (None, []))
-    return [f"RAM {tick} {address:x} {word:04x}" for tick, address, word in words]
+    return call("boot.first_words", lines=source(stream))
 
 
 def compare_read(expected, actual):
-    def split(rows):
-        bus, values = [], []
-        for line in rows:
-            tag, tick, address, word = line.split()
-            if tag != "RAM" or len(word) != 4 or not 0 <= int(word, 16) <= 0xFFFF:
-                raise ValueError(f"Bad DMA sample {line}")
-            bus.append(f"RAM {tick} {address}")
-            values.append(word)
-        return bus, values
-
-    want_bus, want_data = split(expected)
-    got_bus, got_data = split(actual)
-    bus_diff = compare_column("RAM", want_bus, got_bus)
-    data_diff = compare_column("data", want_data, got_data)
-    if data_diff and len(want_data) == len(got_data) >= 2:
-        # Diagnostic only. Check both directions across word boundaries,
-        # without altering the strict comparison or accepting a short read.
-        ref = "".join(f"{int(word, 16):016b}" for word in want_data)
-        got = "".join(f"{int(word, 16):016b}" for word in got_data)
-        for label, left, right in (("candidate", got, ref), ("reference", ref, got)):
-            if left[1:] == right[:-1]:
-                print(
-                    f"{label} leads with one extra bit, {len(ref) - 1} overlapping bits match"
-                )
-    return bus_diff or data_diff
+    return call("boot.compare_read", expected=list(expected), actual=list(actual))
 
 
-def compare_column(label, expected, actual):
-    common = min(len(expected), len(actual))
-    differences = [i for i in range(common) if expected[i] != actual[i]]
-    if not differences and len(expected) == len(actual):
-        print(f"WinUAE first DMA {label} EXACT", common)
-        return False
-    i = differences[0] if differences else common
-    print(
-        f"WinUAE first DMA {label} DIFFERENT word",
-        i + 1,
-        expected[i] if i < len(expected) else "END",
-        "candidate",
-        actual[i] if i < len(actual) else "END",
-        "mismatched pairs",
-        len(differences),
-        "of",
-        common,
-        "lengths",
-        len(expected),
-        len(actual),
+def compare_first_block(expected, actual):
+    return call(
+        "boot.compare_first_block",
+        expected=source(expected),
+        actual=source(actual),
     )
-    return True
 
 
 def measure(
@@ -374,15 +208,15 @@ def measure(
                 env["RUMIGA_DISK_LOG"] = str(logs["FS-UAE"])
             with patch.dict(os.environ, **env):
                 record.record(tapped, machine, disk, replay)
-            if cold.digest(tapped / record.reference_name(False)) != cold.digest(
-                traces["FS-UAE"]
-            ):
-                raise ValueError("Observers changed FS-UAE dispatches")
+            call(
+                "control.identity",
+                first=cold.digest(tapped / record.reference_name(False)),
+                second=cold.digest(traces["FS-UAE"]),
+                reason="Observers changed FS-UAE dispatches",
+            )
             record.record(root, machine, disk, replay, pixels=True)
             windows["FS-UAE"] = root / record.reference_name(True)
-    limits = {
-        name: end_tick(record, path, fields, name) for name, path in traces.items()
-    }
+    limits = {name: end_tick(path, fields, name) for name, path in traces.items()}
     limit = max(limits.values())
     output = root / "dispatch.txt"
     with output.open("wb") as stream:
@@ -413,33 +247,23 @@ def measure(
     if stock and not result.returncode:
         captured = root / "window.dma"
         for name, log in logs.items():
-            with log.open() as expected, captured.open() as actual:
-                dma_difference |= blocks.compare(name, expected, actual)
+            dma_difference |= blocks.compare(name, log, captured)
             if name == "WinUAE":
-                with log.open() as expected, captured.open() as actual:
-                    dma_difference |= compare_read(
-                        first_words(expected), first_words(actual)
-                    )
+                dma_difference |= compare_first_block(log, captured)
     return check(
-        record, root, traces, windows, limits, fields, stock, video, result.returncode
+        root, traces, windows, limits, fields, stock, video, result.returncode
     ) or int(dma_difference)
 
 
-def check(record, root, traces, windows, limits, fields, stock, video, status):
+def check(root, traces, windows, limits, fields, stock, video, status):
     different = False
     output = root / "dispatch.txt"
     for name, path in traces.items():
-        with path.open("rb") as ref, output.open() as actual:
-            rows = (
-                row
-                for data in iter(lambda: ref.read(record.ROW.size * 4096), b"")
-                for row in record.ROW.iter_unpack(data)
-            )
-            edges = None
-            if name == "WinUAE":
-                with (root / "stop.txt").open() as log:
-                    edges = stop.transitions(log)
-            different |= compare(rows, actual, limits[name], name, edges)
+        edges = None
+        if name == "WinUAE":
+            with (root / "stop.txt").open() as log:
+                edges = stop.transitions(log)
+        different |= compare_file(path, output, limits[name], name, edges)
     if video and not status:
         window = root / "window.bin"
         if stock:

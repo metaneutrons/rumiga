@@ -1,9 +1,6 @@
 """DF0 cold CPU and RAM probes. No external input except the eject case."""
 
 import argparse
-import difflib
-import itertools
-import os
 import subprocess
 import sys
 import tempfile
@@ -11,8 +8,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import interrupts
+import dma
 import winuae
+from uae import call
 
 
 def programs():
@@ -134,156 +132,28 @@ def observer_fs(src):
         path.write_text(s.replace(key, key + code))
 
 
-def capture(run, tmp, name, prog, binary, initial=None):
-    record = run.record
-    with tempfile.TemporaryDirectory(dir=tmp) as path:
-        root = Path(path)
-        machine, disk = winuae.media(root, run.A500, prog, b"", record.ADF_SIZE)
-        replay = (
-            record.Replay(None, 2, "", swaps=((1, 0),))
-            if name == "eject"
-            else record.Replay(None, 2 if name == "latches" else 1, "")
-        )
-        if binary:
-            run.BINARY = binary
-            trace = run.capture(
-                root,
-                root,
-                machine,
-                disk,
-                replay,
-                False,
-                run.Extra(synchronous_denise=True),
-            )
-            log = (root / "winuae.log").read_text(errors="replace")
-        else:
-            sink = root / "disk.log"
-            os.environ["RUMIGA_DISK_LOG"] = str(sink)
-            try:
-                record.record(root, machine, disk, replay)
-            finally:
-                del os.environ["RUMIGA_DISK_LOG"]
-            trace = root / record.reference_name(False)
-            log = sink.read_text() if sink.exists() else ""
-        events = [
-            l[3:]
-            for l in log.splitlines()
-            if l.startswith("DF ") and not l.startswith("DF 0 ")
-        ]
-        bus = []
-        requests = []
-        first = None
-        for event in events:
-            tick, kind, value = event.split()
-            if kind in ("motion", "start"):
-                if first is None:
-                    first = int(value, 16)
-                print(
-                    name,
-                    "WinUAE" if binary else "FS-UAE",
-                    kind,
-                    tick,
-                    "cell",
-                    int(value, 16),
-                )
-            elif kind == "irq":
-                mask = int(value, 16)
-                if mask & 0x1020:
-                    requests.append(f"{tick} request {mask & 0x1020:x}")
-                if mask & 2:
-                    bus.append(f"{tick} irq 2")
-            else:
-                bus.append(event)
-        if initial is not None and first != initial:
-            raise ValueError(
-                f"{name}: expected initial cell {initial}, observed {first}"
-            )
-        return trace.read_bytes(), bus, requests
-
-
-def dispatches(record, cpu):
-    for row in record.ROW.iter_unpack(cpu):
-        if row[0]:
-            continue
-        yield interrupts.dispatch(row)
-        if row[3] == 0x60FE:
-            return
-    raise ValueError("Missing terminal branch")
-
-
-def compact(rows):
-    # Reconstructible runs of consecutive NOPs with identical registers.
-    prev = None
-    last, address, saved = 0, 0, []
-    count = 0
-    for row in rows:
-        t, _, pc, *regs = row.split()
-        if prev and (
-            int(t) - last != 16 or int(pc, 16) - address != 2 or regs != saved
-        ):
-            yield f"{count} {prev}"
-            count = 0
-        if not count:
-            prev = row
-        last, address, saved = int(t), int(pc, 16), regs
-        count += 1
-    yield f"{count} {prev}"
-
-
-def verdict(case, stream, expected, actual):
-    mismatch = [
-        i for i, (a, b) in enumerate(itertools.zip_longest(expected, actual)) if a != b
-    ]
-    if not mismatch:
-        print(case, stream, "EXACT", len(actual), flush=True)
-        return False
-    i = mismatch[0]
-    print(
-        case,
-        stream,
-        "DIFFERENT",
-        len(mismatch),
-        "first",
-        i,
-        "previous",
-        actual[max(i - 1, 0) : i],
-        "reference",
-        expected[i : i + 1],
-        "candidate",
-        actual[i : i + 1],
-        flush=True,
+def capture(run, tmp, name, prog, binary):
+    replay = (
+        run.record.Replay(None, 2, "", swaps=((1, 0),))
+        if name == "eject"
+        else run.record.Replay(None, 2 if name == "latches" else 1, "")
     )
-    return True
+    return dma.capture(run, tmp, prog, binary, drive=True, replay=replay)
 
 
-def candidate(*args):
-    raw = subprocess.check_output(
+def _candidate_output(*args):
+    return subprocess.check_output(
         ["cargo", "run", "--locked", "--quiet", "--example", "df0", "--", *args],
         text=True,
         cwd=HERE.parents[2],
     )
-    angle, *lines = raw.splitlines()
-    initial = int(angle.removeprefix("cell "))
-    traces = {}
-    for line in lines:
-        case, row = line.split(" ", 1)
-        cpu, events, requests = traces.setdefault(case, ([], [], []))
-        if " request " in row:
-            requests.append(row)
-        else:
-            (cpu if " pc " in row else events).append(row)
-    return initial, traces
 
 
 def compare(run, tmp, fs=None, *, buffered=False):
-    # Both cold inputs are fixed before executing the references.
     args = ["--buffered"] if buffered else []
     print("DD reader", "buffered" if buffered else "spindle")
-    cell, win_cases = candidate(*args)
-    if fs:
-        index, fs_cases = candidate("--index", *args)
-        if fs_cases.keys() != win_cases.keys():
-            raise ValueError("Different candidate program sets")
+    win_output = _candidate_output(*args)
+    fs_output = _candidate_output("--index", *args) if fs else None
     run.verify_build()
     base = run.BINARY
     print("WinUAE baseline", run.record.digest(base))
@@ -293,69 +163,38 @@ def compare(run, tmp, fs=None, *, buffered=False):
             print("FS-UAE binary", run.record.digest(run.record.reference_binary()))
     winuae.instrument(Path(run.OUT), tmp, observe, ("disk", "custom"))
     print("WinUAE observer", run.record.digest(tmp / "winuae"))
-    different = False
+    observations = []
     for name, prog in programs():
-        cpu, _, _ = capture(run, tmp, name, prog, base)
-        if name == "eject":
-            marker = next(r for r in run.record.ROW.iter_unpack(cpu) if r[0] == 1)
-            if marker[5] * 4 != 564784:
-                raise ValueError("Unexpected eject field origin")
-        tapped, bus, edges = capture(run, tmp, name, prog, tmp / "winuae", cell)
-        if cpu != tapped:
-            raise ValueError("Observer changed dispatches")
-        rows = list(dispatches(run.record, cpu))
-        measured = [*compact(rows), *bus]
-        frozen = (HERE.parent / "cases/disk" / (name + ".txt")).read_text().splitlines()
-        if measured != frozen:
-            raise ValueError("\n".join(difflib.unified_diff(frozen, measured)))
-        dispatch, events, requests = win_cases.pop(name)
-        # Native recorder runs to the next field, the guest ends at BRA.S.
-        terminal = int(rows[-1].split()[0])
-        edges = [row for row in edges if int(row.split()[0]) <= terminal]
-        if edges or requests:
-            different |= verdict(name, "WinUAE VERTB/DSKSYN", edges, requests)
-        different |= verdict(name, "WinUAE CPU", rows, dispatch)
-        if name != "eject":
-            different |= verdict(name, "WinUAE disk", bus, events)
-        elif bus or events:
-            raise ValueError("Unexpected DMA during eject")
-        else:
-            different |= verdict(
-                name, "WinUAE CIA-A", rows[-1].split()[6:8], dispatch[-1].split()[6:8]
-            )
+        cpu, _ = capture(run, tmp, name, prog, base)
+        tapped, win_log = capture(run, tmp, name, prog, tmp / "winuae")
+        observation = {
+            "name": name,
+            "baseline": cpu,
+            "win_trace": tapped,
+            "win_log": win_log,
+            "frozen": (HERE.parent / "cases/disk" / (name + ".txt"))
+            .read_text()
+            .splitlines(),
+        }
         if fs:
             run.record.OUT = fs / "plain"
-            cpu, _, _ = capture(run, tmp, name, prog, None)
+            fs_cpu, _ = capture(run, tmp, name, prog, None)
             run.record.OUT = fs
-            dispatch, events, _ = fs_cases.pop(name)
-            repeat, fsbus, _ = capture(run, tmp, name, prog, None, index)
-            if name != "eject" and not fsbus:
-                raise ValueError("Missing FS-UAE DSKLEN probe")
-            if cpu != repeat:
-                raise ValueError(f"{name}: unstable FS-UAE dispatches")
-            other = list(dispatches(run.record, cpu))
-            if name == "eject":
-                different |= verdict(
-                    name,
-                    "FS-UAE CIA-A",
-                    other[-1].split()[6:8],
-                    dispatch[-1].split()[6:8],
-                )
-            different |= verdict(name, "FS-UAE CPU", other, dispatch)
-            selected = [l for l in events if l.split()[1] in ("len", "ram")]
-            if name != "eject":
-                different |= verdict(name, "FS-UAE DSKLEN/RAM", fsbus, selected)
-            print(
-                name,
-                "FS-UAE grants UNOBSERVED",
-                "terminal registers",
-                other[-1],
-                "candidate",
-                dispatch[-1],
+            fs_repeat, fs_log = capture(run, tmp, name, prog, None)
+            observation.update(
+                fs_baseline=fs_cpu,
+                fs_trace=fs_repeat,
+                fs_log=fs_log,
             )
-    if win_cases:
-        raise ValueError(f"Unknown candidate cases {list(win_cases)}")
-    return int(different)
+        observations.append(observation)
+    return int(
+        call(
+            "disk.df0.compare",
+            win_output=win_output,
+            fs_output=fs_output,
+            observations=observations,
+        )
+    )
 
 
 def main():

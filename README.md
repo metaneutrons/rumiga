@@ -84,10 +84,29 @@ command reports the same differences and exits with 0. Exit 2 indicates
 a setup or evidence error. Use `--replay` with a saved `minimig.txt` to
 repeat the comparison without Icarus.
 
+### Compare WinUAE and FS-UAE recordings
+
+The [Rust evaluator](tools/conformance/examples/uae) compares CPU starts,
+interrupts, DMA, input events and raw RGB565 pixels. It reports the first
+difference even if the two machines later agree. For example, FS-UAE exposes
+the endpoints of a STOP interval. The report marks the intervening polls
+as unobserved.
+
+Run the evaluator tests offline, then check the capture adapters.
+
+```sh
+cargo test --locked --example uae
+python3 -IB tools/conformance/references/test_cases.py
+```
+
+For [live measurements](tools/conformance/references/README.md), Python 3.11+
+builds and instruments the references, runs the probes and passes their
+recordings to Rust. The adapter tests use synthetic data and need no emulator
+installation or private media.
+
 ### Check the workspace
 
-The Rust suite runs without Python. The findings tools and UAE reference
-scripts still use Python 3.11 or newer.
+The Rust suite runs without Python. The findings tools use Python 3.11+.
 
 ```sh
 cargo test --locked --workspace

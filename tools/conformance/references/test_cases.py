@@ -42,8 +42,7 @@ M3 11008 bus dff01e
 M3 11384 bus dff01e"""
 
         def check(text, value=0):
-            events = [line.split() for line in text.splitlines()]
-            interrupts.check_intreq(cpu, events, 11384, value)
+            interrupts.check_intreq(cpu, text, 11384, value)
 
         check(log)
         with self.assertRaisesRegex(ValueError, "edges"):
@@ -112,6 +111,28 @@ class BootTests(unittest.TestCase):
             for invalid in ([], first[1:], first + ["RAM 21 1002 12345"]):
                 with self.assertRaises(ValueError):
                     blocks.compare("test", invalid, invalid)
+
+    def test_native_boot_trace_rejects_bad_counts_and_truncated_rows(self):
+        cold.TARGET.mkdir(exist_ok=True)
+        with (
+            tempfile.TemporaryDirectory(dir=cold.TARGET) as tmp,
+            patch("sys.stdout", new_callable=io.StringIO),
+        ):
+            trace = Path(tmp) / "trace.bin"
+            candidate = Path(tmp) / "candidate.txt"
+            row = struct.pack("<29I", 0, 0, 8, 0, 0, 8, *([0] * 23))
+            marker = struct.pack("<29I", 1, 1, 0, 0, 0, 20, *([0] * 23))
+            trace.write_bytes(row + marker)
+            candidate.write_text("32 pc 8 0 0 0 0 0 0\n")
+            limit = boot.end_tick(trace, 1, "WinUAE")
+            self.assertEqual(limit, 80)
+            self.assertFalse(boot.compare_file(trace, candidate, limit, "WinUAE", [0]))
+            candidate.write_text("36 pc 8 0 0 0 0 0 0\n")
+            self.assertTrue(boot.compare_file(trace, candidate, limit, "WinUAE", [0]))
+            for invalid in [b"", marker, row + marker[:-1], row + row + marker]:
+                trace.write_bytes(invalid)
+                with self.assertRaises(ValueError):
+                    boot.end_tick(trace, 1, "WinUAE")
 
     def test_compare_orders_markers_and_respects_end_tick(self):
         row = [0] * 29
@@ -496,6 +517,7 @@ class VideoTests(unittest.TestCase):
 
     def test_field_framing(self):
         field = b"probe\n" + bytes(denise.FIELD)
+        sample = [("probe", "WinUAE", b"\x01\0\0\0" + bytes(denise.FIELD * 2))]
         for data in (field[:-1], field + b"!", b"wrong\n" + field):
             with (
                 patch.object(
@@ -503,7 +525,7 @@ class VideoTests(unittest.TestCase):
                 ),
                 self.assertRaises(ValueError),
             ):
-                list(denise.candidate(data))
+                denise.compare_fields(data, "denise", None, sample)
 
 
 class CaseTests(unittest.TestCase):

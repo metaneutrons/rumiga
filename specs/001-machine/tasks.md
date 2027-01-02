@@ -15,7 +15,7 @@ reviewed changes. [Verification](verification.md) defines the tests.
 
 ## M2 CPU decision
 
-- [x] T007 [US2] Add exact and deliberately corrupted streams in `tools/conformance/tests/compare.rs`. Implement first-difference reporting in `tools/conformance/src/compare.rs` and public timing probes in `tools/conformance/references/`.
+- [x] T007 [US2] Add exact and deliberately corrupted streams in `tools/conformance/tests/compare.rs`. Implement first-difference reporting in `tools/conformance/src/compare.rs` and evaluate public timing probes in `tools/conformance/examples/uae/`.
 - [x] T008 [US2] Implement the synthetic rollover fixture in `crates/rumiga-core/tests/bus.rs` and real refresh and Copper contention probes in `crates/rumiga-agnus/tests/slots.rs` with the arbiter in `crates/rumiga-agnus/src/lib.rs`.
 - [x] T009 [US2] Audit and pin the interpreter in `crates/rumiga-cpu/Cargo.toml`. Exercise access, wait and poll callbacks in `crates/rumiga-cpu/tests/edges.rs` against original programs in `tools/conformance/roms/`.
 - [x] T010 [US2] Connect the adapter in `crates/rumiga-cpu/src/lib.rs` and `crates/rumiga-core/src/cpu_bus.rs`. Prove 68000 contention and EC020 fetch/cache timing including a split cycle.
@@ -23,7 +23,7 @@ reviewed changes. [Verification](verification.md) defines the tests.
 
 ## M3 Classic boards
 
-- [x] T012 [US4] Extend the independent reference adapters to cold workload runs under `tools/conformance/references/`. Freeze public probes, input manifests, required streams and unseen workload identities under `tools/conformance/cases/`. See [case definitions](../../tools/conformance/cases/README.md).
+- [x] T012 [US4] Extend the independent reference adapters to cold workload runs under `tools/conformance/references/`. Stream CPU and DMA comparisons in the Rust host evaluator. Check parity with the previous Python evaluator before retiring it. Freeze public probes, input manifests, required streams and unseen workload identities under `tools/conformance/cases/`. See [case definitions](../../tools/conformance/cases/README.md).
 - [x] T013 [US2] Test E, TOD, timer, FIFO and IRQ edges in `crates/rumiga-cia/src/lib.rs` and `crates/rumiga-paula/src/lib.rs`. Wire their board-level handshakes in `crates/rumiga-core/src/io.rs` and `crates/rumiga-core/src/fabric.rs`. Verify live and replayed Minimig comparisons in `tools/conformance/src/rtl/comparison.rs` against the previous adapter before retiring it.
 - [x] T014 [US2] Model rotation and media writes in `crates/rumiga-floppy/src/lib.rs`. Exercise DMA, eject and completion in `crates/rumiga-core/tests/disk.rs`. Retain [open timing differences](../../tools/conformance/cases/disk/README.md) for qualification.
 - [x] T015 [US4] Exercise OCS fetch, Copper, Blitter and sprite collisions in `crates/rumiga-agnus/src/` and `crates/rumiga-denise/src/`. Connect keyboard, mouse and drive signals. Check CIA serial lines, timer sources and interrupt phases in `crates/rumiga-core/tests/cia_lines.rs` and mid-byte restore in `crates/rumiga-core/tests/ports.rs`.

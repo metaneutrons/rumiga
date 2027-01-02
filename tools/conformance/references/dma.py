@@ -1,4 +1,4 @@
-"""Shared cold PAL DMA comparison for chip bus fixtures."""
+"""Shared cold PAL DMA reference captures and comparisons."""
 
 import argparse
 import os
@@ -6,50 +6,47 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-import disk
 import winuae
+from uae import call
 
 
-def capture(run, tmp, prog, binary):
+def capture(run, tmp, prog, binary, *, drive=False, replay=None):
+    """Retain the native trace in the suite's temporary directory, not in RAM."""
     record = run.record
     with tempfile.TemporaryDirectory(dir=tmp) as path:
         root = Path(path)
         machine, adf = winuae.media(root, run.A500, prog, b"", record.ADF_SIZE)
-        replay = record.Replay(None, 2, "")
+        if replay is None:
+            replay = record.Replay(None, 2, "")
         if binary:
-            run.BINARY = binary
-            trace = run.capture(
-                root,
-                root,
-                machine,
-                adf,
-                replay,
-                False,
-                run.Extra(synchronous_denise=True),
-            )
+            with patch.object(run, "BINARY", binary):
+                trace = run.capture(
+                    root,
+                    root,
+                    machine,
+                    adf,
+                    replay,
+                    False,
+                    run.Extra(synchronous_denise=True),
+                )
             hook = root / "winuae.log"
         else:
-            hook = root / "dma.log"
-            previous = os.environ.get("RUMIGA_DMA_LOG")
-            os.environ["RUMIGA_DMA_LOG"] = str(hook)
-            try:
+            hook = root / ("disk.log" if drive else "dma.log")
+            variable = "RUMIGA_DISK_LOG" if drive else "RUMIGA_DMA_LOG"
+            with patch.dict(os.environ, {variable: str(hook)}):
                 record.record(root, machine, adf, replay)
-            finally:
-                if previous is None:
-                    del os.environ["RUMIGA_DMA_LOG"]
-                else:
-                    os.environ["RUMIGA_DMA_LOG"] = previous
             trace = root / record.reference_name(False)
         log = hook.read_text(errors="replace") if hook.exists() else ""
-        return trace.read_bytes(), [
-            l[4:] for l in log.splitlines() if l.startswith("DMA ")
-        ]
+        with tempfile.NamedTemporaryFile(dir=tmp, delete=False) as saved:
+            destination = Path(saved.name)
+        return trace.replace(destination), log
 
 
-def measure(run, tmp, probe, fs=None):
+def compare(run, tmp, probe, fs=None, *, collisions=False):
     run.verify_build()
     base = run.BINARY
     winuae.instrument(Path(run.OUT), tmp, probe.observe, probe.UNITS)
@@ -62,67 +59,44 @@ def measure(run, tmp, probe, fs=None):
         for folder in (fs / "plain", fs):
             run.record.OUT = folder
             print("FS-UAE binary", run.record.digest(run.record.reference_binary()))
-    for name, prog in probe.programs():
-        for ref in ["WinUAE", "FS-UAE"] if fs else ["WinUAE"]:
-            if ref == "WinUAE":
-                original, _ = capture(run, tmp, prog, base)
-                repeat, bus = capture(run, tmp, prog, tmp / "winuae")
-            else:
-                run.record.OUT = fs / "plain"
-                original, _ = capture(run, tmp, prog, None)
-                run.record.OUT = fs
-                repeat, bus = capture(run, tmp, prog, None)
-            if original != repeat:
-                raise ValueError(f"{ref} {name}: observer changed CPU trace")
-            rows = list(disk.dispatches(run.record, original))
-            terminal = int(rows[-1].split()[0])
-            yield name, ref, rows, [r for r in bus if int(r.split()[0]) <= terminal]
-
-
-def compare(run, tmp, probe, fs=None, extra=None):
-    raw = subprocess.check_output(
+    candidate = subprocess.check_output(
         ["cargo", "run", "--locked", "--quiet", "--example", probe.EXAMPLE],
         text=True,
         cwd=HERE.parents[2],
     )
-    cases = {}
-    for line in raw.splitlines():
-        name, row = line.split(" ", 1)
-        cpu, bus = cases.setdefault(name, ([], []))
-        (cpu if " pc " in row else bus).append(row)
-    different = False
-    frozen = []
-    for name, ref, rows, bus in measure(run, tmp, probe, fs):
-        cpu, events = cases[name]
-        if ref == "WinUAE":
-            frozen.extend([name, *disk.compact(rows), *bus])
-        else:
-            detail = [row for row in bus if row.split()[1] in probe.FS_DETAIL]
-            if detail:
-                print(name, "FS-UAE detail", *detail, flush=True)
-                bus = [row for row in bus if row.split()[1] not in probe.FS_DETAIL]
-            events = [row for row in events if row.split()[1] == probe.FS_EVENT]
-        different |= disk.verdict(name, ref + " CPU", rows, cpu)
-        if extra:
-            different |= extra(name, ref, rows, cpu)
-        label = "fetches" if probe.FS_EVENT == "fetch" else "writes"
-        different |= disk.verdict(
-            name, ref + (" bus" if ref == "WinUAE" else f" {label}"), bus, events
-        )
-        if ref == "FS-UAE" and (events or bus):
-            # Separate timing-only differences without relaxing the verdict.
-            disk.verdict(
-                name,
-                "FS-UAE values",
-                [r.split()[2:] for r in bus],
-                [r.split()[2:] for r in events],
+    observations = []
+    for case, prog in probe.programs():
+        for reference in ("WinUAE", "FS-UAE") if fs else ("WinUAE",):
+            if reference == "WinUAE":
+                original, _ = capture(run, tmp, prog, base)
+                repeat, log = capture(run, tmp, prog, tmp / "winuae")
+            else:
+                run.record.OUT = fs / "plain"
+                original, _ = capture(run, tmp, prog, None)
+                run.record.OUT = fs
+                repeat, log = capture(run, tmp, prog, None)
+            observations.append(
+                {
+                    "name": case,
+                    "reference": reference,
+                    "baseline": original,
+                    "repeat": repeat,
+                    "log": log,
+                }
             )
-    if (
-        frozen
-        != (HERE.parent / f"cases/{probe.EXAMPLE}/windows.txt").read_text().splitlines()
-    ):
-        raise ValueError("WinUAE measurements changed")
-    return int(different)
+    result = call(
+        "disk.dma.compare",
+        candidate=candidate,
+        observations=observations,
+        fs_detail=sorted(probe.FS_DETAIL),
+        fs_event=probe.FS_EVENT,
+        frozen=(HERE.parent / f"cases/{probe.EXAMPLE}/windows.txt")
+        .read_text()
+        .splitlines(),
+        collisions=collisions,
+        fs=fs is not None,
+    )
+    return int(bool(result))
 
 
 def main(probe, check=compare):
