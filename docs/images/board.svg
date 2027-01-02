@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420" role="img" aria-labelledby="name description">
+  <title id="name">Rumiga motherboard architecture</title>
+  <desc id="description">The host controls the board. The board routes CPU, memory, custom chips and drive signals on a single timeline. Each device owns its local state.</desc>
+  <defs>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r="1.25" fill="#466068" opacity=".38"/></pattern>
+    <linearGradient id="bg" x2="0.9" y2="1"><stop stop-color="#132631"/><stop offset="1" stop-color="#0b181e"/></linearGradient>
+    <g id="chip">
+      <path d="M-78 -33h156M-78 33h156" stroke="#799499" stroke-width="12" stroke-dasharray="6 9"/>
+      <rect x="-100" y="-32" width="200" height="64" fill="#182e39" stroke="#7798a2" stroke-width="1.5" rx="6"/>
+      <circle cx="-87" cy="-19" r="3" fill="#9dc3cc"/>
+    </g>
+    <g id="link" fill="none" stroke="#79d2c8" stroke-width="2.5">
+      <path d="M0 164v30m0 72v30"/>
+      <circle cy="194" r="3" fill="#79d2c8"/><circle cy="266" r="3" fill="#79d2c8"/>
+    </g>
+  </defs>
+  <rect width="1000" height="420" rx="16" fill="url(#bg)"/>
+  <rect width="1000" height="420" rx="16" fill="url(#grid)"/>
+  <g font-family="ui-monospace,Menlo,Consolas,monospace">
+    <text x="44" y="46" font-size="18" letter-spacing="2" font-weight="bold" fill="#ff984e">RUMIGA / PAL A500</text>
+    <text x="952" y="46" font-size="17" fill="#b5ccd2" text-anchor="end">1 CCK = 8 ticks</text>
+    <rect x="372" y="16" width="256" height="48" rx="24" fill="#0b1c22" stroke="#f89d60" stroke-width="2"/>
+    <text x="500" y="47" font-size="19" font-weight="bold" text-anchor="middle" fill="#ffd7b1">Host · I/O · files</text>
+    <path d="M500 65v128" stroke="#f89d60" stroke-width="3" stroke-dasharray="6 5"/>
+    <g text-anchor="middle">
+      <use href="#link" x="146"/><use href="#link" x="382"/><use href="#link" x="618"/><use href="#link" x="854"/>
+      <rect x="45" y="196" width="910" height="68" rx="8" fill="#71311e" stroke="#ff9953" stroke-width="2"/>
+      <text x="500" y="224" fill="#fff5ea" font-size="22" font-weight="bold">rumiga-core · MachineController</text>
+      <text x="500" y="249" fill="#ffd8b6" font-size="17">One timeline · bus arbitration · signal routing · MachineState</text>
+      <g fill="#f3f9f8" font-size="21" font-weight="bold">
+        <use href="#chip" x="146" y="127"/><text x="146" y="134">68000</text>
+        <use href="#chip" x="382" y="127"/><text x="382" y="134">Gary</text>
+        <use href="#chip" x="618" y="127"/><text x="618" y="134">RAM / ROM</text>
+        <use href="#chip" x="854" y="127"/><text x="854" y="134">DF0</text>
+        <use href="#chip" x="146" y="333"/><text x="146" y="340">Agnus</text>
+        <use href="#chip" x="382" y="333"/><text x="382" y="340">Denise</text>
+        <use href="#chip" x="618" y="333"/><text x="618" y="340">Paula</text>
+        <use href="#chip" x="854" y="333"/><text x="854" y="340">CIA A / B</text>
+      </g>
+      <g fill="#a2e3dc" font-size="16">
+        <text x="146" y="395">DMA · Copper · blits</text><text x="382" y="395">Pixels · collisions</text>
+        <text x="618" y="395">Disk · IRQ priority</text><text x="854" y="395">Pins · timers · TOD</text>
+      </g>
+    </g>
+  </g>
+</svg>
