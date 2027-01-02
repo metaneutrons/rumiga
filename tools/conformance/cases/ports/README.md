@@ -166,7 +166,12 @@ The next PC difference follows $FC1724. WinUAE enters $FC0CE2 at
 | Source of $04 | SDR | CIA-A IRQ | PORTS | Handler |
 | --- | ---: | ---: | ---: | ---: |
 | WinUAE synthetic MCU | 48792648 | 48792704 | 48792712 | 48793048 |
-| Rumiga wire | 48793917 | 48793984 | 48793992 | 48794216 |
+| Rumiga wire before CIA-013 | 48793917 | 48793984 | 48793992 | 48794216 |
+| Rumiga wire | 48794064 | 48794064 | 48794072 | 48794304 |
+
+The handler of the last row was measured without a disk. Its SDR, IRQ and
+PORTS ticks follow from the unchanged last clock at 48793917. The first
+unequal dispatch and its start count are the same before and after.
 
 A separate isolated wiring experiment replayed the 48 synthetic `edge`
 rows into CIA-A instead of clocking the built-in keyboard. For a batch
