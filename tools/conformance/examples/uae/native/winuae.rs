@@ -191,7 +191,8 @@ mod tests {
             slow_kib: 0,
             ntsc: false,
         };
-        let run = Path::new("/tmp/run");
+        let run = Path::new("test run");
+        let drive = format!("floppy0=test run{}boot.adf", std::path::MAIN_SEPARATOR);
         let options = settings(&machine, run);
         assert_eq!(
             options,
@@ -207,7 +208,7 @@ mod tests {
                 "gfx_resolution=hires",
                 "gfx_framerate=1",
                 "kickstart_rom_file=/private/kick.rom",
-                "floppy0=/tmp/run/boot.adf",
+                &drive,
                 "nr_floppies=1",
                 "floppy1type=-1",
                 "floppy2type=-1",
