@@ -7,17 +7,16 @@ without firmware. No private inputs or real keyboard events are required.
 
 ## Reproduce
 
-Use the [pinned Unix builder](../../references/README.md). Set `REF` to its
-checkout and `ARCHIVE` to the verified FS-UAE 3.2.35 source tarball.
+Use the [pinned Unix builder](../../references/README.md). Set `ARCHIVE` to the verified FS-UAE 3.2.35 source tarball.
 
 ```sh
 cargo test --locked -p rumiga-core --lib --test ports --test cia_lines
 cargo test --locked --test cia --test joy --test pot --test inputs
-python3 -IB tools/conformance/references/test_cases.py
-python3 -IB tools/conformance/references/ports.py "$REF"
-python3 -IB tools/conformance/references/ports.py "$REF" --archive "$ARCHIVE"
-python3 -IB tools/conformance/references/ports.py "$REF" --polled-keyboard
-python3 -IB tools/conformance/references/ports.py "$REF" --polled-keyboard --archive "$ARCHIVE"
+cargo test --locked --example uae
+cargo xtask compare ports
+cargo xtask compare ports --archive "$ARCHIVE"
+cargo xtask compare ports --polled-keyboard
+cargo xtask compare ports --polled-keyboard --archive "$ARCHIVE"
 ```
 
 The live commands exit 1 on a primary mismatch, including the keyboard
@@ -99,7 +98,7 @@ held through power-on and reset chords remain outside this model.
 
 ### A500 keyboard MCU
 
-The [MCU observer](../../references/keyboard_mcu.py) selects
+The [MCU observer](../../examples/uae/workloads.rs) selects
 `keyboard_type=a500_6570-036` and passes a private copy of the input as
 `keyboard_rom_file`. Use the same verified WinUAE checkout as above or
 the [98487502 builder](../sync/README.md#winuae-controls). The public
@@ -107,7 +106,7 @@ test needs neither Kickstart nor a keyboard dump.
 
 ```sh
 cargo test --locked --test cia_lines keyboard_mcu
-python3 -IB tools/conformance/references/keyboard_mcu.py "$REF"
+cargo xtask compare keyboard-mcu
 ```
 
 The public test runs the existing 68000 `serialirq` program alongside
@@ -154,8 +153,8 @@ and verifies its SHA-1 before launching. Missing private media mean
 SKIP in discovery. Explicitly selecting a missing or wrong ROM fails.
 
 ```sh
-python3 -IB tools/conformance/references/keyboard_mcu.py "$REF" --synthetic-workbench
-python3 -IB tools/conformance/references/keyboard_mcu.py "$REF" --workbench-rom "$KEYBOARD_ROM"
+cargo xtask compare keyboard-mcu --synthetic-workbench
+cargo xtask compare keyboard-mcu --workbench-rom "$KEYBOARD_ROM"
 ```
 
 With the synthetic sender both builds release the handshake at 48780864.

@@ -1,4 +1,4 @@
-//! Frozen `WinUAE` 877cde8b windows. Run references/disk.py for both
+//! Frozen `WinUAE` 877cde8b windows. Run `cargo xtask compare disk --all` for both
 //! unabridged comparisons, including direct request edges.
 use rumiga_conformance::{
     compare::{Verdict, compare},

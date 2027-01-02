@@ -20,3 +20,18 @@ allocation-counter = "0.8.1"
 rumiga-cia.workspace = true
 rumiga-paula.workspace = true
 rumiga-signals.workspace = true
+
+[dev-dependencies]
+toml = "1.2.3"
+shell-words = "1.1.1"
+sha1 = "0.11.0"
+sha2 = { version = "0.11.3", default-features = false }
+tempfile = { version = "3.27.0", default-features = false }
+
+[[example]]
+name = "minimig"
+test = true
+
+[[example]]
+name = "uae"
+test = true

@@ -11,17 +11,17 @@ display registers the first DIWSTRT write produced `UnsupportedPort`.
 ## Reproduce
 
 Use the [pinned Unix builder and PAL settings](../../references/README.md).
-Set `REF` to its checkout and `ARCHIVE` to the
+Set `ARCHIVE` to the
 [verified FS-UAE 3.2.35 archive](../../../../specs/001-machine/verification.md).
 
 ```sh
 cargo test --locked --test playfield --test bitplane_bus --test blitter_bus --test bitplanes
-python3 -IB tools/conformance/references/bitplanes.py "$REF"
-python3 -IB tools/conformance/references/bitplanes.py "$REF" --archive "$ARCHIVE"
+cargo xtask compare bitplanes
+cargo xtask compare bitplanes --archive "$ARCHIVE"
 ```
 
 The offline comparison expands [frozen WinUAE windows](windows.txt).
-Each Python run records two fields twice per reference and program.
+Each live run records two fields twice per reference and program.
 The CPU recordings from the same reference must remain byte-identical
 with the extra taps enabled. Compare from reset through the first dispatch
 of the terminal branch, including events on that tick. A mismatch fails
@@ -78,7 +78,7 @@ dispatch at 144 with INTREQ clear. For `low`, FS-UAE first reads $1101
 at $3000 at tick 7800, exactly 227 CCK later. Only three of the six
 words fit before the FS-UAE terminal branch.
 
-The [FS-UAE taps](../../references/bitplanes.py) record the ordinary
+The [FS-UAE taps](../../examples/uae/taps.rs) record the ordinary
 word read and the optimized `long_fetch_16` path in `src/custom.cpp`.
 Timestamps are the service times reported by FS-UAE. Batched reads can
 share one time. The comparison retains all raw times and order. The

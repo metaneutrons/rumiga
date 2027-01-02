@@ -11,11 +11,23 @@ compare synthetic cold starts with WinUAE and a separate observer-only
 FS-UAE build. Keep the FS-UAE discrepancy visible. Evaluate SC-03 on the
 full workloads independently.
 
+The [UAE evaluator](../../tools/conformance/examples/uae) owns trace
+projection, comparison, instrumentation and capture in host Rust. The
+external emulators execute their own native probes.
+Use the same recordings for both evaluators when migrating a probe. Verify
+agreement on exact and divergent cases, including the first mismatch,
+the last matching event, counts and the strict verdict. Exercise malformed
+evidence separately. Do not infer STOP polls or DMA grants from endpoints.
+
 The [Minimig device probes](../../tools/conformance/cases/rtl/README.md)
 compare CIA TOD, ICR, IRQ and Paula interrupt routing independently of
 the CPU. Keep the fixed command checkpoints separate from the strict
 comparison at each enabled clock. Agreement on the former establishes
-neither edge timing nor physical hardware behavior.
+neither edge timing nor physical hardware behavior. The Rust host harness
+owns validation and comparison for both live and recorded Minimig output.
+Require identical first differences, totals, checkpoint bytes and exit
+codes when replacing a reference adapter. Reject malformed or incomplete
+captures before returning a comparison verdict.
 
 ## Evidence model
 
@@ -98,7 +110,7 @@ redistribute each fixture. Run external-only cases separately when necessary.
 Pin and record both binaries, toolchain, instrumentation diff, flags,
 machine descriptor, ROM and media digests, initial RAM and reset phase,
 input script digest, drive speed, output mapping and observation schema.
-Use the [input definitions](../../scripts/fsuae/record.py)
+Use the [input definitions](../../tools/conformance/cases/matrix.toml)
 as the starting input manifest. Do not copy previous results as golden data.
 
 - [WinUAE 877cde8b](https://github.com/tonioni/WinUAE/tree/877cde8bb3df2c141b5c0847f40da7ca04b30189)
@@ -107,7 +119,7 @@ as the starting input manifest. Do not copy previous results as golden data.
 - [FS-UAE 3.2.35](https://github.com/FrodeSolheim/fs-uae/releases/tag/v3.2.35)
   from the release source archive with SHA-256
   `f3d3cb8d3df34b0b0125c45a5a3e187ff71050be5dc8455cc4505c0380269117`.
-  The [controlled builder](../../scripts/fsuae/build.py)
+  The [controlled builder](../../tools/conformance/examples/uae/native/fsuae.rs)
   changes open bus reads, Paula behavior, expansion clock and line handling.
   Label this build separately. Start from upstream plus probes only. If an
   enabled RTC makes a stock run nondeterministic, report that limitation

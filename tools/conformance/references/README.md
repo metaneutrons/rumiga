@@ -1,4 +1,54 @@
-# M2 interpreter and bus probes
+# WinUAE and FS-UAE comparisons
+
+The [Rust runner](../examples/uae) builds pinned external emulators, verifies
+inputs and evaluates recordings. Public probes use the same Rust program
+generators for both emulators and Rumiga. The runner reads long CPU and DMA
+streams in order and seeks to individual video checkpoints. FS-UAE cannot
+establish the number of STOP polls or individual disk grants. Those signals
+remain unobserved.
+
+## Quick start
+
+Run from the workspace root. The first two commands need no UAE installation,
+private media or reference checkout.
+
+```sh
+cargo test --locked --example uae
+cargo test --locked -p rumiga-xtask
+```
+
+For live comparisons install the native build prerequisites for WinUAE Unix
+(CMake and Ninja) and FS-UAE (configure and Make). On macOS the builder
+looks up SDL2 and gettext with Homebrew. Set `ARCHIVE` to the local
+[FS-UAE 3.2.35 release tarball](https://github.com/FrodeSolheim/fs-uae/releases/tag/v3.2.35).
+The builder checks its [SHA-256](../../../specs/001-machine/verification.md).
+Use `--repo PATH` on the WinUAE build to export a local Git snapshot at the
+recorded revision instead of fetching it.
+
+```sh
+cargo xtask reference build winuae
+cargo xtask reference build fsuae --archive "$ARCHIVE"
+cargo xtask compare interrupts
+cargo xtask compare interrupts --fs-only
+cargo xtask compare disk --all
+```
+
+Keep the local build trees under `target/winuae` and `target/fsuae`.
+Move an old build aside before rebuilding. Suite-specific hooks are compiled
+in temporary directories. By default comparisons use WinUAE. For dual suites,
+`--all` adds the local FS-UAE build and `--archive "$ARCHIVE"` builds a fresh
+temporary FS-UAE reference instead. Use `cargo xtask --help` for suite names.
+The separate FS-UAE behavioral controls (`--fetch-control` or
+`--blitter-control` on the build command) live under `target/fsuae-control`
+and never enter a baseline comparison.
+
+Exit 0 means the selected checks passed, 1 means a measured difference,
+and 2 means invalid evidence or a setup error. The FS-UAE suite reports [known differences](../cases/interrupts/README.md)
+and exits with 1. Check the first differing event before interpreting
+totals. An invalid recording or a failed build is an error, never a match.
+See the [case catalogue](../cases/README.md) for private workloads.
+
+## M2 interpreter and bus probes
 
 [Windows](windows.txt) contains ordered `tick:kind:hex-address` tuples.
 The observations come from [WinUAE Unix 877cde8b](https://github.com/tonioni/WinUAE/tree/877cde8bb3df2c141b5c0847f40da7ca04b30189).
@@ -14,17 +64,13 @@ Run the candidate against the frozen measurements after provisioning Cargo.
 cargo test --locked --test reference --test edges --test fences --test bus --test slots --test compare
 ```
 
-For fresh observations use a separate, trusted checkout of the
-[reference builder](../../../scripts/winuae).
-Build its pinned Unix target with Ninja and keep the build tree. From this
-repository run the following with `REF` set to that checkout's absolute path.
+With the pinned WinUAE build above, run the following command.
 
 ```sh
-python3 -IB "$REF/scripts/winuae/build_reference.py"
-python3 -IB tools/conformance/references/winuae.py "$REF"
+cargo xtask compare windows
 ```
 
-The second command verifies the builder fingerprint and revision, recompiles
+The command verifies the builder fingerprint and revision, recompiles
 two instrumented translation units into a temporary directory, then runs
 each ROM twice. The complete one-field CPU trace from the normal reference
 must remain byte-identical with the extra probes. The command fails on a

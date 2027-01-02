@@ -52,19 +52,74 @@ illustrates how we judge that result.
 
 ## Run a probe
 
-With [rustup](https://rustup.rs/) and Python 3.11 or newer, run these
-commands from the repository root. The tests use synthetic inputs.
+Install [rustup](https://rustup.rs/) and run these synthetic device tests
+from the repository root.
 No Kickstart ROM, disk image or UAE installation is needed.
 
 ```sh
 cargo test --locked --test intreq
-python3 -IB scripts/findings.py show PAULA-001
+cargo test --locked --test rtl
 ```
 
-The test moves an interrupt across a CPU read. The record explains why
-four ticks matter and which measurement could settle the question.
+The first test moves an interrupt across a CPU read.
+[PAULA-001](tools/conformance/findings/PAULA-001.toml) explains why four ticks
+matter. The second checks CIA and Paula against 275 recorded Minimig command
+boundaries and tests that a transient difference survives later agreement.
+
+### Compare every clock edge
+
+The [Minimig runner](tools/conformance/cases/rtl/README.md) runs in Rust.
+Install Icarus Verilog and curl for a live simulation. The first command
+fetches three pinned Verilog modules, verifies their hashes and saves the run.
+The second uses the cached sources and checks command boundaries only.
 
 ```sh
+cargo xtask compare minimig --fetch --keep
+cargo xtask compare minimig --checkpoints-only
+```
+
+**The strict comparison currently exits with 1.** Across 16 cases, 2,996
+of 7,180 edges differ. All 275 command boundaries agree, so the second
+command reports the same differences and exits with 0. Exit 2 indicates
+a setup or evidence error. Use `--replay` with a saved `minimig.txt` to
+repeat the comparison without Icarus.
+
+### Compare WinUAE and FS-UAE recordings
+
+The [Rust evaluator](tools/conformance/examples/uae) compares CPU starts,
+interrupts, DMA, input events and raw RGB565 pixels. It reports the first
+difference even if the two machines later agree. For example, FS-UAE exposes
+the endpoints of a STOP interval. The report marks the intervening polls
+as unobserved.
+
+The synthetic tests need no emulator or private media. For
+[live measurements](tools/conformance/references/README.md), set `ARCHIVE`
+to the FS-UAE 3.2.35 source tarball. Build the pinned references once
+and reuse them across suites.
+
+```sh
+cargo test --locked --example uae
+cargo xtask reference build winuae
+cargo xtask reference build fsuae --archive "$ARCHIVE"
+cargo xtask compare windows
+cargo xtask compare disk --all
+```
+
+The last command checks both emulators. It currently returns 1 for known
+differences. Exit 2 indicates a setup or evidence error. The Rust runner
+checks that added probes leave CPU recordings unchanged. It uses synthetic
+ROMs and blank disks for the public cases.
+
+### Check the workspace
+
+Rumiga's tests, reference adapters, findings register and CI checks run
+without Python. Use `cargo xtask --help` to list the Rust commands.
+The hardware crates have no dependency on these host tools. The optional
+Spec Kit scripts have their own prerequisites.
+
+```sh
+cargo xtask policy
+cargo xtask findings check
 cargo test --locked --workspace
 cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
 ```
@@ -113,7 +168,7 @@ and [machine state contract](specs/001-machine/contracts/machine.md).
 | Reference | What we use it for |
 | --- | --- |
 | [WinUAE](https://github.com/tonioni/WinUAE) and [FS-UAE](https://github.com/FrodeSolheim/fs-uae) | Instrumented runs of the same programs. They share UAE ancestry, so agreement alone cannot establish hardware behaviour. |
-| [Minimig-AGA for MiSTer](https://github.com/MiSTer-devel/Minimig-AGA_MiSTer) | Drive the FPGA design in an RTL simulator with the same CIA and Paula stimuli as Rust. [All 275 checkpoints agree](tools/conformance/cases/rtl/README.md#reference-observations), yet 2,996 of 7,180 sampled edges differ. |
+| [Minimig-AGA for MiSTer](https://github.com/MiSTer-devel/Minimig-AGA_MiSTer) | Drive CIA and Paula with identical inputs in Rust and an RTL simulator. Compare [clock edges and command boundaries](tools/conformance/cases/rtl/README.md#reference-observations) separately. |
 | [Copperline](https://github.com/CopperlineHQ/Copperline/tree/ff91d34025d9e2109c5ca849d23015ebbca4efa7) | Review how another Rust emulator structures bus decisions, device tests and rendering. We use its source for architectural comparison. |
 | [Hardware evidence](specs/001-machine/verification.md#evidence-model) | Compare with documented Amiga behaviour and identified measurements. A photograph can establish a visible outcome while leaving the exact interrupt edge unresolved. |
 

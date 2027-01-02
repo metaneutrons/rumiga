@@ -3,8 +3,9 @@
 This device probe drives the [Rust chips](../../src/rtl.rs) and a
 [SystemVerilog bench](bench.sv) from one fixed sequence. The RTL is
 [Minimig-AGA for MiSTer at 0173cfa67cb8](https://github.com/MiSTer-devel/Minimig-AGA_MiSTer/tree/0173cfa67cb8f59e8bc6a2e51c78b99d80cb4bd3/rtl).
-The [runner](../../references/rtl.py) pins the full revision and the SHA-256
-of each unmodified module, the complete stimulus and the raw RTL recording.
+The [Rust runner](../../examples/minimig/main.rs) pins the stimulus and raw
+RTL recording. Its [simulator adapter](../../examples/minimig/simulator.rs)
+pins the full revision and SHA-256 of each unmodified module.
 Only `cia_timerd`, `cia_int` and `paula_intcontroller` are instantiated.
 This is digital simulation. It measures neither a physical 8520 nor the
 whole Minimig board. CPU acceptance, serial shifting, the keyboard MCU,
@@ -12,34 +13,43 @@ the DDRA latch and the sync generator are outside the comparison.
 
 ## Reproduce from the workspace root
 
-The first command runs in the ordinary Rust suite. It compares all command
-boundaries with [the RTL fixture](checkpoints.txt) without an HDL simulator,
-external source files, private media or a network request from the test.
+The Rust suite checks command boundaries against [the RTL fixture](checkpoints.txt).
+It also checks transient differences, invalid streams and source integrity.
+These tests need no HDL simulator, external sources or private media.
 
 ```sh
 cargo test --locked --test rtl
-python3 -IB tools/conformance/references/test_cases.py
+cargo test --locked --example minimig
 ```
 
 For live simulation install Icarus Verilog (`iverilog` and `vvp`, measured
-with 13.0) and run the Rust test first to populate Cargo's cache. The first
-live command uses curl to fetch the three pinned sources into
+with 13.0). The first command uses curl to fetch the pinned sources into
 `target/rtl/<revision>/`. Substitute `--source /path/to/rtl` to use local
 files of the same identity. Subsequent runs use the cache by default.
 
 ```sh
-python3 -IB tools/conformance/references/rtl.py --fetch --keep
-python3 -IB tools/conformance/references/rtl.py
-python3 -IB tools/conformance/references/rtl.py --checkpoints-only
+cargo run --locked --example minimig -- --fetch --keep
+cargo run --locked --example minimig
+cargo run --locked --example minimig -- --checkpoints-only
+```
+
+To replay a recording against the current Rust chips, set `RUN_DIR` to the
+directory printed by `--keep`. Replay verifies the
+stimulus and recording hashes and the frozen fixture. It uses the same
+[comparator](../../src/rtl/comparison.rs) as a live run. It does not invoke
+Icarus or repeat the simulator reset and determinism checks.
+
+```sh
+cargo run --locked --example minimig -- --replay "$RUN_DIR/minimig.txt"
 ```
 
 The default comparison returns **1** for any differing edge, including a
-transient that later disappears. The last command reports the same differences
-and gates only on command boundaries. Exit **0** means agreement for the
+transient that later disappears. With `--checkpoints-only` the same report
+appears and only command boundaries affect the verdict. Exit **0** means agreement for the
 selected observations. Exit **2** indicates invalid evidence or a setup
 failure, including missing sources, unknown bits, a changed capture or a
-stale fixture. Each side must repeat byte for byte. The RTL also runs with
-reversed case order to detect state leaking across resets. There is no
+stale fixture. Each side must repeat byte for byte in a live run. The RTL
+also runs with reversed case order to detect state leaking across resets. There is no
 alignment search, timing tolerance or automatic fixture update.
 
 ## Clock and observations

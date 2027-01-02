@@ -36,16 +36,25 @@ interpreter probes for early timing work.
 
 - Before investigating a discrepancy, read [FINDINGS.md](FINDINGS.md) and
   the linked cases. Inspect the record with
-  `python3 -IB scripts/findings.py show PAULA-001` using its actual ID.
+  `cargo xtask findings show PAULA-001` using its actual ID.
 - Follow the [register workflow](tools/conformance/findings/README.md).
   In the same change, record each new discrepancy, measurement gap or
   reference conflict and update the affected tests and cases. Reuse an ID
   for a recurrence. Preserve the first difference, contrary evidence and
   verified records. Exploratory reports require independent reproduction.
-- Run `python3 -IB scripts/findings.py render`, `python3 -IB scripts/findings.py check`
-  and `python3 -IB scripts/test-findings.py`. After changing the CPU pin
+- Run `cargo xtask findings render`, `cargo xtask findings check`
+  and `cargo test --locked -p rumiga-xtask findings`. After changing the CPU pin
   also run the check with `--cpu-tests`. Cite the IDs in the PR.
   A registered difference must still fail a strict comparison.
+
+## Host tooling
+
+Use Rust for repository checks, reference builds, stimulus, capture and
+evaluation. Extend `cargo xtask` and the [UAE runner](tools/conformance/examples/uae).
+Keep external emulators, RTL simulation and their native instrumentation
+outside the board. Use shared typed fixtures and direct calls for public
+probes. Check ported tools against the same inputs, including differences,
+truncated evidence and exit status. Keep vendored Spec Kit tooling separate.
 
 ## Verification
 
@@ -60,7 +69,7 @@ interpreter probes for early timing work.
   replace the cross-check. Record unrun checks and why.
 - Pin stable Rust. Workspace MSRV is four minor versions behind that pin with
   patch zero. All packages inherit `rust-version.workspace = true`. Run
-  `python3 -I scripts/policy.py`, `python3 -I scripts/test-contribution-license.py`
+  `cargo xtask policy`, `cargo test --locked -p rumiga-xtask cla`
   and `cargo deny --workspace --locked check`. Review dependency and licence changes.
   The CI floor is 95% line coverage. Run
   `cargo llvm-cov --locked --workspace --summary-only --fail-under-lines 95`.

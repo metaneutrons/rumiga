@@ -190,7 +190,7 @@ fn serial_mask_and_read_on_either_side_of_delivery() {
     }
 }
 
-// WinUAE 877cde8b, synthetic 6500/1 program in keyboard_mcu.py. Apply
+// WinUAE 877cde8b, synthetic 6500/1 program in the keyboard-mcu suite. Apply
 // every KCLK transition in order, even when a batch shares one timestamp.
 // The tap records PORTS delivery. Rearm the bench between the two pulses.
 #[test]

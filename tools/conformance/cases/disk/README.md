@@ -9,9 +9,9 @@ memory patches, IPL, shifter state or timing adjustment from a capture.
 
 ```sh
 cargo test --locked --test drive --test dmal --test serial --test disk --test requests --test slots --test df0
-python3 -IB tools/conformance/references/disk.py "$REF" --buffered
-python3 -IB tools/conformance/references/disk.py "$REF" --archive "$ARCHIVE"
-python3 -IB tools/conformance/references/disk.py "$REF" --archive "$ARCHIVE" --buffered
+cargo xtask compare disk --buffered
+cargo xtask compare disk --archive "$ARCHIVE"
+cargo xtask compare disk --archive "$ARCHIVE" --buffered
 ```
 
 Use the [pinned Ninja build](../../references/README.md) and the
@@ -23,7 +23,7 @@ the reader uses the motor edge. The flag selects the buffered model for
 every program and both reference inputs. All three commands use the same
 fixtures. Only the buffered WinUAE-only comparison currently exits zero.
 
-The Python runner builds the Rust observer with Cargo, generates each
+The Rust runner generates each
 reference input, runs the normal CPU recorder and repeats with disk taps.
 The two CPU recordings within each reference must be byte-identical.
 WinUAE instrumented units are linked in a temporary directory. FS-UAE is
@@ -33,7 +33,7 @@ The observed write-protect pin was high on both inserted copies even
 though the WinUAE runner requests `floppy0wp=true`.
 
 Local binary identities for the dual-reference run on macOS with Apple
-Clang 21.0.0, Python 3.15.3 and Rust 1.101.0 follow. The scripts also
+Clang 21.0.0, Python 3.15.3 and Rust 1.101.0 follow. The tools also
 print the actual digests on each rebuild.
 
 | CPU recorder | SHA-256 |
@@ -65,7 +65,7 @@ The [guest setup](../../roms/df0.hex) normally follows the same 600 NOP
 prefix as the [timer tests](../interrupts/README.md).
 It programs the overlay, selects DF0, starts the motor, sets the disk
 pointer to $1000, enables master and disk DMA and selects FAST.
-[Program variants and observer hooks](../../references/disk.py) are public.
+[Program variants](../../examples/uae/disk.rs) and [observer hooks](../../examples/uae/taps.rs) are public.
 The terminal branch is the last observed dispatch. The ejection and
 interrupt latch cases span two recorded fields. All other references record one field.
 
