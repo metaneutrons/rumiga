@@ -13,7 +13,7 @@ Cargo selects the pinned compiler. The tests use synthetic ROM contents.
 ```sh
 cargo test --locked -p rumiga-core --test session --test fences
 cargo test --locked --test reference --test edges
-cargo test --locked --test interrupts --test cia --test paula --test peripherals
+cargo test --locked --test interrupts --test cia --test paula --test peripherals --test rtl
 cargo test --locked --test drive --test dmal --test serial --test disk --test df0
 cargo test --locked --test sequencer --test copper_bus --test copper
 cargo test --locked --test blits --test blitter_bus --test blitter
@@ -44,6 +44,10 @@ run from reset through STOP and the interrupt handler. Two CIA timers drive
 Paula through the board. Four windows match WinUAE. FS-UAE 3.2.35 first
 differs at tick 48 on VERTB. Separate tests drive TOD inputs and Paula's
 receive FIFO.
+
+The [Minimig RTL probes](tools/conformance/cases/rtl/README.md) drive CIA
+and Paula directly. All 275 register and interrupt checkpoints agree.
+The strict comparison finds timing differences on 2,996 of 7,180 edges.
 
 The [DF0 probes](tools/conformance/cases/disk/README.md) exercise PAL DD
 rotation, sync, bidirectional DMA, CPU contention and ejection. The default

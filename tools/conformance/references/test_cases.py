@@ -18,10 +18,59 @@ import cold
 import denise
 import keyboard_mcu
 import ports
+import rtl
 import sprites
 import stop
 import tod
 import tod_ack
+
+
+class RtlTests(unittest.TestCase):
+    pins = "00 000000 00 0 0000 0000 0"
+    start = f"flag 0 4 0 3 0 0 0 0 0 {pins}\n"
+    end = f"flag 1 8 0 0 0 0 0 0 0 {pins}\n"
+
+    def test_timing_mismatch_survives_reconvergence(self):
+        rows = rtl.candidate(self.start + self.end)
+        first = "00 000000 00 0 0000 0008 2"
+        pins = rtl.reference(rows, f"4 {first}\n8 {self.pins}\n")
+        with patch("sys.stdout", new_callable=io.StringIO) as log:
+            self.assertEqual(rtl.compare(rows, pins), (1, 0))
+            self.assertIn("first@4 INTREQ=0000/0008 IPL=0/2", log.getvalue())
+            self.assertEqual(rtl.compare(rows, [first, first]), (2, 1))
+            self.assertEqual(rtl.compare(rows, [self.pins] * 2), (0, 0))
+        self.assertEqual(
+            list(rtl.checkpoints(rows, [first, first])),
+            [f"flag 4 0 3 0 0 0 0 0 8 {first}\n"],
+        )
+
+    def test_reject_bad_streams(self):
+        rows = rtl.candidate(self.start + self.end)
+        a, b = f"4 {self.pins}\n", f"8 {self.pins}\n"
+        for text in ("", a, a + a, b + a, a + b + b, a + b.replace("00", "xz")):
+            with self.assertRaises(ValueError):
+                rtl.reference(rows, text)
+        for text in (
+            "",
+            self.start,
+            self.start * 2 + self.end,
+            self.end,
+            (self.start + self.end) * 2,
+            self.start + self.end.replace(" 8 ", " 12 "),
+        ):
+            with self.assertRaises(ValueError):
+                rtl.candidate(text)
+
+    def test_unverified_source_never_reaches_simulator(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            name = next(iter(rtl.SOURCES))
+            with self.assertRaisesRegex(ValueError, "missing"):
+                rtl.stage(root / "sim", root, False)
+            (root / name).write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                rtl.stage(root / "sim", root, False)
+            self.assertFalse((root / "sim" / name).exists())
 
 
 class KeyboardTests(unittest.TestCase):

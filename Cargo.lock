@@ -32,7 +32,10 @@ name = "rumiga-conformance"
 version = "1.0.0-dev.1"
 dependencies = [
  "allocation-counter",
+ "rumiga-cia",
  "rumiga-core",
+ "rumiga-paula",
+ "rumiga-signals",
 ]
 
 [[package]]

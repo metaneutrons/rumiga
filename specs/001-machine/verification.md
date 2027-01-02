@@ -11,6 +11,12 @@ compare synthetic cold starts with WinUAE and a separate observer-only
 FS-UAE build. Keep the FS-UAE discrepancy visible. Evaluate SC-03 on the
 full workloads independently.
 
+The [Minimig device probes](../../tools/conformance/cases/rtl/README.md)
+compare CIA TOD, ICR, IRQ and Paula interrupt routing independently of
+the CPU. Keep the fixed command checkpoints separate from the strict
+comparison at each enabled clock. Agreement on the former establishes
+neither edge timing nor physical hardware behavior.
+
 ## Evidence model
 
 Each case fixes a mechanism, initial state, external input sequence, expected

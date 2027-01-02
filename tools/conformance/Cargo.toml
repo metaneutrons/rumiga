@@ -17,3 +17,6 @@ workspace = true
 [dependencies]
 rumiga-core.workspace = true
 allocation-counter = "0.8.1"
+rumiga-cia.workspace = true
+rumiga-paula.workspace = true
+rumiga-signals.workspace = true

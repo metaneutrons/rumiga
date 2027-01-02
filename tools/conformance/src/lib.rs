@@ -30,4 +30,5 @@ pub mod denise;
 pub mod df0;
 pub mod pal;
 pub mod ports;
+pub mod rtl;
 pub mod sprites;
