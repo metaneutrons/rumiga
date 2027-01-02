@@ -1,152 +1,155 @@
-# Rumiga
+<p align="center">
+  <img src="docs/images/rumiga.png" width="144" alt="Rumiga's rust-coloured gear with a chequered sphere">
+</p>
+<h1 align="center">Rumiga</h1>
+<p align="center"><strong>An Amiga motherboard, simulated in Rust.</strong></p>
+<p align="center">
+  <a href="https://github.com/metaneutrons/rumiga/actions/workflows/ci.yml"><img src="https://github.com/metaneutrons/rumiga/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
+  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/Rust-no__std-b54016" alt="Rust no_std"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-41536b" alt="GPL-3.0-only"></a>
+</p>
+<p align="center">
+  <a href="#run-a-probe">Run a probe</a> ·
+  <a href="#inside-the-board">Architecture</a> ·
+  <a href="FINDINGS.md">Findings</a> ·
+  <a href="#where-we-want-to-use-rumiga">Applications</a> ·
+  <a href="CONTRIBUTING.md">Contribute</a>
+</p>
 
-A portable Amiga motherboard simulator in Rust, in development for 1.0.0.
-The PAL A500 can cold-start a
-private Kickstart 1.3 ROM, boot Workbench 1.3D from DF0 and open its
-disk window on a replayed double-click in the headless harness.
+> [!WARNING]
+> **Research project · work in progress · unsuitable for production.**
+> The current interface is a headless test harness. Expect incomplete devices,
+> timing differences and changes to the API. Use disposable copies of disks.
 
-## Run the board and CPU probes
+The Amiga's CPU has company on the memory bus. A sprite fetch can delay a
+Blitter write just long enough for the 68000 to see the busy bit and go
+round a loop once more. By the time the screen looks wrong, the event
+that caused it may be thousands of instructions in the past.
 
-With Rustup installed, run the following from the repository root.
-Cargo selects the pinned compiler. The tests use synthetic ROM contents.
+Rumiga aims to reproduce those interactions from power-on, down to the
+bus transfer and the instant a signal becomes visible. Given the same
+board, media and timed inputs, a run should produce the same events on
+a desktop and on a microcontroller. It should also be possible to stop
+between two events, restore the machine and get the same continuation.
+
+## What works today
+
+The first target is a **PAL Amiga 500** with a 68000, OCS, 512 KiB of
+Chip RAM and no expansion. An additional 512 KiB of slow RAM is a
+separate configuration. The EC020 work is an interpreter experiment.
+Full A600 and A1200 machines remain research targets.
+
+The A500 boots Kickstart 1.3, loads Workbench 1.3D from DF0 and opens
+the disk window after a replayed double-click. The
+[4,000-field replay](tools/conformance/cases/README.md#workbench-13d)
+illustrates how we judge that result.
+
+| Observation | Result with the default spindle and keyboard |
+| --- | --- |
+| Five selected pictures | All five match WinUAE pixel for pixel. |
+| Desktop against FS-UAE | The free-memory digits differ at four checkpoints. |
+| All 152 disk reads | The DMA stream still diverges. A matching picture can hide a timing error. |
+
+## Run a probe
+
+With [rustup](https://rustup.rs/) and Python 3.11 or newer, run these
+commands from the repository root. The tests use synthetic inputs.
+No Kickstart ROM, disk image or UAE installation is needed.
 
 ```sh
-cargo test --locked -p rumiga-core --test session --test fences
-cargo test --locked --test reference --test edges
-cargo test --locked --test interrupts --test intreq --test cia --test paula --test peripherals --test rtl
-cargo test --locked --test drive --test dmal --test serial --test disk --test df0
-cargo test --locked --test sequencer --test copper_bus --test copper
-cargo test --locked --test blits --test blitter_bus --test blitter
-cargo test --locked --test playfield --test bitplane_bus --test bitplanes
-cargo test --locked --test shifters --test video --test denise
-cargo test --locked --test sprite_slots --test sprite_mixer --test sprites
-cargo test --locked --test joy --test pot --test ports --test inputs
-python3 -IB tools/conformance/references/test_cases.py
+cargo test --locked --test intreq
+python3 -IB scripts/findings.py show PAULA-001
+```
+
+The test moves an interrupt across a CPU read. The record explains why
+four ticks matter and which measurement could settle the question.
+
+```sh
 cargo test --locked --workspace
 cargo check --locked -p rumiga-core --lib --no-default-features --target riscv32imafc-unknown-none-elf
 ```
 
-The [board tests](crates/rumiga-core/tests/bench.rs) drive memory selects
-and the overlay line at explicit ticks. The [session tests](crates/rumiga-core/tests/session.rs)
-switch between 512 KiB Chip RAM alone and the same board with 512 KiB
-slow RAM. Restore repeats a pending read across an E-clock edge.
-The [storage tests](tools/conformance/tests/storage.rs) rotate two caller-owned
-buffers and measure allocations. The host owns the allocation counter.
+See the [probe catalogue](docs/probes.md), [reference builds](tools/conformance/references/README.md)
+and [private workload instructions](tools/conformance/cases/README.md).
+Supply your own ROMs and disks for boot tests.
 
-The [CPU probes](tools/conformance/references/README.md) run the
-[portable m68k interpreter](https://github.com/metaneutrons/m68k-rs/tree/13d4491703081ffd125fe2232beb52b979e776d8)
-and compare twelve short windows with WinUAE. They cover 68000 bus
-contention and an experimental EC020 instruction port for sequential NOP
-and MOVE.L (An),Dn. The scripted requester remains available independently.
+## Inside the board
 
-The [A500 interrupt probes](tools/conformance/cases/interrupts/README.md)
-run from reset through STOP and the interrupt handler. Two CIA timers drive
-Paula through the board. Four windows match WinUAE. FS-UAE 3.2.35 first
-differs at tick 48 on VERTB. Separate tests drive TOD inputs and Paula's
-receive FIFO. The [INTREQR probes](tools/conformance/cases/interrupts/README.md#external-request-readback)
-separate readable PORTS and EXTER bits from the interrupt level on the CPU pins.
+![The host calls the machine controller. A common timeline connects the interpreter, memory and Amiga devices through the board.](docs/images/board.svg)
 
-The [Minimig RTL probes](tools/conformance/cases/rtl/README.md) drive CIA
-and Paula directly. All 275 register and interrupt checkpoints agree.
-The strict comparison finds timing differences on 2,996 of 7,180 edges.
+The board connects the chips. Each chip owns its latches. An operation
+has distinct times for the request, bus grant, data transfer and the
+moment another device can see its result. One PAL colour clock spans
+eight simulation ticks.
 
-The [DF0 probes](tools/conformance/cases/disk/README.md) exercise PAL DD
-rotation, sync, bidirectional DMA, CPU contention and ejection. The default
-spindle reader matches WinUAE in 12 of 22 programs. Five WORDSYNC probes
-and five receive phase probes expose different sampling times or data.
-The optional buffered DD reader matches all 22 programs on the measured
-streams. FS-UAE raises VERTB earlier
-and handles the final DMA word differently. Both references agree with
-Rumiga on disk change.
-
-The [Copper probes](tools/conformance/cases/copper/README.md) execute
-22 lists from cold reset on the PAL A500. CPU dispatches, Chip RAM grants,
-reads and register writes match WinUAE. FS-UAE 3.2.35 diverges during
-the initial CIA setup.
-
-The [Blitter probes](tools/conformance/cases/blitter/README.md) cover
-area copies, masking, shifts, fills, line drawing, CPU priority and
-Copper waits. All 37 cold programs match WinUAE on the measured streams.
-FS-UAE agrees on destination addresses and data in 30 of the 33 programs
-that write RAM.
-
-The [bitplane probes](tools/conformance/cases/bitplanes/README.md) cover
-OCS low and high resolution, signed modulos and bus contention with the
-CPU, Copper and Blitter. All 46 programs match WinUAE on the measured
-streams. FS-UAE starts the first fetch one PAL line later in the basic
-case.
-
-The [Denise probes](tools/conformance/cases/denise/README.md) compare
-every pixel of the first PAL field, including the borders. All 44 fields
-match WinUAE and 38 match FS-UAE. The board emits a 12-bit RGB value
-every two ticks. The host chooses how to store or display it.
-
-The [sprite probes](tools/conformance/cases/sprites/README.md) cover all
-eight OCS channels, attached pairs, playfield priority and collisions.
-All 50 programs match WinUAE on CPU dispatches, sprite bus stages,
-CLXDAT reads and pixels. FS-UAE agrees on 48 fields and on both
-collision reads in 20 programs. Its first sprite fetch in the basic
-case occurs one PAL line later.
-
-The [input probes](tools/conformance/cases/ports/README.md) cover mouse
-motion, stick contacts, buttons, digital POT lines and serial keyboard
-input. Queue `Input::Port` or `Input::Key` at a future board tick with
-`MachineController::schedule`. WinUAE agrees on 26 of 28 CPU windows.
-Two differ during keyboard synchronization. The optional polled keyboard
-matches all 28 windows with WinUAE. FS-UAE differs on all CPU windows.
-Both references agree with Rumiga on all 11 reads in the acknowledged
-key press and release test.
-
-The [cold-start and sync probes](tools/conformance/cases/sync/README.md)
-exercise automatic CIA-A and CIA-B time-of-day inputs. With DF0 empty,
-the active picture at field 256 matches both references. The CPU trace
-diverges from WinUAE during keyboard startup and from FS-UAE on the
-first VERTB observation. With `--polled-keyboard` the first WinUAE
-difference moves to a CIA-A TOD read in field 87.
-
-The [Workbench replay](tools/conformance/cases/README.md#workbench-13d)
-runs 4,000 PAL fields and checks all 152 disk reads. With the default
-spindle and keyboard all five sampled pictures match WinUAE pixel for
-pixel. The free-memory digits differ from FS-UAE at the four desktop
-checkpoints. With the buffered reader those digits also differ from
-WinUAE. Neither reader reproduces the complete DMA trace. The CPU
-traces diverge at the same events as with empty DF0.
-Full workload qualification and the independent holdouts remain open.
-
-## Architecture
-
-Start with [the design](specs/001-machine/plan.md). The first qualification
-target is a PAL A500 with a 68000, OCS, 512 KiB Chip RAM and no expansion.
-
-| Question | Authority |
+| Boundary | Responsibility |
 | --- | --- |
-| What must a user be able to do? | [Requirements and acceptance](specs/001-machine/spec.md) |
-| Which crate owns each decision? | [Motherboard and chip boundaries](specs/001-machine/plan.md#ownership) |
-| How can the running host replace a board? | [Configuration and state](specs/001-machine/contracts/machine.md) |
-| When is a transfer visible? | [Time and bus protocol](specs/001-machine/contracts/bus.md) |
-| How will we demonstrate correctness? | [Test strategy](specs/001-machine/verification.md) |
-| Where does implementation begin? | [Tasks](specs/001-machine/tasks.md) and [milestone mapping](specs/001-machine/tracking.md) |
+| [Core](crates/rumiga-core) and [signals](crates/rumiga-signals) | Select a supported configuration at runtime, route pins, order events and own the complete machine state. |
+| [CPU adapter](crates/rumiga-cpu), [Gary](crates/rumiga-gary) and [memory](crates/rumiga-memory) | Connect the [m68k interpreter](https://github.com/metaneutrons/m68k-rs) to bus cycles, address decoding, RAM and ROM. |
+| [Agnus](crates/rumiga-agnus) and [Denise](crates/rumiga-denise) | Arbitrate Chip RAM, run the Copper and Blitter, fetch graphics data, shift pixels and evaluate collisions. |
+| [Paula](crates/rumiga-paula), [two 8520 CIAs](crates/rumiga-cia) and [DF0](crates/rumiga-floppy) | Model interrupt requests, timers, serial pins, disk transfer and drive mechanics. Audio emulation is incomplete. |
+| [Host and test harness](tools/conformance) | Own files, persistent formats, input recordings, presentation and wall-clock pacing. |
 
-Read [AGENTS.md](AGENTS.md) before making changes.
+Hardware crates use safe Rust and support `no_std`. Changing the hardware
+configuration builds a fresh board inside the running host. See the
+[design](specs/001-machine/plan.md), [time and bus contract](specs/001-machine/contracts/bus.md)
+and [machine state contract](specs/001-machine/contracts/machine.md).
 
-## Design tooling
+## How we investigate differences
 
-The shared [Spec Kit v1.5.1](https://github.com/github/spec-kit/releases/tag/v1.5.1)
-scaffold comes from [commit 76b80b5f](https://github.com/github/spec-kit/commit/76b80b5f439b7413978c2b28c752a09f92918b3e).
-It uses shell scripts and the `none` integration for a mixed Codex/Claude workflow.
-The only template overrides add milestone coordination and require behavioral
-tests. The [MIT notice](LICENSES/spec-kit-MIT.txt) applies to that tooling.
-Reading and editing the design requires only Markdown. To check that the
-active design resolves without changing the local feature selection, run
+1. **Fix the experiment.** Pin the reference revision and configuration.
+   Start cold with identical inputs. Check that the observer leaves the
+   reference execution unchanged.
+2. **Find the first unequal event.** Compare instruction starts, memory
+   grants, data, interrupt pins and raw pixels. Trace the first mismatch
+   back through the devices that could have caused it.
+3. **Isolate the cause.** Reduce the workload to a small program and
+   change one variable at a time. Include a nearby case that should
+   stay unchanged. Look for an independent measurement.
+4. **Test the explanation.** Add a failing regression, correct the
+   responsible component, then repeat the original workload and
+   [independent holdouts](specs/001-machine/verification.md).
 
-```sh
-SPECIFY_FEATURE_DIRECTORY=specs/001-machine SPECIFY_FEATURE_NO_PERSIST=1 \
-  bash .specify/scripts/bash/check-prerequisites.sh --require-spec --require-tasks --include-tasks --json
-```
+| Reference | What we use it for |
+| --- | --- |
+| [WinUAE](https://github.com/tonioni/WinUAE) and [FS-UAE](https://github.com/FrodeSolheim/fs-uae) | Instrumented runs of the same programs. They share UAE ancestry, so agreement alone cannot establish hardware behaviour. |
+| [Minimig-AGA for MiSTer](https://github.com/MiSTer-devel/Minimig-AGA_MiSTer) | Drive the FPGA design in an RTL simulator with the same CIA and Paula stimuli as Rust. [All 275 checkpoints agree](tools/conformance/cases/rtl/README.md#reference-observations), yet 2,996 of 7,180 sampled edges differ. |
+| [Copperline](https://github.com/CopperlineHQ/Copperline/tree/ff91d34025d9e2109c5ca849d23015ebbca4efa7) | Review how another Rust emulator structures bus decisions, device tests and rendering. We use its source for architectural comparison. |
+| [Hardware evidence](specs/001-machine/verification.md#evidence-model) | Compare with documented Amiga behaviour and identified measurements. A photograph can establish a visible outcome while leaving the exact interrupt edge unresolved. |
 
-## Licence
+### Findings and upstream reports
 
-Rumiga is licensed under [GPL-3.0-only](LICENSE).
-The owner is exempt for their own work. External contributors must follow
-the [Contribution Licence v1 process](CONTRIBUTING.md#contribution-licence).
-The [Apache licence](LICENSES/Apache-2.0.txt) applies to that grant.
+Each independently testable finding has a stable ID and a
+[small TOML record](tools/conformance/findings/PAULA-001.toml).
+It preserves the first difference, the result for each reference, the
+current interpretation and what would settle it. The generated
+[findings register](FINDINGS.md) retains verified fixes. Recording a
+disagreement never makes a strict comparison pass.
+
+When a reduced case points to another project, we share the reproducer,
+configuration and counterexamples with its maintainers. Examples include
+[WinUAE #780 on A600 bus cycles](https://github.com/tonioni/WinUAE/issues/780),
+[#781 on masked TOD alarms](https://github.com/tonioni/WinUAE/issues/781)
+and [#801 on CIA interrupt acknowledgement](https://github.com/tonioni/WinUAE/issues/801).
+CPU changes go to [m68k-rs](https://github.com/benletchford/m68k-rs/pull/320)
+so other machines can use them too.
+
+## Where we want to use Rumiga
+
+| [Next Stop: Everywhere](https://nextstop.metaneutrons.cc/en) | [Guition JC1060P470C_I_W_Y](https://www.guition.com/esp32p4-display-module/7-inch-esp32p4-display-module) |
+| :---: | :---: |
+| <a href="https://nextstop.metaneutrons.cc/en"><img src="https://nextstop.metaneutrons.cc/og-en.png" width="400" alt="Next Stop: Everywhere adventure game preview"></a> | <a href="https://www.guition.com/esp32p4-display-module/7-inch-esp32p4-display-module"><img src="docs/images/guition.svg" width="400" alt="Concept of a seven-inch Guition display showing a real Workbench 3.1 session"></a> |
+| We want to explore using Rumiga in our point-and-click adventure. This is a planned integration. | A self-contained Amiga emulator on a seven-inch ESP32-P4 touchscreen. The mockup maps a real WinUAE capture of Workbench 3.1 to the 1024 × 600 panel. The hardware port is planned. |
+
+## License and contributions
+
+Rumiga is licensed under [GPL-3.0-only](LICENSE). The [Spec Kit tooling](LICENSES/spec-kit-MIT.txt)
+has its own MIT notice. The Workbench screen and linked game artwork belong
+to their respective rights holders. No ROMs or disk images are distributed.
+
+Reproducible bug reports, hardware observations and focused patches are
+welcome. Start with the [contribution guide](CONTRIBUTING.md) and
+[findings workflow](tools/conformance/findings/README.md). External contributors
+must sign off their commits and accept [Contribution Licence v1](CONTRIBUTION-LICENSE.md)
+on each PR. That grant covers their contributions under [Apache-2.0](LICENSES/Apache-2.0.txt).
+Rumiga as a whole remains GPL-3.0-only.
