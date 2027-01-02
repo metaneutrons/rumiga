@@ -97,6 +97,88 @@ A missed byte triggers $F9 and retransmission after resynchronization.
 No physical timing measurement was made. MCU self-test duration, keys
 held through power-on and reset chords remain outside this model.
 
+### A500 keyboard MCU
+
+The [MCU observer](../../references/keyboard_mcu.py) selects
+`keyboard_type=a500_6570-036` and passes a private copy of the input as
+`keyboard_rom_file`. Use the same verified WinUAE checkout as above or
+the [98487502 builder](../sync/README.md#winuae-controls). The public
+test needs neither Kickstart nor a keyboard dump.
+
+```sh
+cargo test --locked --test cia_lines keyboard_mcu
+python3 -IB tools/conformance/references/keyboard_mcu.py "$REF"
+```
+
+The public test runs the existing 68000 `serialirq` program alongside
+an original 6500/1 program. The sender clocks $04, waits for KDAT to
+go low and high, then clocks $02. These are encoded power-up bytes.
+The sender has no keyboard scanner, self-test or timeout recovery.
+It exercises the MCU input path without reproducing the original firmware.
+
+The runner requires a successful load of the selected path, A500 mode,
+KCLK activity and identical CPU recordings before and after instrumentation.
+The [window](keyboard-mcu.txt) contains decimal ticks and hexadecimal values.
+`edge` is a KCLK transition with KCLK in bit 1 and KDAT in bit 0. Preserve
+row order at equal ticks. `ack` records the host handshake, `sdr` the
+completed byte, `irq` CIA-A assertion and `ext` PORTS delivery.
+
+| Byte | SDR | CIA-A IRQ | PORTS |
+| --- | ---: | ---: | ---: |
+| $04 | 13368 | 13424 | 13432 |
+| $02 | 47872 | 47944 | 47952 |
+
+Both WinUAE builds agree on all 40 rows. The guest reads ICR $88 twice.
+The [receiver test](../../../../crates/rumiga-core/tests/cia_lines.rs)
+uses only the clock, data and handshake inputs. It enables level 2 and
+rearms PORTS between pulses to observe each delivery independently.
+Moving the first clock pulse ahead of handshake release at tick 36264
+loses one bit and prevents the second interrupt.
+
+WinUAE [WriteCIAA](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/cia.cpp)
+updates CRA before running the MCU on a direction change. Its
+[6500/1 implementation](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/kbmcu/keyboard_mcu_6500_1.cpp)
+collects eight rising edges inside `get_kbit` and calls `cia_keyreq`
+with a complete byte. Several writes can occur in one MCU service.
+These timestamps establish emulator event ordering only. They cannot
+establish physical pulse widths or CIA timer behavior at individual edges.
+
+#### Workbench entry control
+
+Set the two [Workbench media variables](../README.md#workbench-13d).
+Both commands compare the standard Rumiga wire source through marker 89.
+They return a nonzero status on a CPU difference. The first uses the
+test sender with a leading zero and an additional handshake. The second
+requires the private 2048-byte [ROM id 321](https://github.com/tonioni/WinUAE/blob/984875027c38d332261809b58fafce53306f1a61/rommgr.cpp)
+and verifies its SHA-1 before launching. Missing private media mean
+SKIP in discovery. Explicitly selecting a missing or wrong ROM fails.
+
+```sh
+python3 -IB tools/conformance/references/keyboard_mcu.py "$REF" --synthetic-workbench
+python3 -IB tools/conformance/references/keyboard_mcu.py "$REF" --workbench-rom "$KEYBOARD_ROM"
+```
+
+With the synthetic sender both builds release the handshake at 48780864.
+The first unequal dispatch follows 1,283,846 starts. At 48792712 both
+dispatch $FC1722 with INTREQ $1048 in WinUAE and $1040 in Rumiga.
+The next PC difference follows $FC1724. WinUAE enters $FC0CE2 at
+48793048. Rumiga proceeds to $FC1728 at 48792872.
+
+| Source of $04 | SDR | CIA-A IRQ | PORTS | Handler |
+| --- | ---: | ---: | ---: | ---: |
+| WinUAE synthetic MCU | 48792648 | 48792704 | 48792712 | 48793048 |
+| Rumiga wire | 48793917 | 48793984 | 48793992 | 48794216 |
+
+A separate isolated wiring experiment replayed the 48 synthetic `edge`
+rows into CIA-A instead of clocking the built-in keyboard. For a batch
+on handshake release, apply the edges after the actual guest CRA write.
+No SDR, IRQ or CPU state was supplied. With 98487502 the common prefix
+then reached 1,293,703 starts. The first difference was SR at $FE8F96
+at 49343824 in field 87, the [TOD polling case](../sync/README.md#byte-polling-control).
+Applying the batch before CRA instead retained the field 86 difference.
+This experiment is excluded from stock verdicts. The original 6570-036
+firmware and a physical keyboard were not measured.
+
 ### CIA serial and interrupt boundaries
 
 The [timer input modes](https://www.amigascene.nl/AmigaDevDocs/Hardware_Manual/Hardware_Manual_guide/node0139.html),

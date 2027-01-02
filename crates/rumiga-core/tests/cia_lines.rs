@@ -189,3 +189,84 @@ fn serial_mask_and_read_on_either_side_of_delivery() {
         assert_eq!(c.sdr(), 4);
     }
 }
+
+// WinUAE 877cde8b, synthetic 6500/1 program in keyboard_mcu.py. Apply
+// every KCLK transition in order, even when a batch shares one timestamp.
+// The tap records PORTS delivery. Rearm the bench between the two pulses.
+#[test]
+fn keyboard_mcu_edges_reach_sdr_then_ports() {
+    let (mut inputs, expected): (Vec<_>, Vec<_>) =
+        include_str!("../../../tools/conformance/cases/ports/keyboard-mcu.txt")
+            .lines()
+            .map(|line| {
+                let mut fields = line.split_whitespace();
+                let at = fields.next().unwrap().parse::<u64>().unwrap();
+                let kind = fields.next().unwrap();
+                let value = u8::from_str_radix(fields.next().unwrap(), 16).unwrap();
+                (at, kind, value)
+            })
+            .partition(|e| matches!(e.1, "edge" | "ack"));
+    let end = expected.last().unwrap().0 + E_PERIOD;
+    assert_eq!(expected.len(), 6);
+    assert_eq!(receive_mcu(&inputs, end), (expected.clone(), Some(0x88)));
+
+    // Reversing only the CRA release and the two coincident transitions
+    // clocks the first bit while CIA-A is still driving the port.
+    let release = inputs
+        .iter()
+        .position(|&(_, kind, v)| kind == "ack" && v == 0)
+        .unwrap();
+    let batch = &mut inputs[release..release + 3];
+    assert_eq!(
+        batch,
+        [(36264, "ack", 0), (36264, "edge", 0), (36264, "edge", 2)]
+    );
+    batch.rotate_left(1);
+    assert_eq!(receive_mcu(&inputs, end), (expected[..3].to_vec(), Some(0)));
+}
+
+type McuEvent = (u64, &'static str, u8);
+
+fn receive_mcu(inputs: &[McuEvent], end: u64) -> (Vec<McuEvent>, Option<u8>) {
+    let mut cia = Cia::default();
+    let mut paula = Paula::default();
+    assert!(cia.write(13, 0x88));
+    paula.intena(0xc008);
+    let mut pending = inputs.iter().copied().peekable();
+    let mut observed = Vec::new();
+    for at in 1..=end {
+        let before = (cia.sdr(), cia.irq(), paula.requests());
+        paula.tick();
+        while let Some((_, kind, value)) = pending.next_if(|e| e.0 == at) {
+            match kind {
+                "edge" => cia.serial_input(SerialPins {
+                    sp: value & 1 != 0,
+                    cnt: value & 2 != 0,
+                }),
+                "ack" => {
+                    if value == 1 {
+                        assert_eq!(cia.read(13), Some(0x88));
+                        paula.external(false, false);
+                        paula.intreq(8);
+                    }
+                    assert!(cia.write(14, value << 6));
+                }
+                _ => panic!("unknown MCU observation"),
+            }
+        }
+        cia.tick(EPhase::at(Tick(at)));
+        paula.external(cia.irq(), false);
+        if cia.sdr() != before.0 {
+            observed.push((at, "sdr", cia.sdr()));
+        }
+        if cia.irq() && !before.1 {
+            observed.push((at, "irq", cia.icr() & 0x7f));
+        }
+        if paula.requests() != 0 && before.2 == 0 {
+            assert_eq!(paula.level(), 2);
+            observed.push((at, "ext", u8::try_from(paula.requests()).unwrap()));
+        }
+    }
+    assert!(pending.next().is_none());
+    (observed, cia.read(13))
+}

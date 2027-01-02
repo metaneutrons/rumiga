@@ -14,10 +14,39 @@ import blocks
 import boot
 import cold
 import denise
+import keyboard_mcu
 import ports
 import sprites
 import stop
 import tod
+
+
+class KeyboardTests(unittest.TestCase):
+    def test_control_cannot_pass_as_original(self):
+        with tempfile.TemporaryDirectory() as folder:
+            rom = Path(folder) / "keyboard.rom"
+            for startup in (False, True):
+                data = keyboard_mcu.firmware(startup)
+                self.assertEqual(len(data), 2048)
+                self.assertEqual(data[-4:-2], bytes.fromhex("00 08"))
+                rom.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, "6570-036"):
+                    keyboard_mcu.original(rom)
+
+    def test_mcu_load_and_clock_are_required(self):
+        load = "KT 0 load 1"
+        pair = ["KT 128 edge 0", "KT 128 edge 2"]
+        self.assertEqual(
+            keyboard_mcu.events([load, *pair]), ["128 edge 0", "128 edge 2"]
+        )
+        for bad in (
+            pair,
+            [load, "KT 128 sdr 4"],
+            ["KT 0 load 2", *pair],
+            [load, *pair, load],
+        ):
+            with self.assertRaises(ValueError):
+                keyboard_mcu.events(bad)
 
 
 class BootTests(unittest.TestCase):
